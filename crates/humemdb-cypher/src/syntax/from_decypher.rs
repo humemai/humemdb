@@ -397,9 +397,10 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
                 Some(dpr::YieldSpec::Items(i)) => Some(i),
                 _ => None,
             };
-            let mut call = call(&c.call, items, sp(c.span))?;
-            if call.yields.is_empty() {
+            let mut call = call(c.optional, &c.call, items, sp(c.span))?;
+            if call.yields.is_empty() && call.procedure.text != "apoc.meta.data" {
                 // `YIELD *` or no `YIELD`: every field, in the procedure's order
+                // (`apoc.meta.data` has fields that are not built: it asks for a `YIELD`)
                 call.yields = ["node", "score"]
                     .map(|f| {
                         let n = Name {
@@ -886,15 +887,30 @@ fn updating(u: &dq::UpdatingClause) -> Refusal {
     Refusal::Feature(id, sp(span), WRITE_FIX)
 }
 
-/// The search procedures, by Neo4j's names. Every other procedure is refused.
-const SEARCH_PROCEDURES: [&str; 4] = [
+/// The procedures that are built, by Neo4j's names: the search procedures and two of APOC.
+/// Every other procedure is refused.
+const PROCEDURES: [&str; 6] = [
+    "apoc.algo.dijkstra",
+    "apoc.meta.data",
     "db.index.fulltext.queryNodes",
     "db.index.vector.queryNodes",
     "db.index.fulltext.queryRelationships",
     "db.index.vector.queryRelationships",
 ];
 
-fn call(p: &dpr::ProcedureInvocation, items: Option<&dpr::YieldItems>, span: Span) -> R<Call> {
+fn call(
+    optional: bool,
+    p: &dpr::ProcedureInvocation,
+    items: Option<&dpr::YieldItems>,
+    span: Span,
+) -> R<Call> {
+    if optional {
+        return Err(Refusal::Feature(
+            "read.call",
+            span,
+            Some("write CALL without OPTIONAL: a call that yields no row drops the row"),
+        ));
+    }
     let f = &p.name;
     let procedure = Name {
         text: f
@@ -905,13 +921,20 @@ fn call(p: &dpr::ProcedureInvocation, items: Option<&dpr::YieldItems>, span: Spa
             .join("."),
         span: sp(f.span),
     };
-    if !SEARCH_PROCEDURES.contains(&procedure.text.as_str()) {
+    if !PROCEDURES.contains(&procedure.text.as_str()) {
         return Err(Refusal::Feature(
             "read.call",
             span,
             Some(
-                "only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL",
+                "only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships, apoc.algo.dijkstra for a minimum total cost, and apoc.meta.data for the schema are built: no other APOC or GDS procedure is; read the SQLite catalog or run the procedure's work in SQL",
             ),
+        ));
+    }
+    if p.implicit_arguments && procedure.text == "apoc.meta.data" {
+        return Err(Refusal::Feature(
+            "read.call.apoc",
+            span,
+            Some("write the parentheses, as in CALL apoc.meta.data() YIELD label"),
         ));
     }
     if p.implicit_arguments {
@@ -990,6 +1013,7 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
             span: sp(u.span),
         })),
         dq::ReadingClause::InQueryCall(c) => Ok(Clause::Call(call(
+            c.optional,
             &c.call,
             c.yield_items.as_ref(),
             sp(c.span),

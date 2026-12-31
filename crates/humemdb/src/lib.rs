@@ -2671,6 +2671,7 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
         std::cmp::Ordering::Equal
     })?;
     fts::register(conn)?;
+    humemdb_cypher::dijkstra::register(conn)?;
     Ok(())
 }
 

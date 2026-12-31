@@ -20,6 +20,13 @@ use crate::{Error, Message, Semantic, VectorType};
 
 pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
 
+mod dijkstra;
+pub use dijkstra::Dijkstra;
+pub(crate) use dijkstra::types as procedure_types;
+mod meta_data;
+pub use meta_data::MetaData;
+pub(crate) use meta_data::config_check;
+
 /// An index into [`Bound::vars`].
 pub type VarId = usize;
 
@@ -251,6 +258,10 @@ pub enum Clause {
     Project(Projection),
     /// `CALL db.index.fulltext.queryNodes(..)` or `CALL db.index.vector.queryNodes(..)`.
     Search(Search),
+    /// `CALL apoc.algo.dijkstra`: see [`Dijkstra`].
+    Dijkstra(Dijkstra),
+    /// `CALL apoc.meta.data`: see [`MetaData`].
+    MetaData(MetaData),
     /// One `CREATE` clause: its new nodes and relationships, each in the order written.
     Create {
         nodes: Vec<NewNode>,
@@ -483,6 +494,42 @@ pub enum Func {
     Type,
     Id,
     Properties,
+    /// A function of APOC Core (#1285).
+    Apoc(Apoc),
+}
+
+/// The functions of APOC Core that are built. The resolver gives each all of its arguments,
+/// with the ones that a statement leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Apoc {
+    RemoveKeys,
+    Clean,
+    ToSet,
+    Flatten,
+}
+
+impl Apoc {
+    /// The name in Cypher, which Neo4j reads in this case only.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "apoc.map.removeKeys" => Some(Self::RemoveKeys),
+            "apoc.map.clean" => Some(Self::Clean),
+            "apoc.coll.toSet" => Some(Self::ToSet),
+            "apoc.coll.flatten" => Some(Self::Flatten),
+            _ => None,
+        }
+    }
+
+    /// The registered SQL function.
+    pub(crate) fn sql_name(self) -> &'static str {
+        use crate::functions as f;
+        match self {
+            Self::RemoveKeys => f::REMOVE_KEYS,
+            Self::Clean => f::MAP_CLEAN,
+            Self::ToSet => f::TO_SET,
+            Self::Flatten => f::FLATTEN,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -747,9 +794,8 @@ fn carries(m: &Mapping, vars: &[Var], e: &Expr, source: &impl Fn(&Expr) -> bool)
         }
         Expr::Field(base, _) | Expr::Index(base, _) => from(base),
         Expr::Call(Func::PathList, args) => from(&args[1]),
-        Expr::Call(Func::Head | Func::Last | Func::Coalesce, args) | Expr::List(args) => {
-            args.iter().any(from)
-        }
+        Expr::Call(Func::Head | Func::Last | Func::Coalesce | Func::Apoc(_), args)
+        | Expr::List(args) => args.iter().any(from),
         Expr::Map(es) => es.iter().any(|(_, x)| from(x)),
         Expr::MapProjection(_, _, es) => source(e) || es.iter().any(|(_, x)| from(x)),
         Expr::Case(_, branches, otherwise) => {
@@ -1165,6 +1211,19 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::HasLabel => Type::Boolean,
             Func::Id => Type::Any,
             Func::Properties => Type::Map,
+            Func::Apoc(Apoc::RemoveKeys | Apoc::Clean) => Type::Map,
+            Func::Apoc(Apoc::ToSet) => match t(&args[0]) {
+                list @ (Type::List(_) | Type::Null) => list,
+                _ => Type::List(Box::new(Type::Any)),
+            },
+            Func::Apoc(Apoc::Flatten) => match t(&args[0]) {
+                list @ Type::List(_) if args[1] == Expr::Bool(true) => {
+                    Type::List(Box::new(element_of(list)))
+                }
+                Type::List(of) if matches!(*of, Type::List(_)) => *of,
+                Type::List(of) => Type::List(of),
+                _ => Type::List(Box::new(Type::Any)),
+            },
         },
         Expr::Agg(a, _, arg) => match (a, arg) {
             (Agg::Count, _) | (_, None) => Type::Integer,
@@ -1278,6 +1337,7 @@ fn resolve_clauses(
         dated_vars: BTreeSet::new(),
         dynamic_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
+        bare_vars: BTreeSet::new(),
         path_values: BTreeMap::new(),
         shapes: BTreeMap::new(),
         created: BTreeSet::new(),
@@ -1721,6 +1781,9 @@ struct Resolver<'a> {
     dynamic_vars: BTreeSet<VarId>,
     /// The value variables that hold a node or a relationship, in a list or a map.
     entity_vars: BTreeSet<VarId>,
+    /// The value variables that hold a date or datetime in a list beside other values, which
+    /// the list does not tell from its text.
+    bare_vars: BTreeSet<VarId>,
     /// Variables whose values may contain materialized path entities.
     path_values: BTreeMap<VarId, PathValue>,
     /// The variables that were given a map written in the statement: whether an entry is a
@@ -2809,6 +2872,12 @@ impl Resolver<'_> {
     /// index's node table, and the score a float.
     fn call_clause(&mut self, c: &ast::Call) -> Result<Clause, Error> {
         let p = c.procedure.text.as_str();
+        if p == "apoc.algo.dijkstra" {
+            return self.dijkstra_clause(c);
+        }
+        if p == "apoc.meta.data" {
+            return self.meta_data_clause(c);
+        }
         let fulltext = p == "db.index.fulltext.queryNodes";
         let rel = p == "db.index.vector.queryRelationships";
         if !fulltext && !rel && p != "db.index.vector.queryNodes" {
@@ -4282,6 +4351,12 @@ impl Resolver<'_> {
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
             }
+            // a list that holds a date beside other values, under a name
+            if !element_of(type_of(self.m, &self.vars, &expr)).is_temporal()
+                && self.bare_date(&expr)
+            {
+                self.bare_vars.insert(var);
+            }
             if self.dated(&expr) == (true, false) {
                 self.dated_vars.insert(var);
             }
@@ -4587,7 +4662,9 @@ impl Resolver<'_> {
             Expr::Case(_, branches, otherwise) => {
                 branches.iter().any(|(_, v)| inside(v)) || otherwise.as_deref().is_some_and(inside)
             }
-            Expr::Call(Func::Coalesce | Func::Head | Func::Last, args) => args.iter().any(inside),
+            Expr::Call(Func::Coalesce | Func::Head | Func::Last | Func::Apoc(_), args) => {
+                args.iter().any(inside)
+            }
             Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => inside(x),
             Expr::Index(base, _) | Expr::Field(base, _) => inside(base),
             Expr::Comprehension(_, _, _, item) => inside(item),
@@ -4636,6 +4713,12 @@ impl Resolver<'_> {
                 .filter_map(value)
                 .reduce(P::merge),
             Expr::Call(Func::Coalesce, args) => args.iter().filter_map(value).reduce(P::merge),
+            // an APOC function moves values from one level to another: the shape is not followed
+            Expr::Call(Func::Apoc(_), args) => args
+                .iter()
+                .filter_map(value)
+                .reduce(P::merge)
+                .map(|_| P::Mixed),
             Expr::Binary(BinaryOp::Add, a, b) => {
                 [a, b].into_iter().filter_map(|x| value(x)).reduce(P::merge)
             }
@@ -5135,6 +5218,10 @@ impl Resolver<'_> {
         }
         if self.dated(list) == (true, false) {
             self.dated_vars.insert(var);
+        }
+        // an element of a list of dates beside other values is one or the other, row by row
+        if !element_of(type_of(self.m, &self.vars, list)).is_temporal() && self.bare_date(list) {
+            self.bare_vars.insert(var);
         }
         if self.carries_entity(list) {
             self.entity_vars.insert(var);
@@ -6172,6 +6259,9 @@ impl Resolver<'_> {
         if lower.starts_with("vector.") || lower.starts_with("gds.similarity") {
             return Err(self.refuse("read.functions.vector_similarity", name.span, VECTOR_FIX));
         }
+        if let Some(f) = Apoc::of(&name.text) {
+            return self.apoc(f, name, args, agg, span);
+        }
         if let Some(value) = self.path_function(&lower, args)? {
             return Ok(value);
         }
@@ -6338,6 +6428,166 @@ impl Resolver<'_> {
                 span,
             )),
         }
+    }
+}
+
+impl Resolver<'_> {
+    /// A function of APOC Core, with the arguments that it takes in APOC.
+    fn apoc(
+        &mut self,
+        f: Apoc,
+        name: &ast::Name,
+        args: &[ast::Expr],
+        agg: bool,
+        span: Span,
+    ) -> Result<Expr, Error> {
+        let takes = match f {
+            Apoc::ToSet => 1..=1,
+            Apoc::Flatten => 1..=2,
+            Apoc::RemoveKeys => 2..=3,
+            Apoc::Clean => 3..=3,
+        };
+        if !takes.contains(&args.len()) {
+            self.arity(name, args, *takes.start(), span)?;
+        }
+        // the one setting of each, written in the statement: what decides the shape of the
+        // answer is not left to a value
+        let recursive = match (f, args.get(1), args.get(2)) {
+            (Apoc::Flatten, Some(x), _) => match &x.kind {
+                ast::ExprKind::Bool(b) => Some(*b),
+                _ => {
+                    return Err(self.refuse(
+                        "read.functions.scalar",
+                        x.span,
+                        "write the second argument of apoc.coll.flatten() as true or false",
+                    ));
+                }
+            },
+            (Apoc::Flatten, None, _) => Some(false),
+            (Apoc::RemoveKeys, _, None) => Some(false),
+            (Apoc::RemoveKeys, _, Some(x)) => match &x.kind {
+                ast::ExprKind::Map(es) if es.is_empty() => Some(false),
+                ast::ExprKind::Map(es) => match es.as_slice() {
+                    [(key, value)] if key.text == "recursive" => match value.kind {
+                        ast::ExprKind::Bool(b) => Some(b),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            }
+            .map(Some)
+            .ok_or_else(|| {
+                self.refuse(
+                    "read.functions.scalar",
+                    x.span,
+                    "write the third argument of apoc.map.removeKeys() as {recursive: true} or {recursive: false}, or leave it out",
+                )
+            })?,
+            _ => None,
+        };
+        let values = match f {
+            Apoc::ToSet | Apoc::Flatten => 1,
+            Apoc::RemoveKeys => 2,
+            Apoc::Clean => 3,
+        };
+        let mut out = self.exprs(&args[..values], agg)?;
+        for (i, arg) in out.iter_mut().enumerate() {
+            let map = i == 0 && matches!(f, Apoc::RemoveKeys | Apoc::Clean);
+            let t = type_of(self.m, &self.vars, arg);
+            // APOC takes a node or a relationship for its map: its properties
+            if map && matches!(t, Type::Node | Type::Relationship) {
+                if !matches!(arg, Expr::Var(v) if !matches!(self.vars[*v].kind, VarKind::Value(_)))
+                {
+                    return Err(self.refuse(
+                        "read.functions.scalar",
+                        args[i].span,
+                        "pass a node or relationship that a pattern binds, or its properties(): one out of a list is not read as a map",
+                    ));
+                }
+                *arg = Expr::Call(Func::Properties, vec![arg.clone()]);
+                continue;
+            }
+            let ok = match &t {
+                Type::Null | Type::Any | Type::Json => true,
+                Type::Map => map,
+                Type::List(of) => {
+                    !map && (i == 0
+                        || f == Apoc::Clean && i == 2
+                        || matches!(**of, Type::String | Type::Null | Type::Any))
+                }
+                _ => false,
+            };
+            if !ok {
+                let wants = match (map, i) {
+                    (true, _) => "a map",
+                    (false, 1) => "a list of strings",
+                    _ => "a list",
+                };
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("Type mismatch: {} takes {wants}, not a {t:?}", name.text),
+                    args[i].span,
+                ));
+            }
+        }
+        // what is compared: toSet()'s list, and clean()'s values
+        let compared = match f {
+            Apoc::ToSet => Some(0),
+            Apoc::Clean => Some(2),
+            _ => None,
+        };
+        if let Some(i) = compared {
+            if self.carries_entity(&out[i]) {
+                return Err(self.refuse(
+                    "read.functions.scalar",
+                    args[i].span,
+                    "compare ids or properties, or use collect(DISTINCT x): a node or relationship in a list is compared by what it holds here, not by which one it is",
+                ));
+            }
+            // a list keeps no type for a date in it, which then equals its text
+            let dates_alone =
+                f == Apoc::ToSet && element_of(type_of(self.m, &self.vars, &out[i])).is_temporal();
+            if !dates_alone && self.bare_date(&out[i]) {
+                return Err(self.refuse(
+                    "read.functions.scalar",
+                    args[i].span,
+                    "keep dates and datetimes apart from other values: in a list here a date is not told from its text",
+                ));
+            }
+        }
+        out.extend(recursive.map(Expr::Bool));
+        Ok(Expr::Call(Func::Apoc(f), out))
+    }
+
+    /// Whether a date or datetime stands in a list that `e` builds, outside a map, which tags
+    /// it with its type.
+    fn bare_date(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Map(_) | Expr::MapProjection(..) => false,
+            Expr::List(xs)
+            | Expr::Call(Func::Coalesce | Func::Head | Func::Last | Func::Apoc(_), xs) => {
+                xs.iter().any(|x| self.bare_date(x))
+            }
+            Expr::Index(base, _) => self.bare_date(base),
+            Expr::Comprehension(_, list, _, item) => self.bare_date(list) || self.bare_date(item),
+            Expr::Binary(_, a, b) => self.bare_date(a) || self.bare_date(b),
+            Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => self.bare_date(x),
+            Expr::Case(_, bs, o) => {
+                bs.iter().any(|(_, x)| self.bare_date(x))
+                    || o.as_deref().is_some_and(|x| self.bare_date(x))
+            }
+            Expr::Var(v) if self.bare_vars.contains(v) => true,
+            e => element_of(type_of(self.m, &self.vars, e)).is_temporal(),
+        }
+    }
+}
+
+/// The type inside every list of `t`.
+fn element_of(t: Type) -> Type {
+    match t {
+        Type::List(of) => element_of(*of),
+        t => t,
     }
 }
 
@@ -6545,6 +6795,8 @@ fn clause_uses(c: &Clause, v: VarId, uses: fn(&Expr, VarId) -> bool) -> bool {
                     .flatten()
                     .any(m)
         }
+        Clause::Dijkstra(d) => d.start == v || d.end == v || d.filter.as_ref().is_some_and(m),
+        Clause::MetaData(d) => d.filter.as_ref().is_some_and(m),
         Clause::Delete { targets, .. } => targets.iter().any(|t| t.var == v),
         Clause::Create {
             nodes,

@@ -13,9 +13,11 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, [list comprehensions](#lists-comprehensions-and-list-predicates), indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
+| Weighted paths | the lowest total cost between two matched nodes, `CALL apoc.algo.dijkstra(a, b, 'T>', 'weight') YIELD weight` ([how](#minimum-total-cost)) |
 | Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
+| Schema | labels, relationship types, and properties from the mapping, `CALL apoc.meta.data() YIELD ...` ([how](#the-schema-with-apocmetadata)) |
 | Values | a column of numbers that holds text gives Neo4j's answer for orderings, `ORDER BY`, `min`, `max`, `sum`, and `avg` ([the table](mapping.md#a-column-of-numbers-that-holds-text)); a list or a datetime passed as text is refused with the form to write instead ([a list column](mapping.md#a-list-column), [dates](dates.md)) |
-| Functions | `coalesce`, `toInteger`, `toFloat`, `toString`, `size`, `head`, `abs`, `floor`, `round`, `substring`, `toUpper`, `toLower`, `trim`, `replace`, `split`, `id`, `elementId`, `labels`, `type`, `keys`, `properties`, `startNode`, `endNode` |
+| Functions | `coalesce`, `toInteger`, `toFloat`, `toString`, `size`, `head`, `abs`, `floor`, `round`, `substring`, `toUpper`, `toLower`, `trim`, `replace`, `split`, `id`, `elementId`, `labels`, `type`, `keys`, `properties`, `startNode`, `endNode`, and [four functions of APOC](#four-functions-of-apoc) |
 
 Some functions take only some forms of their arguments. A form that is not supported is refused with the form to use.
 
@@ -191,6 +193,53 @@ The subquery reads with `MATCH`, `OPTIONAL MATCH`, `WITH`, `UNWIND`, `UNION`, an
 
 SQLite expands the rows before a `CALL` each time they are named, so a long chain of calls that aggregate with no grouping key is refused, from the eighth such call on in the simplest form. Return several counts from one `CALL` instead.
 
+## Four functions of APOC
+
+Agent frameworks call a few small functions of Neo4j's APOC library. Four are built, under APOC's names and with the answers of APOC Core on Neo4j 2026.10. They run on SQLite.
+
+| Function | Gives |
+|---|---|
+| `apoc.map.removeKeys(map, keys)` | the map without those keys. With `{recursive: true}` as a third argument, also without them in the maps inside it, also in those that are elements of a list, and without the maps and lists that are then empty |
+| `apoc.map.clean(map, keys, values)` | the map without those keys, without a null, and without a value that is one of `values`. A string in `values` also removes a value that reads the same: `'1'` removes the integer 1, and not the float 1.0 |
+| `apoc.coll.toSet(list)` | the first of each value, in the order of the list. 1 and 1.0 are one value. A null list gives null |
+| `apoc.coll.flatten(list)` | the elements of the lists in the list, one level, or all levels with `true` as a second argument. A null list gives `[]` |
+
+A map is a map written out, a parameter, a key of one, a node or relationship, or `properties()` of it. As in APOC, a null map, a null list of keys or values, and a null element of the list of `apoc.coll.flatten()` fail the statement.
+
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person {id: 1})
+    RETURN apoc.map.removeKeys(properties(p), ['id']) AS kept,
+           apoc.map.clean($map, ['draft'], ['', null]) AS cleaned,
+           apoc.coll.toSet(['b', 'a', 'b', 1, 1.0]) AS distinct_values,
+           apoc.coll.flatten([[1, 2], [3]]) AS flat
+    """,
+    {"map": {"title": "x", "body": "", "draft": True, "tags": None}},
+)
+print(result.data())
+```
+
+```text
+[{'kept': {'name': 'Ada'}, 'cleaned': {'title': 'x'}, 'distinct_values': ['b', 'a', 1], 'flat': [1, 2, 3]}]
+```
+
+After `SET n +=`, `apoc.map.clean()` and `apoc.map.removeKeys()` also take a parameter, a row of `UNWIND $rows AS row`, or one key of either. The keys that are left are written, and the others leave their properties as they are. There, the keys to remove are a list of strings written out, and the values a list written out or a parameter:
+
+```python
+conn.cypher(
+    "MATCH (p:person {id: 1}) SET p += apoc.map.clean($row, ['source'], [''])",
+    {"row": {"name": "", "source": "chat"}},
+)
+print(conn.cypher("MATCH (p:person {id: 1}) RETURN p.name AS name").data())
+```
+
+```text
+[{'name': 'Ada'}]
+```
+
+Refused: `SET n = apoc.map.clean(...)` and `removeKeys()` there, `{recursive: true}` after `SET`, and a second argument of `apoc.coll.flatten()` or a third of `apoc.map.removeKeys()` that is not written out in the statement. `SET n.p =` takes `apoc.coll.toSet()` of a list written out or of a parameter, and not yet of a column, nor `apoc.coll.flatten()`. Also refused, where the answer here would not be APOC's: a node or relationship in the list of `apoc.coll.toSet()` or among the values of `apoc.map.clean()` (use `collect(DISTINCT n)`, or compare ids), a date or datetime in one list with other values there, and a datetime that `clean()` would compare with a text that starts like a date. Every other `apoc.` name is refused.
+
 ## Lists: comprehensions and list predicates
 
 A list comprehension builds a list from a list, in reads and in the values that a write sets. The elements keep their order and their type: `true` stays a boolean and `1.0` a float.
@@ -350,6 +399,55 @@ print(result.data())
 - **The ends.** Write both nodes inside `shortestPath()`, each with its label and its filter, as in the example. Or give it nodes that an earlier clause matched, as above, or that the same `MATCH` matches, as in `MATCH (a:person {id: 1}), (b:person {id: 3}), path = shortestPath((a)-[:knows*]-(b))`. An `OPTIONAL MATCH` takes two nodes that are both new or both matched earlier, and no other pattern. A start that is also an end raises Neo4j's error (`ExecutionFailed`) unless the bound starts at 0, as in `*0..8`, which gives a path of length 0. No path gives no row, and `OPTIONAL MATCH` gives a null.
 - **The bounds.** `shortestPath()` takes a lower bound of 0 or 1, and any upper bound or none. It is not held to the 64 branches of a listed path, since the search does not list paths. It follows relationships that hold the whole key of both node tables under an enforced reference, which `CREATE REL TABLE` and foreign keys give. Each reference column must be declared with the type of the key it references: SQLite compares an integer with a text that looks like it by the column's affinity, which a search does not have, so over a column of another type `min(length(path))` lists the trails and `shortestPath()` is refused with this fix. A test on the relationship is not applied before the shortest path is chosen, so `shortestPath()` refuses it, and so it does a test on a variable of an earlier clause or on both ends when the ends are new. With both ends matched earlier, such a test only keeps or drops the pair, and runs.
 - Carrying the path itself through `WITH` and `allShortestPaths()` are still refused.
+
+## Minimum total cost
+
+The fewest hops and the lowest total cost can be different routes. `CALL apoc.algo.dijkstra(a, b, types, property) YIELD weight` gives the lowest sum of a weight property along any path from `a` to `b`, by Neo4j's name for the procedure in APOC. It is the one APOC procedure that HumemDB accepts. It is on the development branch.
+
+```python
+roads = humemdb.connect(":memory:")
+roads.executescript(
+    """
+    CREATE TABLE city(id INTEGER PRIMARY KEY);
+    CREATE TABLE road(
+        src INTEGER REFERENCES city(id),
+        dst INTEGER REFERENCES city(id),
+        km REAL,
+        PRIMARY KEY (src, dst)
+    );
+    INSERT INTO city VALUES (1), (2), (3);
+    INSERT INTO road VALUES (1, 2, 9), (1, 3, 1), (3, 2, 1);
+    """
+)
+roads.execute(
+    """
+    CREATE PROPERTY GRAPH g
+        VERTEX TABLES (city)
+        EDGE TABLES (road SOURCE KEY (src) REFERENCES city (id)
+                          DESTINATION KEY (dst) REFERENCES city (id))
+    """
+)
+result = roads.cypher(
+    """
+    MATCH (a:city {id: 1}), (b:city {id: 2})
+    CALL apoc.algo.dijkstra(a, b, 'road>', 'km') YIELD weight
+    RETURN weight
+    """
+)
+print(result.data())
+```
+
+```text
+[{'weight': 2.0}]
+```
+
+- **Arguments.** The start and the end are nodes of an earlier `MATCH`. The types are a string literal: `'road>'` follows a relationship, `'<road'` goes against it, `'road'` does both, and several are joined by `|`, as in `'road>|<ferry'`. The weight is the name of a property that every listed type has, in a column declared as a number or without a type. APOC's default weight and number of paths are refused, and so is `YIELD path`, which is not built yet ([#1179](https://github.com/humemai/humemdb/issues/1179)).
+- **Result.** One row with `weight`, a float, or no row when no path leads to the end or a node is null. A start that is the end gives 0.0. There is no hop limit.
+- **Weights.** Every relationship of a listed type needs a finite weight of 0 or more. A null, negative, infinite, text, or blob weight anywhere in a listed type fails the statement, also where no path goes, with a `SELECT` that finds the rows. APOC lets a negative weight into the sum, where the answer would not be a minimum.
+- **How it runs.** A Dijkstra search on SQLite that reads the relationships out of one node at a time and does not list paths. It sees the writes of the open transaction, and an interrupt or a time limit stops it. It never runs on DuckDB. It is one search for each row, so many pairs cost that many searches.
+- **Indexes.** Each step looks up the relationships by the column that refers to the node it leaves, so give that column an index (both columns for `'road'`); the key of `road` above serves `'road>'`. The check of the weights reads each listed table once for each statement, or three index lookups with an index on the weight.
+
+The relationships are those that `shortestPath()` can follow: the whole key of both node tables under a reference the database enforces.
 
 ## Paths without an upper bound
 
@@ -669,6 +767,58 @@ print(memory.execute("SELECT a, b, since FROM knows").fetchall())
 
 Two writers cannot both make one relationship, for the reason that they cannot both create one node.
 
+## The schema, with apoc.meta.data
+
+LlamaIndex reads the schema of a graph with `CALL apoc.meta.data`, by the name APOC gives the procedure. HumemDB answers it from the [mapping](mapping.md) and the column types, so it reads no rows of your tables. It is on the development branch.
+
+```python
+library = humemdb.connect(":memory:")
+library.executescript(
+    """
+    CREATE TABLE author(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE book(id INTEGER PRIMARY KEY, title TEXT);
+    CREATE TABLE wrote(
+        author_id INTEGER REFERENCES author(id),
+        book_id INTEGER REFERENCES book(id),
+        year INTEGER,
+        PRIMARY KEY (author_id, book_id)
+    );
+    """
+)
+result = library.cypher(
+    """
+    CALL apoc.meta.data() YIELD label, other, elementType, type, property
+    RETURN elementType, label, property, type, other
+    """
+)
+for row in result.data():
+    print(*row.values())
+```
+
+```text
+node author id INTEGER []
+node author name STRING []
+node author wrote RELATIONSHIP ['book']
+node book id INTEGER []
+node book title STRING []
+relationship wrote year INTEGER []
+```
+
+| row | `label` | `property` | `type` | `elementType` | `other` |
+|---|---|---|---|---|---|
+| a property of a node | a label of the node | the property | its type | `node` | `[]` |
+| a relationship from a label | the label it starts at | the relationship type | `RELATIONSHIP` | `node` | the labels it ends at |
+| a property of a relationship | the type | the property | its type | `relationship` | `[]` |
+
+- **Order.** By `elementType`, then `label`, then `property`, each in byte order. Where a label has a property and a relationship type of one name, the property comes first. Two calls give the same rows in the same order.
+- **Merged rows.** Tables that share a label, or a relationship type, give one row for each name. Where their columns differ in type, the type is `ANY`, and `other` holds the end labels of all of them.
+- **Types.** `INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `DATE`, `DATE_TIME` (a datetime in UTC), `LOCAL_DATE_TIME`, `POINT`, `LIST` (a vector, or bytes), and `ANY` (a JSON column, or a column with no type). A type comes from the mapping, so a `DATE` column that the mapping does not [declare as a date](mapping.md#dates-lists-and-other-types) is a `FLOAT`.
+- **Differences from Neo4j.** Neo4j lists what the data holds. Here a property or a relationship type with no rows is listed too.
+- **Yield and config.** `YIELD` takes `label`, `other`, `elementType`, `type`, and `property`; APOC's other columns, such as `count`, are refused, so a `YIELD` is needed. The config takes `sample` and `maxRels`, which have nothing to sample here, and any other key is refused. In a map written in the statement, each is a number or a parameter.
+- **Refused graphs.** A table with `DYNAMIC LABEL` or `DYNAMIC PROPERTIES`, and the open graph, keep names in their rows. The call is refused there, naming the table and the column, rather than listing part of the schema.
+
+It only reads: `read_cypher`, a read-only transaction, and the read token of the [server](server.md) run it.
+
 ## Explain
 
 `explain` shows what a statement would do and runs nothing: Python `conn.explain(query, **parameters)` returns a dict, and Rust `Database::explain` an `Explain`. It holds the `access` (`read`, `write`, or `schema`), the parameters, the columns with their types, and the steps in the order they run, each with its `kind`, the `tables` that a write changes, its SQL, and the parameters that SQL binds. A parameter's value is used for its type only, and it never reaches the SQL. The `notices` are the ones that the result would carry and that are known before the statement runs. For a delete they name the `ON DELETE` actions of tables outside the graph that the delete may start, whose work is not part of the statement. The `searches` name each full-text index the statement reads and the tokenizer the catalog records for it, one line each, such as `fulltext index notes_text (tokenizer porter unicode61)`: an index made before `porter unicode61` became the default keeps its old tokenizer, which is why `run` can match `running` on one index and not on another.
@@ -823,7 +973,7 @@ Not supported today:
 - A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`; `datetime({epochMillis: n})` and `datetime({epochSeconds: n})` are [built](dates.md#a-datetime-from-a-number-since-1970)), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values
-- `CALL` of any procedure other than the two search procedures below
+- `CALL` of any procedure other than the two search procedures below, [`apoc.algo.dijkstra`](#minimum-total-cost), and [`apoc.meta.data`](#the-schema-with-apocmetadata), and every other APOC or GDS procedure
 - `SHOW INDEXES` and `SHOW CONSTRAINTS`
 
 A statement that is wrong, and not only unsupported, raises `ProgrammingError`, for example a syntax error or a missing parameter. A relationship needs a dash on both sides, as in Neo4j: `(a)>(b)`, `(a)->(b)`, `(a)-(b)` and `(a)-[r]>(b)` are syntax errors that name the place of the missing dash (#679).

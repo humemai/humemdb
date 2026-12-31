@@ -6,7 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Read;
-use crate::resolve::{self, Agg, Bound, Change, Clause, Expr, Func, Projection, SetOp, VarId};
+use crate::resolve::{
+    self, Agg, Apoc, Bound, Change, Clause, Expr, Func, Projection, SetOp, VarId,
+};
 
 /// A parameter and the path into it, as [`Read::path`].
 type Source = (String, Vec<Option<String>>);
@@ -169,6 +171,12 @@ impl Reads {
         for op in ops {
             match &op.change {
                 Change::Property { value, .. } => self.write(value),
+                // `+= apoc.map.removeKeys(row, [..])` writes what it leaves of the map as the map
+                // is written, and drops the rest unread
+                Change::Map {
+                    value: Expr::Call(Func::Apoc(Apoc::RemoveKeys), args),
+                    ..
+                } if self.source(&args[0]).is_some() => {}
                 // the whole of a row or of a map parameter, each of its values under its key
                 Change::Map { value, .. } if self.source(value).is_some() => {}
                 Change::Map { value, .. } => self.write(value),
@@ -194,6 +202,8 @@ impl Reads {
             Clause::Match { filter, .. } => filter.iter().for_each(|e| self.read(e)),
             Clause::Unwind { list, var } => self.element(*var, list),
             Clause::Project(p) => self.project(p),
+            Clause::Dijkstra(d) => d.filter.iter().for_each(|e| self.read(e)),
+            Clause::MetaData(d) => d.filter.iter().for_each(|e| self.read(e)),
             Clause::Search(s) => {
                 self.read(&s.query);
                 [&s.limit, &s.filter, &s.prefilter]

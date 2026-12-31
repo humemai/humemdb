@@ -943,6 +943,7 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
                         Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_)
                     )
                 })
+                && es.iter().filter(|(k, _)| k == key).count() <= 1
                 && xs.iter().any(|x| type_of(m, vars, x).is_temporal())
             {
                 entry(es).unwrap_or(Type::Null)

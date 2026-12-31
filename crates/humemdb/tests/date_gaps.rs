@@ -132,3 +132,30 @@ fn a_dynamic_date_key_at_a_list_end_can_still_be_a_map_key() {
     let error = db.cypher(query, &[]).unwrap_err().to_string();
     assert!(error.contains("every row"), "{query}: {error}");
 }
+
+#[test]
+fn a_repeated_map_key_does_not_resolve_an_ambiguous_date_part() {
+    let db = events();
+    let query = "MATCH (e:Event) RETURN head([{year: 1, year: 2}, e.at]).year";
+    let error = db.cypher(query, &[]).unwrap_err().to_string();
+    assert!(error.contains("every row"), "{query}: {error}");
+}
+
+#[test]
+fn a_selected_literal_string_is_not_a_stored_vector() {
+    let db = db(&[
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, at TEXT, embedding BLOB)",
+        "CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (dimensions = 2)",
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (doc LABEL Doc PROPERTIES (CAST(at AS TIMESTAMP WITH TIME ZONE) AS at, embedding))",
+        "INSERT INTO doc VALUES (1, '2026-03-01T10:00:00+00:00', vector_from_json('[1,2]'))",
+        &index_ddl("doc", "at", Form::DateTime),
+    ]);
+    assert_eq!(
+        rows(&db, "MATCH (d:Doc) WHERE [1,2] = d.embedding RETURN 1"),
+        [[Value::Integer(1)]]
+    );
+    for expr in ["{year: '[1,2]'}.year", "head([{year: '[1,2]'}, d.at]).year"] {
+        let q = format!("MATCH (d:Doc) WHERE {expr} = d.embedding RETURN 1");
+        assert!(rows(&db, &q).is_empty(), "{q}");
+    }
+}

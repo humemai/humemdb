@@ -623,8 +623,8 @@ impl Bound {
         open_key(&self.vars, m, e)
     }
 
-    pub fn is_stored(&self, e: &Expr) -> bool {
-        stored(&self.vars, e)
+    pub fn is_stored(&self, m: &Mapping, e: &Expr) -> bool {
+        stored(m, &self.vars, e)
     }
 
     /// The type of the vectors that `e` reads, where it is a vector column or a variable that a `WITH` carried one in.
@@ -680,9 +680,9 @@ const UNION_ENTITY_FIX: &str = "UNION cannot tell two nodes or two relationships
 
 /// Whether `e` gives a stored value: a property of a node or relationship, or what a list, a
 /// map, a variable, or a function that hands values on takes from one.
-fn stored(vars: &[Var], e: &Expr) -> bool {
+fn stored(m: &Mapping, vars: &[Var], e: &Expr) -> bool {
     let entity = |v: VarId| !matches!(vars[v].kind, VarKind::Value(_));
-    carries(e, &|x| match x {
+    carries(m, vars, e, &|x| match x {
         Expr::Prop(v, _) => entity(*v) || vars[*v].stored,
         Expr::Var(v) => vars[*v].stored,
         Expr::Call(Func::Properties, args) => {
@@ -694,16 +694,17 @@ fn stored(vars: &[Var], e: &Expr) -> bool {
 }
 
 /// Trace the values an expression can return, excluding conditions and other inputs.
-fn carries(e: &Expr, source: &impl Fn(&Expr) -> bool) -> bool {
-    let from = |x: &Expr| carries(x, source);
+fn carries(m: &Mapping, vars: &[Var], e: &Expr, source: &impl Fn(&Expr) -> bool) -> bool {
+    let from = |x: &Expr| carries(m, vars, x, source);
     match e {
         // A property elsewhere in the list does not turn a literal map entry
         // into a stored value (which can compare as a vector).
-        Expr::Field(base, _) => match literal_list_end(base) {
-            Some((map @ Expr::Map(_), _)) => from(map),
-            _ => from(base),
-        },
-        Expr::Index(base, _) => from(base),
+        Expr::Field(base, key)
+            if literal_list_end(base).is_some() && key_type(m, vars, base, key) != Type::Any =>
+        {
+            false
+        }
+        Expr::Field(base, _) | Expr::Index(base, _) => from(base),
         Expr::Call(Func::PathList, args) => from(&args[1]),
         Expr::Call(Func::Head | Func::Last | Func::Coalesce, args) | Expr::List(args) => {
             args.iter().any(from)
@@ -3898,7 +3899,7 @@ impl Resolver<'_> {
             let var = self.push(&name, kind, false);
             self.vars[var].vector = vector(&self.vars, self.m, &expr);
             self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
-            self.vars[var].stored = stored(&self.vars, &expr);
+            self.vars[var].stored = stored(self.m, &self.vars, &expr);
             if self.carries_dynamic(&expr) {
                 self.dynamic_vars.insert(var);
             }
@@ -4705,7 +4706,7 @@ impl Resolver<'_> {
             matches!(t, Type::Any | Type::Json) && !matches!(list, Expr::List(xs) if xs.is_empty());
         let var = self.push(name, VarKind::Value(t), hidden);
         self.vars[var].open_key = open;
-        self.vars[var].stored = stored(&self.vars, list);
+        self.vars[var].stored = stored(self.m, &self.vars, list);
         if self.carries_dynamic(list) {
             self.dynamic_vars.insert(var);
         }
@@ -5072,7 +5073,7 @@ impl Resolver<'_> {
 
     fn carries_dynamic(&self, value: &Expr) -> bool {
         !self.m.dynamic.is_empty()
-            && carries(value, &|x| match x {
+            && carries(self.m, &self.vars, value, &|x| match x {
                 Expr::Prop(v, name) => {
                     self.may_be_dynamic(*v, name) || self.dynamic_vars.contains(v)
                 }

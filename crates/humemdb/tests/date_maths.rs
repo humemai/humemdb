@@ -1179,3 +1179,22 @@ fn the_selected_map_entry_keeps_its_scalar_type() {
         .unwrap_err();
     assert!(err.to_string().contains("InvalidArgumentType"), "{err}");
 }
+
+#[test]
+fn literal_list_map_keys_keep_membership_and_ignore_unselected_numeric_columns() {
+    let db = days();
+    let q = "MATCH (e:E {n: 1}) RETURN 'x' IN head([{name: 'x'}, e.at]).name";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values(),
+        [[Value::Boolean(true)]]
+    );
+    db.execute("UPDATE event SET n = NULL WHERE n = 1", &[])
+        .unwrap();
+    for expr in [
+        "head([e.at, {year: 1}, e.n]).year",
+        "head([{year: 2026}, e.at, e.n]).year",
+    ] {
+        let q = format!("MATCH (e:E) WHERE e.n IS NULL AND {expr} > 2000 RETURN 1");
+        assert_eq!(column(&db, &q, &[]), "1", "{q}");
+    }
+}

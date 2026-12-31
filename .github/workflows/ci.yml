@@ -223,8 +223,8 @@ jobs:
             python -I bench/overhead/python/audit.py --out "$RUNNER_TEMP/speed" --scale smoke
           "$RUNNER_TEMP/uv/uv" run --no-project python bench/overhead/python/kit/summary.py "$RUNNER_TEMP/speed"
           AUDIT_DATA="$RUNNER_TEMP/speed-data" "$RUNNER_TEMP/uv/uv" run --no-project --python 3.14 --with "$wheel" \
-            python -I bench/overhead/python/audit.py --out "$RUNNER_TEMP/http" --scale smoke --only http,mcp,dates
-          for action in http_point http_blob_length http_batch16 mcp_stdio_point cypher_date_direct cypher_date_with; do
+            python -I bench/overhead/python/audit.py --out "$RUNNER_TEMP/http" --scale smoke --only http,mcp,dates,point
+          for action in http_point http_blob_length http_batch16 mcp_stdio_point cypher_date_direct cypher_date_with point_literal point_bound point_emitted_sql; do
             grep -q "\"op\": \"$action\"" "$RUNNER_TEMP/http/results.jsonl"
           done
           for clients in 1 4; do

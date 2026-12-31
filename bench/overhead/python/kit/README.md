@@ -10,7 +10,7 @@ bash make_kit.sh <40-hex commit A> <40-hex commit B> <target folder>
 bash make_kit.sh --only writes,vec <40-hex commit A> <40-hex commit B> <target folder>
 ```
 
-The default embedded suite excludes [date lookups](../README.md#indexed-date-lookups). Select `--only dates` for two wheels with Cypher date comparisons. Use `--only` for a comma-separated list of distinct, exact names from the `OPS` table in the last commit's `audit.py`. For example, `vec` selects just `vec`, and `v` is invalid. The kit records the list in order in `K_ONLY` and checksums it with the other pins.
+Select [Cypher point reads](../README.md#cypher-point-reads) with `--only point`. This diagnostic and [date lookups](../README.md#indexed-date-lookups) are opt-in. Select `--only dates` for two wheels with Cypher date comparisons. Use `--only` for a comma-separated list of distinct, exact names from the `OPS` table in the last commit's `audit.py`. For example, `vec` selects just `vec`, and `v` is invalid. The kit records the list in order in `K_ONLY` and checksums it with the other pins.
 
 For a feature PR, test answers and a bound on work as inputs grow in CI. For affected operations, use the base commit as A and the feature commit as B. Run the labels below on the same benchmark host. Report both commits, median and p95 changes, repeat spread, and validity checks. For a new operation with no comparable baseline, use the single-commit form and record the initial measurements. For a release, omit `--only` for the embedded suite and use a separate HTTP kit when both wheels support it.
 

@@ -822,6 +822,64 @@ def op_dates(rec, sc):
             a.close()
 
 
+def op_point(rec, sc):
+    """Same keys and columns for fresh Cypher, bound Cypher and replay of the emitted SQL (#1261)."""
+    n = sc["cypher"]
+    arms = fresh_pair("point", n)
+    db = arms[0].conn
+    try:
+        db.execute(GRAPH)
+        keys = [(i * 7919 + 1) % n for i in range(min(n, 3000))]
+        if len(set(keys)) != len(keys):
+            sys.exit("point: expected distinct keys")
+        query = "MATCH (m:M) WHERE m.id = %s RETURN m.a, m.b, m.s"
+        select = "select a, b, s from m where id=%s"
+        cypher = [query % j for j in keys]
+        sql = [select % j for j in keys]
+        bound = query % "$id"
+        prepared = select % "?"
+
+        def literal(a, i):
+            if a.kind == "hdb":
+                return a.conn.cypher(cypher[i]).single()
+            return a.conn.execute(sql[i]).fetchone()
+
+        def parameter(a, i):
+            if a.kind == "hdb":
+                return a.conn.cypher(bound, {"id": keys[i]}).single()
+            return a.conn.execute(prepared, (keys[i],)).fetchone()
+
+        def measure(name, fn, warm, note):
+            h, b = per_call(arms, fn, len(keys), warm=warm)
+            for i, j in enumerate(keys):
+                expected = rows(1, start=j)[0][1:]
+                for a in arms:
+                    same(f"{name}, {a.kind}, id {j}", fn(a, i), expected)
+            rec.add(result(name, n, h, b, note))
+
+        # Prime the reader connections and data pages without preparing any literal text.
+        same_reads("point_warm", arms, parameter, calls=len(keys))
+        measure("point_literal", literal, 0, "fresh literal Cypher vs literal SQL")
+        measure("point_bound", parameter, 10, "reused Cypher vs SQL, binding the same keys")
+
+        # Collect the engine's own statements outside the clock. A later plan may need a
+        # different replay harness, so refuse extra steps and parameters.
+        emitted = []
+        for text in cypher:
+            steps = db.explain(text)["steps"]
+            if len(steps) != 1 or steps[0]["kind"] != "query" or steps[0]["parameters"]:
+                sys.exit("point: expected a single literal query step")
+            emitted.append(steps[0]["sql"])
+
+        def replay(a, i):
+            return a.conn.execute(emitted[i]).fetchone()
+
+        measure("point_emitted_sql", replay, 0, "generated SQL through both SQL APIs, excluding Cypher compilation")
+    finally:
+        for a in arms:
+            a.close()
+
+
 def op_cypher2(rec, sc):
     """Cypher writes, scaling with the table and with the schema, and the cost of a new query text."""
     n = sc["cypher"]
@@ -2481,6 +2539,7 @@ OPS = {
     "relate": op_relate,
     "cypher2": op_cypher2,
     "dates": op_dates,
+    "point": op_point,
     "fts": op_fts,
     "vec": op_vec,
     "conc": op_conc,
@@ -2501,7 +2560,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--scale", default="smoke", choices=SCALES)
-    ap.add_argument("--only", default=",".join(op for op in OPS if op not in ("http", "mcp", "dates")))
+    ap.add_argument("--only", default=",".join(op for op in OPS if op not in ("http", "mcp", "dates", "point")))
     args = ap.parse_args()
     # validate before anything is written: an exact op name, else every op name that starts with the token
     names = []

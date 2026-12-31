@@ -11,6 +11,10 @@ uv run python report.py results/audit-NAME [--over 1.25] [--defaults]
 
 `--scale smoke` runs the selected operations at a few hundred rows (about a minute); CI runs it for errors and answers only, no time is read. Every result line needs a check that both sides gave the same answer (the rows a read returned, or the rows the writes left), and a difference ends the run. The arms alternate in blocks (per-call operations) or per repetition (bulk operations), the setup of a bulk operation is outside the clock, and every result line holds the median and the 95th percentile of the repetitions or calls. `schema_scan.py`, `vector_cache.py` and `explain_writes.py` are the small experiments behind the issues named below.
 
+## Cypher point reads
+
+Use `--only point` to compare distinct literal queries with one parameterized query on the same keys and columns. A third case runs the literal SQL from `explain` through both SQL APIs. Both connections read every key with a bound parameter before the first sample. Input text, plan extraction, and checks of every key are outside the clock. These are separate calls with different execution paths. Subtracting their timings cannot isolate compiler time.
+
 ## Indexed date lookups
 
 Use `--only dates` to compare a date parameter directly with `date(e.at)` and through a Cypher `WITH` alias. One event matches at each table size. The SQLite baseline uses a half-open range over the same timestamp index. Both paths fetch all matching IDs. The audit checks the answer before timing and excludes index creation. The [CI test](../../../crates/humemdb/tests/date_range_work.rs) checks that SQLite work stays bounded as rows are added outside the selected day.

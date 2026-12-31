@@ -352,21 +352,21 @@ pub(crate) fn top_names(p: &Plan) -> Option<Vec<&str>> {
 /// returns values, no node or relationship), the one below is the statement. As its own
 /// level, SQLite runs it as a co-routine and cannot merge a `UNION ALL` under `ORDER BY ...
 /// LIMIT` (`labels.top10`). Results are read by position, so the names do not matter.
-pub(crate) fn last(plan: &mut Plan) {
+fn last(plan: &mut Plan) -> bool {
     let Plan::Project {
         input,
         items,
         distinct: false,
     } = plan
     else {
-        return;
+        return false;
     };
     let Plan::Derived {
         input: inner,
         alias,
     } = input.as_mut()
     else {
-        return;
+        return false;
     };
     let same = top_names(inner).is_some_and(|names| {
         names.len() == items.len()
@@ -377,11 +377,15 @@ pub(crate) fn last(plan: &mut Plan) {
     if same {
         *plan = std::mem::replace(inner.as_mut(), Plan::Unit);
     }
+    same
 }
 
 /// Drops the columns of derived tables that nothing reads, until none is left to drop (a
 /// column dropped outside may leave one inside unread).
 pub(crate) fn columns(plan: &mut Plan) {
+    // Drop an exact pass-through before collecting references to all its columns.
+    // Otherwise an unused precision flag may hide the match until pruning finishes.
+    let collapsed = last(plan);
     loop {
         let r = refs(plan);
         let mut changed = false;
@@ -393,6 +397,43 @@ pub(crate) fn columns(plan: &mut Plan) {
         if !changed {
             break;
         }
+    }
+    if !collapsed {
+        last(plan);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn drop_the_last_projection_before_or_after_pruning_a_precision_flag() {
+    let value = (SExpr::Int(7), "value".to_string());
+    let project = |items| Plan::Project {
+        input: Box::new(Plan::Unit),
+        items,
+        distinct: false,
+    };
+    let result = project(vec![value.clone()]);
+    for inner in [
+        result.clone(),
+        project(vec![value.clone(), (SExpr::Bool(true), "half".into())]),
+    ] {
+        let mut plan = Plan::Project {
+            input: Box::new(Plan::Derived {
+                alias: "g".into(),
+                input: Box::new(inner.clone()),
+            }),
+            items: vec![(
+                SExpr::Column {
+                    alias: "g".into(),
+                    name: "value".into(),
+                },
+                "v".into(),
+            )],
+            distinct: false,
+        };
+        assert_eq!(last(&mut plan.clone()), inner == result);
+        columns(&mut plan);
+        assert_eq!(plan, result);
     }
 }
 

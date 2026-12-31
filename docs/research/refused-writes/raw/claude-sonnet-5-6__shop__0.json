@@ -1,0 +1,51 @@
+{
+ "engine": "0ea9017e457516f4a761bd794917e5529b5f510f",
+ "model": "claude-sonnet-5-6",
+ "task": "shop",
+ "sample": 0,
+ "system": "You write Cypher for a database. Reply with the statements in one code block, each ending with a semicolon. The statements are run one at a time, in order.",
+ "prompt": "Write the Cypher that stores these facts in an empty HumemDB database. Use exactly these labels, relationship types, and property names.\n\nNodes:\n- Customer: id = 1, email = ana@example.com, joined = 2024-05-20\n- Customer: id = 2, email = li@example.com, joined = 2025-11-02\n- Product: sku = TEA-1, title = Green tea, price = 4.5\n- Product: sku = MUG-2, title = Mug, price = 9.0\n- Order: number = 1001, placed_at = 2026-06-01T10:00:00\n- Order: number = 1002, placed_at = 2026-06-03T16:45:00\n\nRelationships:\n- PLACED from the Customer with id = 1 to the Order with number = 1001\n- PLACED from the Customer with id = 2 to the Order with number = 1002\n- CONTAINS from the Order with number = 1001 to the Product with sku = TEA-1, quantity = 2\n- CONTAINS from the Order with number = 1001 to the Product with sku = MUG-2, quantity = 1\n- CONTAINS from the Order with number = 1002 to the Product with sku = TEA-1, quantity = 5",
+ "answers": [
+  {
+   "text": "```cypher\nCREATE (:Customer {id: 1, email: 'ana@example.com', joined: '2024-05-20'});\nCREATE (:Customer {id: 2, email: 'li@example.com', joined: '2025-11-02'});\nCREATE (:Product {sku: 'TEA-1', title: 'Green tea', price: 4.5});\nCREATE (:Product {sku: 'MUG-2', title: 'Mug', price: 9.0});\nCREATE (:Order {number: 1001, placed_at: '2026-06-01T10:00:00'});\nCREATE (:Order {number: 1002, placed_at: '2026-06-03T16:45:00'});\nMATCH (c:Customer {id: 1}), (o:Order {number: 1001}) CREATE (c)-[:PLACED]->(o);\nMATCH (c:Customer {id: 2}), (o:Order {number: 1002}) CREATE (c)-[:PLACED]->(o);\nMATCH (o:Order {number: 1001}), (p:Product {sku: 'TEA-1'}) CREATE (o)-[:CONTAINS {quantity: 2}]->(p);\nMATCH (o:Order {number: 1001}), (p:Product {sku: 'MUG-2'}) CREATE (o)-[:CONTAINS {quantity: 1}]->(p);\nMATCH (o:Order {number: 1002}), (p:Product {sku: 'TEA-1'}) CREATE (o)-[:CONTAINS {quantity: 5}]->(p);\n```",
+   "stop_reason": "end_turn",
+   "statements": 11,
+   "accepted": [],
+   "refused": "CREATE (:Customer {id: 1, email: 'ana@example.com', joined: '2024-05-20'})",
+   "error": "NotSupportedError: not supported yet (write.create.node): no node table has the label (:Customer). Run: CREATE NODE TABLE Customer(id INT64, email STRING, joined STRING, PRIMARY KEY (id)); then this statement again",
+   "feedback": "These statements were accepted and have run:\n(none)\n\nThis statement was refused:\nCREATE (:Customer {id: 1, email: 'ana@example.com', joined: '2024-05-20'});\n\nThe error was:\nNotSupportedError: not supported yet (write.create.node): no node table has the label (:Customer). Run: CREATE NODE TABLE Customer(id INT64, email STRING, joined STRING, PRIMARY KEY (id)); then this statement again\n\nReply with the statements still to run, in one code block, each ending with a semicolon."
+  },
+  {
+   "text": "The database needs each table declared before data can be written to it. No statements have succeeded yet, so this list includes the node tables, the relationship tables and all the data. Dates and timestamps are stored as `STRING`, following the type suggested for `joined` in the error message.\n\n```cypher\nCREATE NODE TABLE Customer(id INT64, email STRING, joined STRING, PRIMARY KEY (id));\nCREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku));\nCREATE NODE TABLE Order(number INT64, placed_at STRING, PRIMARY KEY (number));\nCREATE REL TABLE PLACED(FROM Customer TO Order);\nCREATE REL TABLE CONTAINS(FROM Order TO Product, quantity INT64);\nCREATE (:Customer {id: 1, email: 'ana@example.com', joined: '2024-05-20'});\nCREATE (:Customer {id: 2, email: 'li@example.com', joined: '2025-11-02'});\nCREATE (:Product {sku: 'TEA-1', title: 'Green tea', price: 4.5});\nCREATE (:Product {sku: 'MUG-2', title: 'Mug', price: 9.0});\nCREATE (:Order {number: 1001, placed_at: '2026-06-01T10:00:00'});\nCREATE (:Order {number: 1002, placed_at: '2026-06-03T16:45:00'});\nMATCH (c:Customer {id: 1}), (o:Order {number: 1001}) CREATE (c)-[:PLACED]->(o);\nMATCH (c:Customer {id: 2}), (o:Order {number: 1002}) CREATE (c)-[:PLACED]->(o);\nMATCH (o:Order {number: 1001}), (p:Product {sku: 'TEA-1'}) CREATE (o)-[:CONTAINS {quantity: 2}]->(p);\nMATCH (o:Order {number: 1001}), (p:Product {sku: 'MUG-2'}) CREATE (o)-[:CONTAINS {quantity: 1}]->(p);\nMATCH (o:Order {number: 1002}), (p:Product {sku: 'TEA-1'}) CREATE (o)-[:CONTAINS {quantity: 5}]->(p);\n```",
+   "stop_reason": "end_turn",
+   "statements": 16,
+   "accepted": [
+    "CREATE NODE TABLE Customer(id INT64, email STRING, joined STRING, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku))",
+    "CREATE NODE TABLE Order(number INT64, placed_at STRING, PRIMARY KEY (number))",
+    "CREATE REL TABLE PLACED(FROM Customer TO Order)",
+    "CREATE REL TABLE CONTAINS(FROM Order TO Product, quantity INT64)",
+    "CREATE (:Customer {id: 1, email: 'ana@example.com', joined: '2024-05-20'})",
+    "CREATE (:Customer {id: 2, email: 'li@example.com', joined: '2025-11-02'})",
+    "CREATE (:Product {sku: 'TEA-1', title: 'Green tea', price: 4.5})",
+    "CREATE (:Product {sku: 'MUG-2', title: 'Mug', price: 9.0})",
+    "CREATE (:Order {number: 1001, placed_at: '2026-06-01T10:00:00'})",
+    "CREATE (:Order {number: 1002, placed_at: '2026-06-03T16:45:00'})",
+    "MATCH (c:Customer {id: 1}), (o:Order {number: 1001}) CREATE (c)-[:PLACED]->(o)",
+    "MATCH (c:Customer {id: 2}), (o:Order {number: 1002}) CREATE (c)-[:PLACED]->(o)",
+    "MATCH (o:Order {number: 1001}), (p:Product {sku: 'TEA-1'}) CREATE (o)-[:CONTAINS {quantity: 2}]->(p)",
+    "MATCH (o:Order {number: 1001}), (p:Product {sku: 'MUG-2'}) CREATE (o)-[:CONTAINS {quantity: 1}]->(p)",
+    "MATCH (o:Order {number: 1002}), (p:Product {sku: 'TEA-1'}) CREATE (o)-[:CONTAINS {quantity: 5}]->(p)"
+   ],
+   "refused": null,
+   "error": null
+  }
+ ],
+ "check": {
+  "success": true,
+  "wanted": 11,
+  "missing": [],
+  "extra": [],
+  "query_errors": []
+ }
+}

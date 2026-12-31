@@ -1,0 +1,49 @@
+{
+ "engine": "0ea9017e457516f4a761bd794917e5529b5f510f",
+ "model": "claude-haiku-5-5",
+ "task": "people",
+ "sample": 2,
+ "system": "You write Cypher for a database. Reply with the statements in one code block, each ending with a semicolon. The statements are run one at a time, in order.",
+ "prompt": "Write the Cypher that stores these facts in an empty HumemDB database. Use exactly these labels, relationship types, and property names.\n\nNodes:\n- City: id = 1, name = Amsterdam, population = 930000\n- City: id = 2, name = Utrecht, population = 370000\n- Person: id = 1, name = Ada, birth_year = 1990\n- Person: id = 2, name = Bo, birth_year = 1985\n- Person: id = 3, name = Cem, birth_year = 2000\n\nRelationships:\n- LIVES_IN from the Person with id = 1 to the City with id = 1\n- LIVES_IN from the Person with id = 2 to the City with id = 2\n- LIVES_IN from the Person with id = 3 to the City with id = 1\n- KNOWS from the Person with id = 1 to the Person with id = 2, since = 2015-03-01\n- KNOWS from the Person with id = 2 to the Person with id = 3, since = 2021-07-15",
+ "answers": [
+  {
+   "text": "```cypher\nCREATE (:City {id: 1, name: 'Amsterdam', population: 930000});\nCREATE (:City {id: 2, name: 'Utrecht', population: 370000});\nCREATE (:Person {id: 1, name: 'Ada', birth_year: 1990});\nCREATE (:Person {id: 2, name: 'Bo', birth_year: 1985});\nCREATE (:Person {id: 3, name: 'Cem', birth_year: 2000});\nMATCH (p:Person {id: 1}), (c:City {id: 1}) CREATE (p)-[:LIVES_IN]->(c);\nMATCH (p:Person {id: 2}), (c:City {id: 2}) CREATE (p)-[:LIVES_IN]->(c);\nMATCH (p:Person {id: 3}), (c:City {id: 1}) CREATE (p)-[:LIVES_IN]->(c);\nMATCH (a:Person {id: 1}), (b:Person {id: 2}) CREATE (a)-[:KNOWS {since: '2015-03-01'}]->(b);\nMATCH (a:Person {id: 2}), (b:Person {id: 3}) CREATE (a)-[:KNOWS {since: '2021-07-15'}]->(b);\n```",
+   "stop_reason": "end_turn",
+   "statements": 10,
+   "accepted": [],
+   "refused": "CREATE (:City {id: 1, name: 'Amsterdam', population: 930000})",
+   "error": "NotSupportedError: not supported yet (write.create.node): no node table has the label (:City). Run: CREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id)); then this statement again",
+   "feedback": "These statements were accepted and have run:\n(none)\n\nThis statement was refused:\nCREATE (:City {id: 1, name: 'Amsterdam', population: 930000});\n\nThe error was:\nNotSupportedError: not supported yet (write.create.node): no node table has the label (:City). Run: CREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id)); then this statement again\n\nReply with the statements still to run, in one code block, each ending with a semicolon."
+  },
+  {
+   "text": "```cypher\nCREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id));\nCREATE NODE TABLE Person(id INT64, name STRING, birth_year INT64, PRIMARY KEY (id));\nCREATE REL TABLE LIVES_IN(FROM Person TO City);\nCREATE REL TABLE KNOWS(FROM Person TO Person, since STRING);\nCREATE (:City {id: 1, name: 'Amsterdam', population: 930000});\nCREATE (:City {id: 2, name: 'Utrecht', population: 370000});\nCREATE (:Person {id: 1, name: 'Ada', birth_year: 1990});\nCREATE (:Person {id: 2, name: 'Bo', birth_year: 1985});\nCREATE (:Person {id: 3, name: 'Cem', birth_year: 2000});\nMATCH (p:Person {id: 1}), (c:City {id: 1}) CREATE (p)-[:LIVES_IN]->(c);\nMATCH (p:Person {id: 2}), (c:City {id: 2}) CREATE (p)-[:LIVES_IN]->(c);\nMATCH (p:Person {id: 3}), (c:City {id: 1}) CREATE (p)-[:LIVES_IN]->(c);\nMATCH (a:Person {id: 1}), (b:Person {id: 2}) CREATE (a)-[:KNOWS {since: '2015-03-01'}]->(b);\nMATCH (a:Person {id: 2}), (b:Person {id: 3}) CREATE (a)-[:KNOWS {since: '2021-07-15'}]->(b);\n```",
+   "stop_reason": "end_turn",
+   "statements": 14,
+   "accepted": [
+    "CREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Person(id INT64, name STRING, birth_year INT64, PRIMARY KEY (id))",
+    "CREATE REL TABLE LIVES_IN(FROM Person TO City)",
+    "CREATE REL TABLE KNOWS(FROM Person TO Person, since STRING)",
+    "CREATE (:City {id: 1, name: 'Amsterdam', population: 930000})",
+    "CREATE (:City {id: 2, name: 'Utrecht', population: 370000})",
+    "CREATE (:Person {id: 1, name: 'Ada', birth_year: 1990})",
+    "CREATE (:Person {id: 2, name: 'Bo', birth_year: 1985})",
+    "CREATE (:Person {id: 3, name: 'Cem', birth_year: 2000})",
+    "MATCH (p:Person {id: 1}), (c:City {id: 1}) CREATE (p)-[:LIVES_IN]->(c)",
+    "MATCH (p:Person {id: 2}), (c:City {id: 2}) CREATE (p)-[:LIVES_IN]->(c)",
+    "MATCH (p:Person {id: 3}), (c:City {id: 1}) CREATE (p)-[:LIVES_IN]->(c)",
+    "MATCH (a:Person {id: 1}), (b:Person {id: 2}) CREATE (a)-[:KNOWS {since: '2015-03-01'}]->(b)",
+    "MATCH (a:Person {id: 2}), (b:Person {id: 3}) CREATE (a)-[:KNOWS {since: '2021-07-15'}]->(b)"
+   ],
+   "refused": null,
+   "error": null
+  }
+ ],
+ "check": {
+  "success": true,
+  "wanted": 10,
+  "missing": [],
+  "extra": [],
+  "query_errors": []
+ }
+}

@@ -299,6 +299,8 @@ The price is the index: an ordering comparison on a column of numbers is wrapped
 
 A column that cannot hold text needs none of this, and gets none of it: a column declared `INTEGER`, `INT`, or `REAL` in a `STRICT` table, and the `INTEGER PRIMARY KEY` that is the rowid. HumemDB reads that from the table when it opens the database, and compiles `WHERE`, `ORDER BY`, `min()`, `max()`, `sum()`, and `avg()` over it as plain SQL. A number that `WITH` carries from such columns is also plain.
 
+The same holds where the type of a value is known only when the query runs, such as what `min()` or `max()` picks from a list of numbers and strings, or a column with no declared type: text is not ordered against a number, so `UNWIND [1, 'x'] AS n WITH min(n) AS v RETURN v > 0` gives null. `ORDER BY`, `min()`, and `max()` still order all values.
+
 ### A list column
 
 A column declared `list` or `json` holds a list of numbers, strings, or booleans as JSON text (a column under a vector index is not JSON: it is a BLOB of 32-bit or 16-bit floats, which Cypher writes from a list and reads as the list), and a Cypher property of it is the list itself. Write or pass the list (`embedding: [0.0, 0.6, 0.8, 0.0]`, or a parameter whose value is that list, in JSON too), not the text of one: the text is a string in Cypher, and a write of it is refused with this fix.

@@ -24,6 +24,11 @@ one stops that write too, which is then rolled back.
   --request-limit BYTES   the largest request (default 10485760)
   --answer-limit BYTES    the largest answer (default 33554432)
   --write-wait SECONDS    how long a write waits for the writes before it (default 5)
+  --transaction-idle-limit SECONDS
+                          the longest a transaction that writes may wait for its next request
+                          before it is rolled back (default 5)
+  --transaction-time-limit SECONDS
+                          the longest a transaction that writes may stay open (default 30)
 
 A file that is named serve is written ./serve.";
 
@@ -38,6 +43,9 @@ pub struct Config {
     pub limits: Limits,
     pub request_limit: usize,
     pub write_wait: Duration,
+    /// Of a transaction that writes and stays open between requests.
+    pub transaction_idle: Duration,
+    pub transaction_time: Duration,
 }
 
 /// `None` for `--help`.
@@ -58,6 +66,8 @@ pub fn parse(args: Vec<String>) -> Result<Option<Config>, String> {
         limits: Limits::default(),
         request_limit: 10 << 20,
         write_wait: Duration::from_secs(5),
+        transaction_idle: Duration::from_secs(5),
+        transaction_time: Duration::from_secs(30),
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -105,6 +115,12 @@ pub fn parse(args: Vec<String>) -> Result<Option<Config>, String> {
             "--request-limit" => c.request_limit = number(value()?)? as usize,
             "--answer-limit" => c.limits.bytes = number(value()?)? as usize,
             "--write-wait" => c.write_wait = Duration::from_secs(number(value()?)?.into()),
+            "--transaction-idle-limit" => {
+                c.transaction_idle = Duration::from_secs(number(value()?)?.into());
+            }
+            "--transaction-time-limit" => {
+                c.transaction_time = Duration::from_secs(number(value()?)?.into());
+            }
             _ => return Err(one_file(&format!("serve has no option {name}"))),
         }
     }

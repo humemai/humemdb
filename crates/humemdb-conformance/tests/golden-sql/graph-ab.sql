@@ -640,8 +640,8 @@ SELECT "m8"."c4" AS "c9" FROM json_each(json_array(2, '3')) AS "u1" JOIN (SELECT
 SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE ((json_extract(?1, '$."id"') = "m7"."c3") AND ((json_type(?2, '$."id"') IN ('integer', 'real')) OR ((json_extract(?1, '$."id"') IS NULL) OR ("m7"."c3" IS NULL))));
 
 -- case rows.map_form_4 (fixture toy)
--- query, binds ?1=$m (json), ?2=$m (json), ?3=$m (json)
-SELECT "m7"."c3" AS "c8", CASE WHEN ((json_extract(?2, '$."x"') = "m7"."c3") AND ((json_type(?3, '$."x"') IN ('integer', 'real')) OR ((json_extract(?2, '$."x"') IS NULL) OR ("m7"."c3" IS NULL)))) THEN 'y' ELSE 'n' END AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
+-- query, binds ?1=$m (json), ?2=$m (json)
+SELECT "m7"."c3" AS "c8", CASE WHEN ((json_extract(?1, '$."x"') = "m7"."c3") AND ((json_type(?2, '$."x"') IN ('integer', 'real')) OR ((json_extract(?1, '$."x"') IS NULL) OR ("m7"."c3" IS NULL)))) THEN 'y' ELSE 'n' END AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
 
 -- case rows.map_form_5 (fixture toy)
 -- refused: read.quantifier

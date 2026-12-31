@@ -139,9 +139,13 @@ fn a_dynamic_date_key_at_a_list_end_can_still_be_a_map_key() {
          thing LABEL N PROPERTIES (id) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props))",
         r#"INSERT INTO thing VALUES (1, 'Other', '{"d": "2020-05-01"}')"#,
     ]);
-    let query = "MATCH (x:N) RETURN head([x.d, {year: 1}]).year";
-    let error = db.cypher(query, &[]).unwrap_err().to_string();
-    assert!(error.contains("every row"), "{query}: {error}");
+    for query in [
+        "MATCH (x:N) RETURN head([x.d, {year: 1}]).year",
+        "MATCH (x:N) RETURN coalesce(x.d, {year: 1}).year",
+    ] {
+        let error = db.cypher(query, &[]).unwrap_err().to_string();
+        assert!(error.contains("every row"), "{query}: {error}");
+    }
 }
 
 #[test]

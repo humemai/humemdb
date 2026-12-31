@@ -1068,7 +1068,7 @@ impl Database {
             return Err("a database in memory has no copy".into());
         }
         let file = self.copy_home()?;
-        if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
+        if self.shared.held_by_this_thread() {
             return Err(
                 "the thread holds a transaction block, and the copy holds committed data".into(),
             );

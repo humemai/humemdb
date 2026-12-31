@@ -201,6 +201,15 @@ fn a_row_runs_the_body_once_for_itself() {
             "MATCH (p:person) CALL (*) { MATCH (p)-[:knows]->(f) RETURN count(f) AS n } RETURN p.name, n ORDER BY p.name",
             "Ann,2; Bob,1; Cid,0",
         ),
+        (
+            "MATCH (p:person) CALL { WITH * MATCH (p)-[:knows]->(f) RETURN count(f) AS n } RETURN p.name, n ORDER BY p.name",
+            "Ann,2; Bob,1; Cid,0",
+        ),
+        // of no rows, what an expression binds itself is still there
+        (
+            "UNWIND [1] AS i CALL () { UNWIND [] AS y RETURN count(*) = 0 AND any(x IN [1] WHERE x = 1) AS ok } RETURN ok",
+            "true",
+        ),
         // the scope clause keeps its variables after a WITH
         (
             "MATCH (p:person) CALL (p) { MATCH (p)-[:knows]->(f) WITH count(f) AS n RETURN p.name AS who, n } RETURN who, n ORDER BY who",

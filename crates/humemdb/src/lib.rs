@@ -1449,9 +1449,7 @@ impl Database {
     }
 
     fn refuse_in_own_block(&self) -> Result<()> {
-        // the thread is asked for only when a block holds the writer: `thread::current` clones
-        // and drops an `Arc` on every call otherwise (#347)
-        if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
+        if self.shared.held_by_this_thread() {
             return Err(Error::Misuse(crate::Message::with_fix(
                 "this thread holds the writer in an open transaction block: ",
                 "run the statement \
@@ -1878,9 +1876,22 @@ impl OwnedTransaction {
             .as_mut()
             .filter(|h| h.block == self.block)
         {
-            h.thread = std::thread::current().id();
+            h.thread = Some(std::thread::current().id());
         }
         self.tx()
+    }
+
+    /// No thread holds the transaction until its next statement, for the server, whose requests
+    /// share threads: a call on the [`Database`] that needs the writer then waits on this thread
+    /// as on any other.
+    #[doc(hidden)]
+    pub fn leave_thread(&self) {
+        if let Some(h) = lock(&self.db.shared.holder)
+            .as_mut()
+            .filter(|h| h.block == self.block)
+        {
+            h.thread = None;
+        }
     }
 
     /// Run one SQL statement that returns no rows; the number of rows it changed.
@@ -2015,11 +2026,21 @@ impl Drop for OwnedTransaction {
     }
 }
 
+impl Shared {
+    /// Whether a transaction block that this thread runs holds the writer. The thread is asked for
+    /// only when a block holds it: `thread::current` clones and drops an `Arc` on every call
+    /// otherwise (#347).
+    fn held_by_this_thread(&self) -> bool {
+        lock(&self.holder).is_some_and(|h| h.thread == Some(std::thread::current().id()))
+    }
+}
+
 /// The transaction block that holds the writer: its number, and the thread that holds it.
 #[derive(Debug, Clone, Copy)]
 struct Hold {
     block: u64,
-    thread: ThreadId,
+    /// `None` between the calls of a transaction that no thread holds.
+    thread: Option<ThreadId>,
 }
 
 impl Hold {
@@ -2027,7 +2048,7 @@ impl Hold {
     fn new(sh: &Shared) -> Hold {
         Hold {
             block: sh.blocks.fetch_add(1, Ordering::Relaxed),
-            thread: std::thread::current().id(),
+            thread: Some(std::thread::current().id()),
         }
     }
 }

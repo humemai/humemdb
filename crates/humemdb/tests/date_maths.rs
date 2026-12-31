@@ -705,6 +705,43 @@ fn a_comparison_of_the_date_of_a_column_searches_its_index() {
     assert!(e.contains("not text"), "{e}");
 }
 
+// a date that WITH computed, or that is moved after it, gives the rows the date itself gives (#974)
+#[test]
+fn a_date_computed_by_with_compares_as_the_date_itself() {
+    let db = days();
+    let with = "WITH date('2026-03-02') - duration('P1D') AS d MATCH (e:E)";
+    let moved = "WITH date('2026-03-02') AS d MATCH (e:E)";
+    for (op, want) in [
+        ("=", "1 2"),
+        ("<", "5"),
+        ("<=", "1 2 5"),
+        (">", "3"),
+        (">=", "1 2 3"),
+    ] {
+        for q in [
+            format!("{with} WHERE date(e.at) {op} d RETURN e.n ORDER BY e.n"),
+            format!(
+                "{moved} WHERE date(e.at) {op} d - duration({{days: 1}}) RETURN e.n ORDER BY e.n"
+            ),
+        ] {
+            assert_eq!(column(&db, &q, &[]), want, "{q}");
+        }
+    }
+}
+
+// each column names the one before twice, and is still looked at once for the index range
+#[test]
+fn a_long_chain_of_with_is_planned_for_its_date_range() {
+    let db = days();
+    let chain: String = (0..40)
+        .map(|i| format!("WITH DISTINCT n{i} + n{i} AS n{} ", i + 1))
+        .collect();
+    let q = format!(
+        "WITH 0 AS n0 {chain}MATCH (e:E) WHERE date(e.at) = date('2026-03-01') + duration({{days: n40}}) RETURN e.n ORDER BY e.n"
+    );
+    assert_eq!(column(&db, &q, &[]), "1 2");
+}
+
 #[test]
 fn the_date_of_a_value_in_results_grouping_order_and_writes() {
     let db = days();
@@ -851,11 +888,120 @@ fn another_key_of_a_value_that_is_a_map_or_a_date_is_read_from_the_map() {
     ] {
         let q = format!("MATCH (e:E {{n: 1}}) RETURN {of}.name");
         assert_eq!(column(&db, &q, &[]), "x", "{q}");
-        // a part of a date is not read from it
-        let q = format!("MATCH (e:E {{n: 1}}) RETURN {of}.year");
-        let e = db.cypher(&q, &[]).map(|_| ()).unwrap_err().to_string();
-        assert!(e.contains("every row"), "{q}: {e}");
     }
+    // a part of a date is not read through head(), where the value picked is not known
+    let q = "MATCH (e:E {n: 1}) RETURN head([CASE WHEN e.n = 1 THEN {name: 'x'} ELSE e.at END, e.at]).year";
+    let e = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+    assert!(e.contains("every row"), "{q}: {e}");
+}
+
+// CASE and coalesce() say which value they pick, so each is read as what it is (#974)
+#[test]
+fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
+    let db = days();
+    // `day` of events 1 to 5: 2026-02-28, 2026-03-01, and null for the others
+    for (of, want) in [
+        ("coalesce(e.day, {year: 1}).year", "2026 2026 1 1 1"),
+        (
+            "CASE WHEN e.day IS NULL THEN {year: 1} ELSE e.day END.year",
+            "2026 2026 1 1 1",
+        ),
+        (
+            "CASE e.n WHEN 1 THEN {month: 7} ELSE e.day END.month",
+            "7 3 null null null",
+        ),
+        (
+            "coalesce(e.day, CASE WHEN e.n = 3 THEN {day: 9} END).day",
+            "28 1 9 null null",
+        ),
+        (
+            "coalesce(e.day, e.at, {year: 1}).year + 1",
+            "2027 2027 2027 2 2027",
+        ),
+    ] {
+        let q = format!("MATCH (e:E) RETURN {of} ORDER BY e.n");
+        assert_eq!(column(&db, &q, &[]), want, "{q}");
+    }
+    // every value is a part of a date or a literal, so the comparison is one of numbers
+    let q =
+        "MATCH (e:E) WHERE coalesce(e.day, e.at, {year: 1}).year = 2026 RETURN e.n ORDER BY e.n";
+    assert_eq!(column(&db, q, &[]), "1 2 3 5");
+    // a map under another repeated key is still followed
+    let q = "MATCH (e:E {n: 1}) RETURN {d: coalesce(e.day, e.at), x: 1, x: 2}.d.day";
+    assert_eq!(column(&db, q, &[]), "28", "{q}");
+    // of a repeated key nothing is told, so the value that SQL reads is read as it is
+    let q = "MATCH (e:E {n: 1}) WITH {d: {year: 7}, d: coalesce(e.day, e.at)} AS m RETURN m.d.year";
+    assert_eq!(column(&db, q, &[]), "7", "{q}");
+    // a list of dates is no date
+    let q = "RETURN coalesce([date('2026-01-01')], {year: 1}).year";
+    let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("every row"), "{err}");
+    // a repeated key, whose first value SQL would read, is not read this way
+    let q = "MATCH (e:E) RETURN coalesce(e.day, {year: 1, year: 2}).year";
+    let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("every row"), "{err}");
+    // no value is left out of an aggregation
+    let q = "MATCH (e:E) RETURN coalesce(max(e.day), {year: 1}).year";
+    assert_eq!(column(&db, q, &[]), "2026", "{q}");
+    // a column in the map is not read this way: it would be checked as a number on every row
+    let q = "MATCH (e:E) RETURN coalesce(e.day, {year: e.n}).year";
+    let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("every row"), "{err}");
+}
+
+// what a CASE tests is not compared as a number with what it is compared with
+#[test]
+fn a_null_column_in_the_test_of_a_case_keeps_the_row() {
+    let db = days();
+    db.execute("UPDATE event SET n = NULL WHERE n = 3", &[])
+        .unwrap();
+    for of in [
+        "CASE WHEN e.n IS NULL THEN {year: 2001} ELSE e.day END.year",
+        "CASE WHEN e.n IS NULL THEN 2001 ELSE 2026 END",
+        "CASE e.n WHEN 1 THEN 2026 ELSE 2001 END",
+    ] {
+        let q = format!("MATCH (e:E) WHERE e.n IS NULL AND {of} > 2000 RETURN 1");
+        assert_eq!(column(&db, &q, &[]), "1", "{q}");
+    }
+    // an ordering in the test still reads a number column that holds text as null
+    db.execute("UPDATE event SET n = 'x' WHERE n IS NULL", &[])
+        .unwrap();
+    let q = "MATCH (e:E) WHERE CASE WHEN e.n > 0 THEN 1 ELSE 2 END > 1 RETURN count(*)";
+    assert_eq!(column(&db, q, &[]), "1", "{q}");
+}
+
+// a map keeps the type of a date entry through WITH and another map (#974)
+#[test]
+fn a_date_or_datetime_out_of_a_map_has_its_parts() {
+    let db = days();
+    let d = "coalesce(e.day, e.at)";
+    // the first of `day` and `at` that is not null, for events 1, 2, 3, and 5
+    let days = "28 1 2 28";
+    for query in [
+        format!("WITH e, {{d: {d}}} AS m RETURN m.d.day"),
+        format!("WITH e, {{d: {d}}} AS m RETURN m['d'].day"),
+        format!("RETURN {{a: {{d: {d}}}}}.a.d.day"),
+        format!("WITH e, {{d: {d}}} AS m WITH m AS k, e RETURN k.d.day"),
+        format!("WITH e, {{d: {d}}} AS m WITH m.d AS v, e RETURN v.day"),
+        format!("WITH e, {{a: {{d: {d}}}}} AS m WITH m.a AS a, e RETURN a.d.day"),
+    ] {
+        let q = format!("MATCH (e:E) WHERE e.n <> 4 {query} ORDER BY e.n");
+        assert_eq!(column(&db, &q, &[]), days, "{q}");
+    }
+    // each projection reads the one before twice: its type is made once, not once for each read
+    let again = "WITH {d: coalesce(m.d, m.d)} AS m ".repeat(40);
+    db.explain(&format!("WITH {{d: 1}} AS m {again}RETURN 1"), &[])
+        .unwrap();
+    let q =
+        format!("MATCH (e:E) WHERE e.n <> 4 WITH e, {{d: {d}}} AS m RETURN date(m.d) ORDER BY e.n");
+    assert_eq!(
+        column(&db, &q, &[]),
+        "2026-02-28 2026-03-01 2026-03-02 2026-02-28"
+    );
+    let q = format!(
+        "MATCH (e:E) WITH e, {{d: {d}}} AS m WHERE m.d.month = 3 RETURN e.n ORDER BY m.d.day, e.n"
+    );
+    assert_eq!(column(&db, &q, &[]), "2 3");
 }
 
 #[test]

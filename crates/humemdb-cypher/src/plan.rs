@@ -10,6 +10,7 @@
 //! Once the plan is built, [`crate::prune`] drops the columns nothing reads and the joins to node
 //! tables whose key alone is read and is held by a relationship row (#115).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mapping::{
@@ -1133,9 +1134,11 @@ pub fn plan_with(
     p.node_columns = node_columns;
     let plan = p.statement()?;
     let checks = p.checks();
+    let mut plan = plan;
+    let binds = p.binds_of(&mut plan);
     Ok(Planned {
         plan,
-        binds: p.binds,
+        binds,
         columns: bound.columns(mapping),
         entities: p.entities,
         key_seeded: p.key_seeded,
@@ -1153,9 +1156,11 @@ pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Pla
     p.strict = true;
     let plan = p.statement()?;
     let checks = p.checks();
+    let mut plan = plan;
+    let binds = p.binds_of(&mut plan);
     Ok(Planned {
         plan,
-        binds: p.binds,
+        binds,
         columns: bound.columns(mapping),
         entities: p.entities,
         key_seeded: p.key_seeded,
@@ -1318,7 +1323,7 @@ pub(crate) fn plan_write(
     };
     p.prune(&mut read)?;
     p.restrict_later(&mut read);
-    let reading_binds = std::mem::take(&mut p.binds);
+    let reading_binds = p.binds_of(&mut read);
     let returning = match returning {
         None => None,
         Some((projection, vars)) => {
@@ -1329,7 +1334,8 @@ pub(crate) fn plan_write(
                 p.passed_on(rel, projection)?
             };
             p.prune(&mut plan)?;
-            Some((plan, std::mem::take(&mut p.binds)))
+            let binds = p.binds_of(&mut plan);
+            Some((plan, binds))
         }
     };
     let mut computed = Vec::new();
@@ -1353,7 +1359,8 @@ pub(crate) fn plan_write(
             distinct: false,
         };
         p.prune(&mut plan)?;
-        computed.push((plan, std::mem::take(&mut p.binds)));
+        let binds = p.binds_of(&mut plan);
+        computed.push((plan, binds));
     }
     let checks = p.checks();
     Ok(PlannedWrite {
@@ -1827,6 +1834,29 @@ impl Planner<'_> {
             vector: None,
         });
         SExpr::Param(self.binds.len() - 1)
+    }
+
+    /// The binds of the placeholders that `plan` still reads, numbered from zero. A column that
+    /// nothing reads is dropped with its parameter, and SQLite counts the placeholders from the
+    /// text, so a bind that no placeholder is left for would be one too many.
+    fn binds_of(&mut self, plan: &mut Plan) -> Vec<Bind> {
+        let mut read = BTreeSet::new();
+        crate::prune::each_expr(plan, &mut |e| {
+            if let SExpr::Param(i) = e {
+                read.insert(*i);
+            }
+        });
+        let at: BTreeMap<usize, usize> = read.iter().copied().zip(0..).collect();
+        crate::prune::each_expr(plan, &mut |e| {
+            if let SExpr::Param(i) = e {
+                *i = at[i];
+            }
+        });
+        let mut all = std::mem::take(&mut self.binds)
+            .into_iter()
+            .map(Some)
+            .collect::<Vec<_>>();
+        read.iter().filter_map(|&i| all[i].take()).collect()
     }
 
     fn refuse(&self, feature: &'static str, fix: &'static str) -> Error {
@@ -2557,11 +2587,7 @@ impl Planner<'_> {
                 // of no rows: the arguments are never read, so they need no table. A scalar
                 // SELECT in the branch runs only for a row that has no group, so that an
                 // error such as 1 / count(*) stays where Cypher raises it
-                crate::prune::expr_each(&mut of_none, &mut |e| {
-                    if matches!(e, SExpr::Column { .. }) {
-                        *e = SExpr::Null;
-                    }
-                });
+                null_the_input(&mut of_none);
                 let none = SExpr::Scalar(Box::new(Plan::Aggregate {
                     input: Box::new(Plan::Filter {
                         input: Box::new(Plan::Unit),
@@ -5805,7 +5831,14 @@ impl Planner<'_> {
         let mut guarded = plain;
         for property in props {
             let column = self.value(property)?;
-            let number = is_number(column);
+            // A null side makes the ordering null by itself. Under `coalesce` or `CASE` a null
+            // column gives another value, so there the guard lets null through.
+            let number = if std::ptr::eq(property, a) || std::ptr::eq(property, b) {
+                is_number(column)
+            } else {
+                let null = SExpr::IsNull(false, Box::new(column.clone()));
+                SExpr::Binary(SqlOp::Or, Box::new(null), Box::new(is_number(column)))
+            };
             guarded = SExpr::NumberGuard(Box::new(number), Box::new(guarded));
         }
         Ok(guarded)
@@ -7608,7 +7641,16 @@ impl Planner<'_> {
         {
             out.push(e);
         }
-        for x in crate::resolve::children(e) {
+        let inside = match e {
+            // what a CASE tests is not its value; an ordering in the test has its own guard
+            Expr::Case(_, branches, otherwise) => branches
+                .iter()
+                .map(|(_, then)| then)
+                .chain(otherwise.as_deref())
+                .collect(),
+            _ => crate::resolve::children(e),
+        };
+        for x in inside {
             self.numeric_properties(x, out);
         }
     }
@@ -8687,6 +8729,33 @@ fn json_class(k: &SExpr) -> SExpr {
     }
 }
 
+/// Makes null every column that `e` reads from outside itself. The element of a quantifier or
+/// a list comprehension, and the tables of an `EXISTS` or a `COUNT`, are its own and stay.
+fn null_the_input(e: &mut SExpr) {
+    let mut own = BTreeSet::new();
+    crate::prune::expr_each(e, &mut |x| match x {
+        SExpr::Quant { alias, .. } | SExpr::Comprehension { alias, .. } => {
+            own.insert(alias.clone());
+        }
+        SExpr::Exists(p) | SExpr::Scalar(p) | SExpr::InRows(_, p) => {
+            crate::prune::each_plan(p, &mut |p| {
+                if let Plan::Scan { alias, .. }
+                | Plan::Derived { alias, .. }
+                | Plan::Unwind { alias, .. } = p
+                {
+                    own.insert(alias.clone());
+                }
+            });
+        }
+        _ => {}
+    });
+    crate::prune::expr_each(e, &mut |x| {
+        if matches!(x, SExpr::Column { alias, .. } if !own.contains(alias)) {
+            *x = SExpr::Null;
+        }
+    });
+}
+
 /// "The value is a number", as one comparison: SQLite orders every number before every text
 /// (and text before blobs), so `v < ''` holds for an integer or a real, is false for text and
 /// blobs, and is null for null. The same answer as `typeof(v) IN ('integer', 'real')` in three
@@ -8841,9 +8910,11 @@ fn index_bound(then: &SExpr) -> Option<SExpr> {
     Some(SExpr::Binary(op, row.clone(), Box::new(bound)))
 }
 
-/// Follow a WITH alias back to a single parameter (#974). Keep the projected column in
-/// the comparison so join planning, grouping, and sorting still see the original expression.
-fn projected_parameter(input: &Plan, e: &SExpr) -> bool {
+/// Whether a column of `input` is what a `WITH` computed from literals and parameters alone
+/// (#974): a date that was named there. `seen` holds the columns looked at, so that each is
+/// looked at once however often the ones after it name it. Every test of them must hold, so a
+/// column that did not has ended the search.
+fn given_by_with<'p>(input: &'p Plan, e: &SExpr, seen: &RefCell<Vec<(&'p Plan, String)>>) -> bool {
     let SExpr::Column { alias, name } = e else {
         return false;
     };
@@ -8859,10 +8930,18 @@ fn projected_parameter(input: &Plan, e: &SExpr) -> bool {
             let Plan::Project { input, items, .. } = p else {
                 return false;
             };
-            items.iter().any(|(value, key)| {
-                key == name
-                    && (matches!(value, SExpr::Param(_)) || projected_parameter(input, value))
-            })
+            let at: &'p Plan = input;
+            if seen
+                .borrow()
+                .iter()
+                .any(|(p, key)| std::ptr::eq(*p, at) && key == name)
+            {
+                return true;
+            }
+            seen.borrow_mut().push((at, name.to_string()));
+            items
+                .iter()
+                .any(|(value, key)| key == name && given(value, &|x| given_by_with(at, x, seen)))
         }
         _ => false,
     }
@@ -8897,7 +8976,9 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
         }
         _ => return Vec::new(),
     };
-    if !given(day) {
+    // a column is not given by itself: a row of the MATCH gives it
+    let fixed = |x: &SExpr| given(x, &|_| false);
+    if !fixed(day) {
         // Only add a join bound for a direct, single-table MATCH after WITH.
         // Through a UNION ALL or DISTINCT SQLite may test the range before
         // date(), hiding a type error in a dynamic property.
@@ -8915,7 +8996,7 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
         };
         if !matches!(&column, SExpr::Column { alias: a, .. } if a == alias)
             || !matches!(input.as_ref(), Plan::Project { input, .. } if matches!(**input, Plan::Scan { .. }))
-            || !projected_parameter(left, day)
+            || !given(day, &|x| given_by_with(left, x, &RefCell::default()))
         {
             return Vec::new();
         }
@@ -8938,10 +9019,12 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
 }
 
 /// Whether a date reads no row: a literal or a parameter, moved by a duration or not, or the
-/// date of one. A unit of the duration may be arithmetic on these.
-fn given(e: &SExpr) -> bool {
+/// date of one. A unit of the duration may be arithmetic on these. `column` says it of a column.
+fn given(e: &SExpr, column: &dyn Fn(&SExpr) -> bool) -> bool {
+    let given = |x: &SExpr| given(x, column);
     match e {
         SExpr::Null | SExpr::Int(_) | SExpr::Str(_) | SExpr::Param(_) => true,
+        SExpr::Column { .. } => column(e),
         SExpr::Neg(x) => given(x),
         SExpr::Binary(SqlOp::Add | SqlOp::Sub | SqlOp::Mul | SqlOp::Div | SqlOp::Mod, a, b) => {
             given(a) && given(b)
@@ -9008,6 +9091,9 @@ fn unindexed(guard: &SExpr) -> SExpr {
                 Box::new(SExpr::Unindexed(v.clone())),
                 text.clone(),
             )
+        }
+        SExpr::Binary(SqlOp::Or, a, b) => {
+            SExpr::Binary(SqlOp::Or, Box::new(unindexed(a)), Box::new(unindexed(b)))
         }
         guard => guard.clone(),
     }

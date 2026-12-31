@@ -57,6 +57,10 @@ fn an_indexed_day_ignores_rows_outside_both_ends_of_the_range() {
     let queries = [
         "MATCH (e:Event) WHERE date(e.at) = $day RETURN e.id",
         "WITH $day AS d MATCH (e:Event) WHERE date(e.at) = d RETURN e.id",
+        "WITH $day + duration('P0D') AS d MATCH (e:Event) WHERE date(e.at) = d RETURN e.id",
+        "WITH $day AS d MATCH (e:Event) WHERE date(e.at) = d - duration({days: 0}) RETURN e.id",
+        "WITH $day AS d WITH d + duration({days: 1 - 1}) AS s MATCH (e:Event) \
+         WHERE date(e.at) = s RETURN e.id",
     ];
     grow(128);
     let small = queries.map(measure);

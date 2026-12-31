@@ -20,8 +20,9 @@ from ._batch import is_transaction_statement, refusal
 
 # the requests of one connection to a server that run at once
 _REQUESTS = 8
-# The server admits at most eight snapshots. Keep independent capacity for their reads and ends.
-_SNAPSHOTS = 8
+# The server admits at most eight snapshots and one transaction that writes. Keep independent
+# capacity for their statements and ends.
+_SNAPSHOTS = 9
 
 
 def _no_statement():
@@ -162,9 +163,9 @@ class AsyncConnection:
                 read = partial(self._connection._in_snapshot, transaction, call, *args, **kwargs)
                 return await asyncio.get_running_loop().run_in_executor(self._snapshot_reads, read)
             # A child task and Python 3.11's wait_for both inherit the context.
-            # Never let a call escape the snapshot as an ordinary write.
+            # Never let a call escape the transaction as an ordinary write.
             if self._active_snapshot():
-                raise refusal(humemdb.ProgrammingError, "a different task owns this snapshot", "misuse")
+                raise refusal(humemdb.ProgrammingError, "a different task owns this transaction", "misuse")
             return await self._run(call, *args, **kwargs)
 
     async def execute(self, sql: str, parameters=None):
@@ -201,11 +202,11 @@ class AsyncConnection:
     @contextlib.asynccontextmanager
     async def transaction(self, *, read_only: bool = False):
         """``async with conn.transaction():`` as on a file: committed when the block ends, rolled
-        back when it raises. On a server only read-only blocks work, and other tasks stay outside."""
+        back when it raises. On a server, other tasks stay outside the block."""
         self._check_open()
         block = self._connection.transaction(read_only=read_only)
         if humemdb._is_url(self._database):
-            async with self._remote_snapshot():
+            async with self._remote_snapshot(bool(read_only)):
                 yield self
             return
         if self._in_transaction():
@@ -236,7 +237,7 @@ class AsyncConnection:
                 await asyncio.shield(self._run(block.__exit__, *failed))
 
     @contextlib.asynccontextmanager
-    async def _remote_snapshot(self):
+    async def _remote_snapshot(self, read_only: bool):
         if self._in_transaction():
             raise refusal(humemdb.ProgrammingError, "a transaction is already open", "misuse")
         if self._cleanup is None:
@@ -244,7 +245,7 @@ class AsyncConnection:
             # worker is blocked, each rollback must still be able to reach the server.
             self._snapshot_reads = ThreadPoolExecutor(_SNAPSHOTS, thread_name_prefix="humemdb-read")
             self._cleanup = ThreadPoolExecutor(_SNAPSHOTS, thread_name_prefix="humemdb-end")
-        pending = self._threads.submit(self._connection._begin_read)
+        pending = self._threads.submit(self._connection._begin, read_only)
         opened = asyncio.wrap_future(pending)
         loop = asyncio.get_running_loop()
         done = loop.create_future()
@@ -262,7 +263,7 @@ class AsyncConnection:
                 finish(error)
                 if original is not None and error is not original:
                     with contextlib.suppress(Exception):
-                        original.add_note(f"Could not confirm snapshot rollback: {error}")
+                        original.add_note(f"Could not confirm the rollback: {error}")
 
             def ended(reply):
                 try:
@@ -275,7 +276,7 @@ class AsyncConnection:
             def ready(begin):
                 try:
                     transaction = begin.result()
-                    reply = loop.run_in_executor(self._cleanup, self._connection._end_read, transaction, commit)
+                    reply = loop.run_in_executor(self._cleanup, self._connection._end, transaction, commit)
                 except BaseException as error:
                     failed(error)
                 else:
@@ -304,7 +305,9 @@ class AsyncConnection:
             try:
                 yield
                 if scope.owner is not asyncio.current_task():
-                    raise refusal(humemdb.ProgrammingError, "snapshot must end in the task that opened it", "misuse")
+                    raise refusal(
+                        humemdb.ProgrammingError, "a transaction must end in the task that opened it", "misuse"
+                    )
             finally:
                 # Invalidate the owner's scope before awaiting a possibly cancelled end.
                 # A generator can be closed from a different task or context.

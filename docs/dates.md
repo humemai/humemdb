@@ -165,7 +165,7 @@ for row in conn.cypher(
 review 2026-03-01
 ```
 
-A comparison of `date(e.at)` using `=`, `<`, `<=`, `>`, or `>=` with a date that does not depend on the row (a literal, a parameter, `date()`, or one of these plus or minus a duration) searches the index of the column. For a label mapped to one table, a simple `WITH` can pass a date literal or parameter to `MATCH` and keep that range, as in `WITH date('2026-03-01') AS d MATCH (e:Event) WHERE date(e.at) = d RETURN e.name AS name`. Like any comparison of the column, it needs the [index of the standard form](#the-first-comparison-is-refused).
+A comparison of `date(e.at)` using `=`, `<`, `<=`, `>`, or `>=` with a date that does not depend on the row (a literal, a parameter, `date()`, or one of these plus or minus a duration) searches the index of the column. For a label mapped to one table, a simple `WITH` can pass such a date to `MATCH` and keep that range, as in `WITH date('2026-03-01') AS d MATCH (e:Event) WHERE date(e.at) = d RETURN e.name AS name`, and the date may be moved by a duration on either side of the `WITH`. Like any comparison of the column, it needs the [index of the standard form](#the-first-comparison-is-refused).
 
 - `date(null)` is null. A number, a boolean, a list, a node, or a relationship raises `TypeError`, and so do `datetime()` and `localdatetime()` of a date, as in Neo4j.
 - The value must be a date or a datetime on every row, by the mapping, the query, or the parameter's value. Text is taken only as [one string literal](#a-date-in-the-statement).
@@ -211,6 +211,10 @@ review 30
 A date or datetime also has `.year`, `.month`, and `.day`, read in its own offset (mapped `datetime` columns hold UTC). So does a value that is a date on one row and a datetime on another, such as `coalesce(e.day, e.at)`, or a property that is declared `date` on one label and `datetime` on another.
 
 In a mixed list literal, `head()` and `last()` can distinguish a map of scalar literals from a value of a single known temporal type. For example, `head([{year: 1}, e.at]).year` reads the map key and returns `1`. With a datetime in `e.at`, `last([{year: 1}, e.at]).year` returns its calendar year.
+
+`CASE` and `coalesce()` can pick a date or datetime on one row and a map of literal values, written there, on another. `.year`, `.month`, and `.day` are then read from the value that is picked: with a null `e.day`, `coalesce(e.day, {year: 1}).year` is `1`. A map that holds a parameter or a column, or that repeats the key, is still refused there, and so is a map that is not the last value of `coalesce()`.
+
+A date or datetime in a map written in the statement keeps its parts when the map passes through `WITH` or another map, as in `WITH {d: coalesce(e.day, e.at)} AS m RETURN m.d.year`.
 
 ## Comparing datetimes
 

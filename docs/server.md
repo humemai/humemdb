@@ -19,9 +19,10 @@ The command comes with the `humemdb` package and runs as a process of its own. O
 | `--token-file PATH`, `--read-token-file PATH` | read a token from a file | |
 | `--durability relaxed` or `strict` | [what a commit promises](transactions.md#durability) | `relaxed` |
 | `--write-wait SECONDS` | how long a write waits for the writes before it | 5 |
+| `--transaction-idle-limit SECONDS`, `--transaction-time-limit SECONDS` | how long [a transaction that writes](#transactions-that-write) may wait for its next request, and stay open | 5, 30 |
 | `--time-limit SECONDS`, `--row-limit ROWS`, `--answer-limit BYTES`, `--request-limit BYTES` | [the limits of one request](#limits) | 30, 10,000, 32 MiB, 10 MiB |
 
-Ctrl-C and SIGTERM start no new write, let the running one finish, and close the file. A second signal stops the running write, which is rolled back. A container runtime kills a process some seconds after it asks it to stop (Docker after 10), and a write that is cut there is rolled back too: give it more time (`docker stop --timeout`, or `--stop-timeout` at `docker run`) if your writes are longer.
+Ctrl-C and SIGTERM start no new write, let the running one finish, roll back the transactions that are open, and close the file. A second signal stops the running write, which is rolled back. A container runtime kills a process some seconds after it asks it to stop (Docker after 10), and a write that is cut there is rolled back too: give it more time (`docker stop --timeout`, or `--stop-timeout` at `docker run`) if your writes are longer.
 
 ## Container and program file
 
@@ -134,8 +135,9 @@ What differs on a server:
 
 | On a file | On a server |
 |---|---|
+| `transaction()` | [the server ends one that waits too long](#transactions-that-write) |
 | `transaction(read_only=True)` | [a short read snapshot](#read-only-transactions) |
-| `transaction()`, `with conn:`, `BEGIN`, `commit()`, `rollback()` | raise. Use `batch()` for writes. To close at the end of a block, use `contextlib.closing(conn)` |
+| `with conn:`, `BEGIN`, `commit()`, `rollback()` | raise. Use `with conn.transaction():`. To close at the end of a block, use `contextlib.closing(conn)` |
 | `limits()` | not used: [the limits of the server](#limits) hold |
 | `explain()`, `advise()`, `enable_checksums()`, `executescript()` | raise: run them on the file while no server has it |
 | `engine` of a cursor or result | None |
@@ -144,7 +146,7 @@ What differs on a server:
 | `import_arrow` | sends an [Arrow IPC stream](#import-arrow-data) using `pyarrow` on the client |
 
 - **Answers are whole or an error.** When the server cuts an answer at its limit of rows or size, the call raises `DataError` with the code `too_large`. What it wrote is saved: do not send a write again.
-- **Nothing is sent twice.** The client never retries by itself. When all 32 connections are busy, a request now waits up to `timeout` (default 60 seconds) for one to become free. If that wait expires, nothing was sent. After a timeout during the request or a lost reply, check whether a write was saved before sending it again.
+- **No statement is sent twice.** The client never retries one by itself. It only asks once more what became of [a transaction](#transactions-that-write) whose commit got no reply. When all 32 connections are busy, a request now waits up to `timeout` (default 60 seconds) for one to become free. If that wait expires, nothing was sent. After a timeout during the request or a lost reply, check whether a write was saved before sending it again.
 - A cancelled task stops waiting, but a call that has started runs to its end.
 
 ## Routes
@@ -155,7 +157,7 @@ What differs on a server:
 | `POST /v1/sql/arrow` | one [read-only SQL statement](#read-sql-as-arrow) with an Arrow IPC answer |
 | `POST /v1/cypher` | one Cypher statement: `{"query": ..., "params": {...}}` |
 | `POST /v1/batch` | several statements as one transaction |
-| `POST /v1/transaction/{begin,sql,cypher,commit,rollback}` | [a read-only transaction](#read-only-transactions) |
+| `POST /v1/transaction/{begin,sql,cypher,batch,commit,rollback}` | [a transaction over several requests](#transactions-that-write) |
 | `POST /v1/import` | [a file](#import-a-file) or [Arrow data](#import-arrow-data) as one transaction |
 | `GET /v1/schema` | tables, labels, relationship types, and indexes |
 | `POST /mcp` | [tools for agents](#agents-mcp) |
@@ -182,7 +184,38 @@ POST /v1/batch
 {"results":[{"changes":1,"columns":["id"],"last_insert_rowid":1,"rows":[[1]],"truncated":false},{"changes":1,"columns":[],"last_insert_rowid":1,"rows":[],"truncated":false}]}
 ```
 
-`BEGIN`, `COMMIT`, and `ROLLBACK` cannot be sent as SQL. Use a batch for writes.
+`BEGIN`, `COMMIT`, and `ROLLBACK` cannot be sent as SQL. Use a batch, or [a transaction over several requests](#transactions-that-write).
+
+## Transactions that write
+
+Use `with conn.transaction():` or `async with conn.transaction():` to read, decide, and then write, with no other writer in between. The block is committed when it ends and rolled back when it raises, as on a file.
+
+```python
+with server("shared.db") as running:
+    conn = humemdb.connect(running.url, token=running.token)
+    conn.execute("CREATE TABLE account(id INTEGER PRIMARY KEY, balance INTEGER)")
+    conn.execute("INSERT INTO account VALUES (1, 100)")
+    with conn.transaction():
+        (balance,) = conn.execute("SELECT balance FROM account WHERE id = 1").fetchone()
+        if balance >= 30:
+            conn.execute("UPDATE account SET balance = balance - 30 WHERE id = 1")
+    print(conn.execute("SELECT balance FROM account").fetchone())
+    conn.close()
+```
+
+```text
+(70,)
+```
+
+SQLite has one writer at a time, so while the block is open every other write and every other such transaction waits, for `--write-wait` seconds at most, and then gets `busy`. Reads go on and see the last commit. Keep the block short: do not wait for a person or a model inside it.
+
+The server rolls back a transaction that waits more than 5 seconds for its next request (`--transaction-idle-limit`) or has been open for 30 seconds (`--transaction-time-limit`), so that a client that disappeared does not hold the writer. A statement may run for what is left of the 30 seconds at most. The next statement or commit then raises `OperationalError` with the code `rolled_back`, and nothing of the transaction is saved. With both waits at 5 seconds, a writer that started to wait just after the last request of an abandoned transaction can get `busy` shortly before the server ends it.
+
+Inside the block, use `execute`, `executemany`, and `cypher`. As on a file, `read()`, `read_cypher()`, and `batch()` raise there, a statement that fails leaves the earlier ones in the transaction, and a failed `executemany` saves none of its own rows. Unlike on a file, `import_file`, `import_arrow`, and `read_arrow` raise too: run them outside the block. The rules of [the read-only block](#read-only-transactions) for threads and tasks hold here as well: a thread or task that did not open the block is not in it, and its writes wait.
+
+Over HTTP, post `{"read_only":false}` to `/v1/transaction/begin` with the token that may write. It waits for the writes before it and answers `{"transaction":"ID","idle_timeout_s":5,"timeout_s":30}`. The statement routes are those of [the read-only transaction](#read-only-transactions). `/v1/transaction/batch` takes `{"transaction":"ID","batch":{"statements":[...]}}` and runs all of those statements or none, with `$step` as in `/v1/batch`. End with `commit` or `rollback`.
+
+If the reply to a commit is lost, post the same commit again with the same token. The server remembers how the last 1,024 write transactions ended, for 5 minutes, and runs nothing twice: `{"ended":true}` means that it was committed, `rolled_back` that it was not, and `busy` that the commit is still running. `not_found` means that the server does not know, for example after a restart: check the data before you write again. The Python client asks once more by itself, and raises the first error when it still cannot tell.
 
 ## Read-only transactions
 
@@ -192,7 +225,7 @@ Keep the entire block in the thread or task that opened it. Never yield from a g
 
 Await calls directly inside the block. A child task that inherits the block's context must open its own read-only block to use the connection. Calls outside a block in that task raise `ProgrammingError` while the parent's block is open. This also applies to `asyncio.wait_for` with a timeout on Python 3.11, which runs the call in another task. Use `asyncio.timeout` around a direct await. Independent tasks can share the connection, including tasks started before the block or with `asyncio.create_task(..., context=contextvars.Context())`.
 
-Over HTTP, post `{"read_only":true}` to `/v1/transaction/begin`. The answer gives an opaque ID in `transaction`. Use the same bearer token throughout. Post the ID and a normal statement to `/v1/transaction/sql` or `/v1/transaction/cypher`, for example `{"transaction":"ID","statement":{"query":"SELECT count(*) FROM person"}}`. The usual result and request limits apply. Post `{"transaction":"ID"}` to `/v1/transaction/commit` or `/v1/transaction/rollback` to release the snapshot. Both return `{"ended":true}`.
+Over HTTP, post `{"read_only":true}` to `/v1/transaction/begin`. The answer gives an opaque ID in `transaction`, with `idle_timeout_s` and `timeout_s`. Use the same bearer token throughout. Post the ID and a normal statement to `/v1/transaction/sql` or `/v1/transaction/cypher`, for example `{"transaction":"ID","statement":{"query":"SELECT count(*) FROM person"}}`. The usual result and request limits apply. Post `{"transaction":"ID"}` to `/v1/transaction/commit` or `/v1/transaction/rollback` to release the snapshot. Both return `{"ended":true}`.
 
 The request size and JSON nesting limits apply to the entire body, including the transaction ID and the outer object around the statement. A statement at either limit may fit on `/v1/sql` or `/v1/cypher` and exceed it inside a snapshot.
 
@@ -388,7 +421,8 @@ Every route answers an error in one shape, and the status says what kind it is:
 | `not_found`, `method` | 404, 405 | no such route, or not with this method |
 | `timeout` | 408 | the request ran longer than the time limit: it was stopped, and nothing was written |
 | `too_large` | 413 | the request is over the size limit |
-| `busy` | 503 | the writes before this one did not end in time, more than 64 writes wait, four imports are in progress, or the server is stopping: nothing was written |
+| `rolled_back` | 400 | [the transaction](#transactions-that-write) has ended and nothing of it was saved |
+| `busy` | 503 | the writes before this one, or an open transaction, did not end in time, more than 64 writes wait, four imports are in progress, or the server is stopping: nothing was written |
 
 Up to 16 reads run on SQLite at the same time, and more wait for one of them to end. Writes run one at a time, first come, first served. A write that the client gave up on may still be saved: check before you send it again.
 

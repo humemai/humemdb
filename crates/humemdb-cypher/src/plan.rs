@@ -4733,7 +4733,7 @@ impl Planner<'_> {
     /// the same way (1 equals 1.0), and so is each list in a list. A string that the query
     /// gives or computes is no list, whatever it holds; a column of text can hold a list.
     fn beside_vector(&self, t: Option<&Precision>, e: &Expr, x: SExpr) -> SExpr {
-        let string = !self.b.is_stored(e) && self.b.type_of(self.m, e) == Type::String;
+        let string = !self.b.is_stored(self.m, e) && self.b.type_of(self.m, e) == Type::String;
         match t {
             Some(Precision::Fixed(t)) if !string && !self.is_vector_prop(e) => {
                 SExpr::Call(SqlFn::VectorList(*t), vec![x])
@@ -4791,7 +4791,7 @@ impl Planner<'_> {
     /// The list that `IN` searches: a stored value that is no list is a list of that one value.
     fn searched(&mut self, b: &Expr) -> Result<SExpr, Error> {
         // (a value that carries its JSON type is SQL's own value, which may be no list)
-        if self.holds_stored(b) || self.b.is_stored(b) && self.b.is_open_key(self.m, b) {
+        if self.holds_stored(b) || self.b.is_stored(self.m, b) && self.b.is_open_key(self.m, b) {
             self.elements_of(b)
         } else {
             self.list(b)
@@ -5822,7 +5822,7 @@ impl Planner<'_> {
     // A computed text such as '[1]' must never become the list [1].
     fn case_key(&mut self, e: &Expr) -> Result<SExpr, Error> {
         match (self.b.type_of(self.m, e), e) {
-            (Type::String, _) if !self.b.is_stored(e) => {
+            (Type::String, _) if !self.b.is_stored(self.m, e) => {
                 Ok(SExpr::Call(SqlFn::JsonString, vec![self.value(e)?]))
             }
             // JsonBool renders its argument twice. Bind the subject once even
@@ -6728,7 +6728,7 @@ impl Planner<'_> {
                 }
             }
             Func::Size
-                if self.b.is_stored(&args[0])
+                if self.b.is_stored(self.m, &args[0])
                     && (self.holds_stored(&args[0]) || self.b.is_open_key(self.m, &args[0])) =>
             {
                 self.size_of_stored(&args[0])?
@@ -6953,6 +6953,13 @@ impl Planner<'_> {
 
     /// The properties that `e` reads from columns of numbers.
     fn numeric_properties<'e>(&self, e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        // A date part is an integer or null. A known literal field at a list end
+        // also cannot depend on numeric columns in the discarded elements.
+        if matches!(e, Expr::Call(Func::DatePart, _))
+            || matches!(e, Expr::Field(base, _) if matches!(base.as_ref(), Expr::Call(Func::Head | Func::Last, _)) && self.b.type_of(self.m, e) != Type::Any)
+        {
+            return;
+        }
         // inside a pattern the variables have columns there only
         if matches!(e, Expr::Exists(..)) {
             return;

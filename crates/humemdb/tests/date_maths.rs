@@ -845,7 +845,7 @@ fn what_date_and_datetime_do_not_take() {
 fn another_key_of_a_value_that_is_a_map_or_a_date_is_read_from_the_map() {
     let db = days();
     for of in [
-        "head([{name: 'x'}, e.at])",
+        "head([CASE WHEN e.n = 1 THEN {name: 'x'} ELSE e.at END, e.at])",
         "coalesce({name: 'x'}, e.at)",
         "CASE WHEN e.n = 1 THEN {name: 'x'} ELSE e.at END",
     ] {
@@ -1117,4 +1117,84 @@ fn a_guard_keeps_a_null_parameter_from_the_datetime() {
     let q = "RETURN CASE WHEN $n IS NULL THEN null ELSE datetime({epochMillis: $n}) END";
     let rows = db.cypher(q, &none).unwrap();
     assert!(matches!(rows.to_values()[0][0], Value::Null), "{q}");
+}
+
+#[test]
+fn head_and_last_of_a_literal_list_read_the_selected_map_key_or_date_part() {
+    let db = days();
+    for (expr, want) in [
+        ("head([{year: 1}, e.at]).year", "1"),
+        ("last([e.day, {month: 5}]).month", "5"),
+        ("head([{day: 17}, e.at]).day", "17"),
+        ("head([{name: 'x'}, e.at]).name", "x"),
+        ("head([{name: 'x'}, e.at]).year", "null"),
+        ("head([e.day, {year: 1}]).year", "2026"),
+        ("last([{month: 5}, e.at]).month", "3"),
+        ("head([null, e.at]).year", "null"),
+        ("last([e.day, null]).day", "null"),
+    ] {
+        let q = format!("MATCH (e:E {{n: 1}}) RETURN {expr}");
+        assert_eq!(column(&db, &q, &[]), want, "{q}");
+    }
+}
+
+#[test]
+fn literal_list_date_parts_keep_null_types_and_refuse_ambiguous_values() {
+    let db = days();
+    for q in [
+        "MATCH (e:E) RETURN head([e, e.at]).day",
+        "MATCH (e:E {n: 1}) RETURN head([{year: coalesce(e.day, e.at)}, e.at]).year.month",
+        "MATCH (e:E {n: 1}) RETURN head([{year: {at: coalesce(e.day, e.at)}}, e.at]).year.at.month",
+        "MATCH (e:E) WITH e, CASE WHEN e.n = 1 THEN {month: 1} ELSE e.at END AS v RETURN head([{year: v}, e.at]).year.month",
+        "MATCH (e:E) WITH e, CASE WHEN e.n = 1 THEN {year: 1} ELSE e.at END AS v RETURN head([v, e.at]).year",
+        "MATCH (e:E) RETURN last([e.at, CASE WHEN e.n = 1 THEN {year: 1} ELSE e.at END]).year",
+    ] {
+        let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains("every row"), "{q}: {err}");
+    }
+    assert_eq!(
+        column(
+            &db,
+            "MATCH (e:E) WHERE head([null, e.day, e.at]).year = 2026 RETURN e.n",
+            &[]
+        ),
+        ""
+    );
+    db.cypher("MATCH (e:E {n: 1}) SET e.n = head([null, e.at]).year", &[])
+        .unwrap();
+    assert_eq!(
+        column(&db, "MATCH (e:E) WHERE e.n IS NULL RETURN e.n", &[]),
+        "null"
+    );
+}
+
+#[test]
+fn the_selected_map_entry_keeps_its_scalar_type() {
+    let db = days();
+    let err = db
+        .cypher(
+            "MATCH (e:E) RETURN head([{year: 'abc'}, e.at]).year.month",
+            &[],
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("InvalidArgumentType"), "{err}");
+}
+
+#[test]
+fn literal_list_map_keys_keep_membership_and_ignore_unselected_numeric_columns() {
+    let db = days();
+    let q = "MATCH (e:E {n: 1}) RETURN 'x' IN head([{name: 'x'}, e.at]).name";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values(),
+        [[Value::Boolean(true)]]
+    );
+    db.execute("UPDATE event SET n = NULL WHERE n = 1", &[])
+        .unwrap();
+    for expr in [
+        "head([e.at, {year: 1}, e.n]).year",
+        "head([{year: 2026}, e.at, e.n]).year",
+    ] {
+        let q = format!("MATCH (e:E) WHERE e.n IS NULL AND {expr} > 2000 RETURN 1");
+        assert_eq!(column(&db, &q, &[]), "1", "{q}");
+    }
 }

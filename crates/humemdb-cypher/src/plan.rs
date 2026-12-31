@@ -786,7 +786,7 @@ impl<'a> Planner<'a> {
             node_columns: false,
             entities: Vec::new(),
             unread_tables: Vec::new(),
-            unread_checks: Vec::new(),
+            unread_parts: Vec::new(),
             union_dedup: false,
             union_types: Vec::new(),
             pushdown: None,
@@ -1026,7 +1026,7 @@ impl<'a> Planner<'a> {
         for (table, column, form) in &self.compared {
             checks.extend(crate::temporal::checks(table, column, *form));
         }
-        for c in &self.b.clauses {
+        for c in self.b.read_clauses() {
             if let Clause::Search(s) = c {
                 for sql in search_checks(&self.m.search[s.index]) {
                     if !checks.contains(&sql) {
@@ -1035,11 +1035,26 @@ impl<'a> Planner<'a> {
                 }
             }
         }
-        checks.extend(self.unread_checks.iter().cloned());
-        if self.unread_tables.len() >= 2 {
-            let mut tables = self.unread_tables.clone();
-            tables.sort();
-            checks.push(unread_product_check(&tables));
+        let mut check_product = |tables: &[String]| {
+            if tables.len() >= 2 {
+                let mut tables = tables.to_vec();
+                tables.sort();
+                let sql = unread_product_check(&tables);
+                if !checks.contains(&sql) {
+                    checks.push(sql);
+                }
+            }
+        };
+        // Keep the independent checks even if one side is empty. A MATCH after CALL
+        // also multiplies each branch. A top-level UNION has no such suffix.
+        check_product(&self.unread_tables);
+        for part in &self.unread_parts {
+            check_product(part);
+            if !part.is_empty() && !self.unread_tables.is_empty() {
+                let mut tables = part.clone();
+                tables.extend(self.unread_tables.iter().cloned());
+                check_product(&tables);
+            }
         }
         checks
     }
@@ -1546,8 +1561,8 @@ struct Planner<'a> {
     /// statement keep as joins, one for each pattern (of the first way to match its clause),
     /// whose row counts the statement checks before it runs (see [`MAX_UNREAD_PRODUCT`], #404).
     unread_tables: Vec<String>,
-    /// The checks of the unread patterns of the parts of a `UNION` planned before.
-    unread_checks: Vec<String>,
+    /// The unread tables of each UNION branch, before the common suffix of a CALL.
+    unread_parts: Vec<Vec<String>>,
     /// The statement is a `UNION`: the rows of each part's `RETURN` are compared with those of
     /// the others.
     union_dedup: bool,
@@ -2093,7 +2108,7 @@ impl Planner<'_> {
             self.prune(&mut plan)?;
             inputs.push(plan);
             // each part has its own unread patterns: their rows add up, and do not multiply
-            self.check_unread();
+            self.finish_unread_part();
             let part = std::mem::take(&mut self.entities);
             match &entities {
                 None => entities = Some(part),
@@ -2125,13 +2140,10 @@ impl Planner<'_> {
         }
     }
 
-    /// The check of the unread patterns collected so far (see [`MAX_UNREAD_PRODUCT`]).
-    fn check_unread(&mut self) {
-        let mut tables = std::mem::take(&mut self.unread_tables);
-        if tables.len() >= 2 {
-            tables.sort();
-            self.unread_checks.push(unread_product_check(&tables));
-        }
+    /// Keep a branch separate until all its following MATCH clauses have been planned.
+    fn finish_unread_part(&mut self) {
+        self.unread_parts
+            .push(std::mem::take(&mut self.unread_tables));
     }
 
     fn run(&mut self, clauses: &[Clause]) -> Result<Plan, Error> {
@@ -2158,6 +2170,7 @@ impl Planner<'_> {
                     }
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
+                Clause::Subquery(clauses) => self.subquery(clauses)?,
                 // a write plans its reading part only (`plan_write`)
                 // `statement` plans each part on its own, and a write has no UNION
                 Clause::Union { .. }
@@ -2182,6 +2195,84 @@ impl Planner<'_> {
             };
         }
         Ok(rel)
+    }
+
+    /// Each branch ends at a WITH-like projection. Keep every column, including the
+    /// node key, until the UNION has compared the complete rows.
+    fn subquery(&mut self, clauses: &[Clause]) -> Result<Plan, Error> {
+        let Some(all) = clauses.iter().find_map(|c| match c {
+            Clause::Union { all } => Some(*all),
+            _ => None,
+        }) else {
+            return self.run(clauses);
+        };
+        // The seed rewrite identifies columns by alias. Quantifiers have their own q1, q2, ...
+        let alias = self.name("call");
+        let mut inputs = Vec::new();
+        let mut columns = BTreeMap::new();
+        let mut names = Vec::new();
+        let mut exported = Vec::new();
+        for part in clauses.split(|c| matches!(c, Clause::Union { .. })) {
+            let input = self.run(part)?;
+            let Some(Clause::Project(p)) = part.last() else {
+                unreachable!("the resolver requires RETURN");
+            };
+            let mut items = Vec::new();
+            for (i, item) in p.items.iter().enumerate() {
+                let layout = self.layout(item.var)?.clone();
+                let out = self.emit(&layout, &mut items);
+                if inputs.is_empty() {
+                    columns.insert(item.var, out.rebase(&alias));
+                    exported.push(item.var);
+                } else {
+                    self.merge_output(exported[i], item.var);
+                }
+            }
+            if inputs.is_empty() {
+                names.extend(items.iter().map(|(_, n)| n.clone()));
+            } else {
+                if items.len() != names.len() {
+                    return Err(self.refuse(
+                        "ext.call_subquery",
+                        "return the same columns from each branch",
+                    ));
+                }
+                for ((_, name), first) in items.iter_mut().zip(&names) {
+                    name.clone_from(first);
+                }
+            }
+            inputs.push(Plan::Project {
+                input: Box::new(input),
+                items,
+                distinct: false,
+            });
+            self.finish_unread_part();
+        }
+        self.cols = columns;
+        let distinct = (!all).then(|| vec![false; names.len()]);
+        Ok(Plan::Derived {
+            input: Box::new(Plan::Union { inputs, distinct }),
+            alias,
+        })
+    }
+
+    /// The first variable names the result, but any branch can supply its value.
+    fn merge_output(&mut self, first: VarId, other: VarId) {
+        if !self.sure_numbers.contains(&other) {
+            self.sure_numbers.remove(&first);
+        }
+        if self.tagged.contains(&other) {
+            self.tagged.insert(first);
+        }
+        if self.json_values.contains(&other) {
+            self.json_values.insert(first);
+        }
+        if let Some(origins) = self.origins.remove(&other) {
+            self.origins.entry(first).or_default().extend(origins);
+        }
+        if let Some(kinds) = self.kinds.remove(&other) {
+            self.kinds.entry(first).or_default().extend(kinds);
+        }
     }
 
     /// The table a search index ranks, and its one key column: a node table, or an edge table.
@@ -7205,7 +7296,7 @@ impl Planner<'_> {
     /// change. Then the paths are not needed, only the shortest of them for each pair of ends.
     fn length_only_min(&self, v: VarId) -> bool {
         let mut seen = false;
-        for c in &self.b.clauses {
+        for c in self.b.read_clauses() {
             match c {
                 Clause::Match { filter, .. } => {
                     if filter
@@ -7864,8 +7955,7 @@ fn rows_only_as_a_set(rest: &[Clause]) -> bool {
 /// `MATCH` is not one: the search is a later clause of `b` that reads it.
 fn unread_patterns(b: &Bound, paths: &[Path], filter: Option<&Expr>) -> BTreeSet<VarId> {
     let joined: BTreeSet<VarId> = b
-        .clauses
-        .iter()
+        .read_clauses()
         .filter_map(|c| match c {
             Clause::Match { paths, .. } => Some(paths),
             _ => None,
@@ -7877,7 +7967,7 @@ fn unread_patterns(b: &Bound, paths: &[Path], filter: Option<&Expr>) -> BTreeSet
     // nodes(p) expands to a list containing the anonymous node. Naming
     // the path or reading only its length still leaves the node unread.
     let read = |v| {
-        b.clauses.iter().any(|c| match c {
+        b.read_clauses().any(|c| match c {
             // The pattern itself binds the node. Only its filter can read it here.
             Clause::Match { filter, .. } => filter
                 .as_ref()

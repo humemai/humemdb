@@ -708,7 +708,7 @@ pub fn compile_with_types(
 /// The full-text indexes that `bound` searches, each once, as [`Program::searches`] has them.
 fn searches(bound: &resolve::Bound, mapping: &mapping::Mapping) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for clause in &bound.clauses {
+    for clause in bound.read_clauses() {
         let resolve::Clause::Search(s) = clause else {
             continue;
         };

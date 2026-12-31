@@ -248,7 +248,7 @@ impl Uses {
 
     fn query(q: &ast::Query) -> Uses {
         let mut u = Uses::default();
-        for c in &q.clauses {
+        for c in q.read_clauses() {
             match c {
                 ast::Clause::Match(m) => {
                     m.patterns.iter().for_each(|p| u.path(p));
@@ -274,7 +274,7 @@ impl Uses {
                     ast::SetItem::Map { value, .. } => u.expr(value),
                 }),
                 ast::Clause::Delete(d) => d.targets.iter().for_each(|t| u.expr(t)),
-                ast::Clause::Union { .. } => {}
+                ast::Clause::Union { .. } | ast::Clause::Subquery { .. } => {}
                 ast::Clause::Call(c) => {
                     c.arguments.iter().for_each(|a| u.expr(a));
                     c.where_clause.iter().for_each(|w| u.expr(w));

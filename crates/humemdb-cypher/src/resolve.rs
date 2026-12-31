@@ -216,6 +216,8 @@ pub struct Path {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Clause {
+    /// A leading read with its own scope, exporting the first part's columns.
+    Subquery(Vec<Clause>),
     /// `UNION` (`all` false) or `UNION ALL` between the clauses of two parts of a read. Every one
     /// of a statement has the same `all`.
     Union {
@@ -536,7 +538,21 @@ pub struct Bound {
     pub open_labels: Vec<String>,
 }
 
+impl Clause {
+    fn reads(&self) -> &[Clause] {
+        match self {
+            Clause::Subquery(clauses) => clauses,
+            _ => std::slice::from_ref(self),
+        }
+    }
+}
+
 impl Bound {
+    /// Clauses in reading order, including all branches of a leading CALL.
+    pub(crate) fn read_clauses(&self) -> impl Iterator<Item = &Clause> {
+        self.clauses.iter().flat_map(Clause::reads)
+    }
+
     /// The clauses of each part of a `UNION`; a statement without one is one part.
     pub fn parts(&self) -> impl Iterator<Item = &[Clause]> {
         self.clauses.split(|c| matches!(c, Clause::Union { .. }))
@@ -1189,11 +1205,15 @@ pub fn resolve_with(
 ) -> Result<Bound, Error> {
     // what runs with the elements of a list as values keeps its answer, and the order of its list
     let mut bound = resolve_clauses(text, query, mapping, param_types, 0);
-    for (i, c) in query.clauses.windows(2).enumerate() {
+    for (i, c) in query
+        .read_clauses()
+        .zip(query.read_clauses().skip(1))
+        .enumerate()
+    {
         if bound.is_ok() {
             break;
         }
-        if matches!(c, [ast::Clause::With(_), ast::Clause::Unwind(_)]) {
+        if matches!(c, (ast::Clause::With(_), ast::Clause::Unwind(_))) {
             bound = resolve_clauses(text, query, mapping, param_types, i + 1);
         }
     }
@@ -1233,73 +1253,7 @@ fn resolve_clauses(
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
     };
-    let mut clauses = Vec::new();
-    let n = query.clauses.len();
-    let mut union_at = None;
-    // the `UNWIND` that the `WITH` before it has taken in
-    let mut taken = false;
-    for (i, c) in query.clauses.iter().enumerate() {
-        if std::mem::take(&mut taken) {
-            continue;
-        }
-        let clause = match c {
-            ast::Clause::Union { all, span } => {
-                // the next part has variables of its own
-                r.scope.clear();
-                union_at = Some(*span);
-                Clause::Union { all: *all }
-            }
-            ast::Clause::Match(mc) => {
-                let mut parts = r.match_clause(mc)?;
-                let last = parts.pop().expect("a MATCH is at least one clause");
-                clauses.extend(parts);
-                last
-            }
-            ast::Clause::Unwind(u) => {
-                let list = r.expr(&u.expression, false)?;
-                if r.mixed(&list) {
-                    return Err(r.refuse(
-                        "read.unwind",
-                        u.expression.span,
-                        "unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text",
-                    ));
-                }
-                let t = type_of(r.m, &r.vars, &list).element();
-                if r.scope.contains_key(&u.variable.text) {
-                    return Err(r.semantic(
-                        "SyntaxError",
-                        format!("variable `{}` already declared", u.variable.text),
-                        u.variable.span,
-                    ));
-                }
-                let var = r.push_element(&u.variable.text, &list, t, false);
-                r.scope.insert(u.variable.text.clone(), var);
-                Clause::Unwind { list, var }
-            }
-            ast::Clause::Call(c) => r.call_clause(c)?,
-            ast::Clause::Create(c) => r.create_clause(c)?,
-            ast::Clause::Merge(c) => r.merge_clause(c)?,
-            ast::Clause::Set(c) => r.set_clause(c)?,
-            ast::Clause::Delete(c) => r.delete_clause(c)?,
-            ast::Clause::With(p) => {
-                // not after a write, where a `WITH` only passes rows on
-                let unwound = (i < unwound && !clauses.iter().any(writes_graph))
-                    .then(|| r.unwound_collect(p, &query.clauses[i + 1..]))
-                    .flatten();
-                let (projection, took) = r.projection(p, false, unwound, false)?;
-                taken = took;
-                Clause::Project(projection)
-            }
-            ast::Clause::Return(p) => {
-                // the last clause of the statement, or of a part of a UNION
-                let last = i + 1 == n
-                    || matches!(query.clauses.get(i + 1), Some(ast::Clause::Union { .. }));
-                let read = !clauses.iter().any(writes_graph);
-                Clause::Project(r.projection(p, last, None, read)?.0)
-            }
-        };
-        clauses.push(clause);
-    }
+    let (mut clauses, union_at) = r.bind(&query.clauses, unwound, None)?;
     if let Some(span) = union_at {
         r.same_columns(&mut clauses, span)?;
         // UNION would compare the JSON text of a node, which two nodes may share
@@ -1333,7 +1287,7 @@ fn resolve_clauses(
                 "read bounded path lists in a separate query from graph writes",
             ));
         }
-        for clause in &clauses {
+        for clause in clauses.iter().flat_map(Clause::reads) {
             let Clause::Match { paths, .. } = clause else {
                 continue;
             };
@@ -1677,6 +1631,14 @@ impl PathValue {
             _ => Self::Mixed,
         }
     }
+}
+
+/// A CALL exports bindings, while a final read returns their written column names.
+enum ProjectionSite {
+    With,
+    Read,
+    Write,
+    Call,
 }
 
 struct Resolver<'a> {
@@ -3695,6 +3657,211 @@ impl Resolver<'_> {
         (reads_graph(a) || binds_element(a)) && canonical(a) == canonical(b)
     }
 
+    fn bind(
+        &mut self,
+        input: &[ast::Clause],
+        unwound: usize,
+        call_end: Option<usize>,
+    ) -> Result<(Vec<Clause>, Option<Span>), Error> {
+        let mut clauses = Vec::new();
+        let n = input.len();
+        let mut offset = 0;
+        let mut union_at = None;
+        // the `UNWIND` that the `WITH` before it has taken in
+        let mut taken = false;
+        for (i, c) in input.iter().enumerate() {
+            if std::mem::take(&mut taken) {
+                continue;
+            }
+            let clause = match c {
+                ast::Clause::Subquery { clauses, span } => {
+                    if i != 0
+                        || input[1..].iter().any(|c| {
+                            !matches!(
+                                c,
+                                ast::Clause::Match(_)
+                                    | ast::Clause::With(_)
+                                    | ast::Clause::Unwind(_)
+                                    | ast::Clause::Return(_)
+                            )
+                        })
+                        || clauses.iter().any(|c| {
+                            !matches!(
+                                c,
+                                ast::Clause::Match(_)
+                                    | ast::Clause::With(_)
+                                    | ast::Clause::Unwind(_)
+                                    | ast::Clause::Return(_)
+                                    | ast::Clause::Union { .. }
+                            )
+                        })
+                    {
+                        return Err(self.refuse(
+                            "ext.call_subquery",
+                            *span,
+                            "start the read with one CALL () and use only read clauses",
+                        ));
+                    }
+                    // The retry counts the inner clauses in place of the CALL itself.
+                    offset = clauses.len().saturating_sub(1);
+                    self.subquery(clauses, *span, unwound)?
+                }
+                ast::Clause::Union { all, span } => {
+                    // the next part has variables of its own
+                    self.scope.clear();
+                    union_at = Some(*span);
+                    Clause::Union { all: *all }
+                }
+                ast::Clause::Match(mc) => {
+                    let mut parts = self.match_clause(mc)?;
+                    let last = parts.pop().expect("a MATCH is at least one clause");
+                    clauses.extend(parts);
+                    last
+                }
+                ast::Clause::Unwind(u) => {
+                    let list = self.expr(&u.expression, false)?;
+                    if self.mixed(&list) {
+                        return Err(self.refuse(
+                        "read.unwind",
+                        u.expression.span,
+                        "unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text",
+                    ));
+                    }
+                    let t = type_of(self.m, &self.vars, &list).element();
+                    if self.scope.contains_key(&u.variable.text) {
+                        return Err(self.semantic(
+                            "SyntaxError",
+                            format!("variable `{}` already declared", u.variable.text),
+                            u.variable.span,
+                        ));
+                    }
+                    let var = self.push_element(&u.variable.text, &list, t, false);
+                    self.scope.insert(u.variable.text.clone(), var);
+                    Clause::Unwind { list, var }
+                }
+                ast::Clause::Call(c) => self.call_clause(c)?,
+                ast::Clause::Create(c) => self.create_clause(c)?,
+                ast::Clause::Merge(c) => self.merge_clause(c)?,
+                ast::Clause::Set(c) => self.set_clause(c)?,
+                ast::Clause::Delete(c) => self.delete_clause(c)?,
+                ast::Clause::With(p) => {
+                    // not after a write, where a `WITH` only passes rows on
+                    let unwound = (i + offset < unwound && !clauses.iter().any(writes_graph))
+                        .then(|| {
+                            self.unwound_collect(
+                                p,
+                                &input[i + 1..],
+                                call_end.unwrap_or(self.text.len()),
+                            )
+                        })
+                        .flatten();
+                    let (projection, took) =
+                        self.projection(p, false, unwound, ProjectionSite::With)?;
+                    taken = took;
+                    Clause::Project(projection)
+                }
+                ast::Clause::Return(p) => {
+                    // the last clause of the statement, or of a part of a UNION
+                    let last =
+                        i + 1 == n || matches!(input.get(i + 1), Some(ast::Clause::Union { .. }));
+                    let site = if call_end.is_some() {
+                        ProjectionSite::Call
+                    } else if clauses.iter().any(writes_graph) {
+                        ProjectionSite::Write
+                    } else {
+                        ProjectionSite::Read
+                    };
+                    Clause::Project(self.projection(p, last, None, site)?.0)
+                }
+            };
+            clauses.push(clause);
+        }
+        Ok((clauses, union_at))
+    }
+
+    fn subquery(
+        &mut self,
+        input: &[ast::Clause],
+        span: Span,
+        unwound: usize,
+    ) -> Result<Clause, Error> {
+        for c in input {
+            if let ast::Clause::Return(p) = c
+                && p.items.iter().any(|i| {
+                    i.alias.is_none() && !matches!(i.expression.kind, ast::ExprKind::Variable(_))
+                })
+            {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    "give every expression returned by CALL a name with AS",
+                    p.span,
+                ));
+            }
+        }
+        let (mut clauses, union) = self.bind(input, unwound, Some(span.end))?;
+        self.same_columns(&mut clauses, union.unwrap_or(span))?;
+        let mut columns = Vec::new();
+        for part in clauses.split_mut(|c| matches!(c, Clause::Union { .. })) {
+            let Some(Clause::Project(p)) = part.last_mut() else {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    "a CALL subquery must end with RETURN",
+                    span,
+                ));
+            };
+            // The caller needs the entity key and properties, not the final JSON result.
+            p.last = false;
+            if p.items.is_empty() {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    "a CALL subquery must return columns",
+                    span,
+                ));
+            }
+            if columns.is_empty() {
+                columns.extend(p.items.iter().map(|i| i.var));
+            }
+            if union.is_some() {
+                for (item, &first) in p.items.iter().zip(&columns) {
+                    let v = &self.vars[item.var];
+                    let node = matches!(&v.kind, VarKind::Node { labels } if labels.len() == 1);
+                    let scalar = matches!(
+                        &v.kind,
+                        VarKind::Value(
+                            Type::Integer | Type::Float | Type::String | Type::Boolean | Type::Null
+                        )
+                    );
+                    if v.kind != self.vars[first].kind
+                        || !(node || scalar)
+                        || v.open_key
+                        || v.vector.is_some()
+                    {
+                        return Err(self.refuse("ext.call_subquery", span, "return matching scalar types or nodes from the same single table in every part"));
+                    }
+                    // A stored or dynamic value can come from any branch, not just the first.
+                    self.vars[first].stored |= v.stored;
+                    if self.dynamic_vars.contains(&item.var) {
+                        self.dynamic_vars.insert(first);
+                    }
+                    if self.mixed_vars.contains(&item.var) {
+                        self.mixed_vars.insert(first);
+                    }
+                    if self.dated_vars.contains(&item.var) {
+                        self.dated_vars.insert(first);
+                    }
+                    if self.entity_vars.contains(&item.var) {
+                        self.entity_vars.insert(first);
+                    }
+                }
+            }
+        }
+        self.scope = columns
+            .iter()
+            .map(|&v| (self.vars[v].name.clone(), v))
+            .collect();
+        Ok(Clause::Subquery(clauses))
+    }
+
     /// Every part of a `UNION` ends with a `RETURN` of the same column names, in any order
     /// (Neo4j 2026.10.2 matches them by name): put the items of each part in the order of the
     /// first. Notices that two parts give are told once.
@@ -3749,6 +3916,7 @@ impl Resolver<'_> {
         &self,
         p: &ast::Projection,
         rest: &'q [ast::Clause],
+        scope_end: usize,
     ) -> Option<(usize, &'q ast::Name)> {
         let Some(ast::Clause::Unwind(u)) = rest.first() else {
             return None;
@@ -3804,12 +3972,12 @@ impl Resolver<'_> {
             ast::Clause::With(p) | ast::Clause::Return(p) => Some(p.star),
             _ => None,
         });
-        // the next part of a `UNION` has variables of its own
+        // The next UNION branch and the clauses outside a CALL have their own scope.
         let end = rest.iter().find_map(|c| match c {
             ast::Clause::Union { span, .. } => Some(span.start),
             _ => None,
         });
-        let after = &self.text[x.span.end..end.unwrap_or(self.text.len())];
+        let after = self.text.get(x.span.end..end.unwrap_or(scope_end))?;
         (name.text.eq_ignore_ascii_case("collect")
             && entity
             && star != Some(true)
@@ -3825,8 +3993,9 @@ impl Resolver<'_> {
         p: &ast::Projection,
         last: bool,
         unwound: Option<(usize, &ast::Name)>,
-        read: bool,
+        site: ProjectionSite,
     ) -> Result<(Projection, bool), Error> {
+        let read = matches!(site, ProjectionSite::Read);
         let old = self.scope.clone();
         // the variables of the clauses before have lower ids than any that this one makes
         let first = self.vars.len();
@@ -3845,10 +4014,14 @@ impl Resolver<'_> {
         let mut unknown = Vec::new();
         for it in &p.items {
             self.unknown.clear();
-            let name = it
-                .alias
-                .as_ref()
-                .map_or_else(|| it.text.clone(), |a| a.text.clone());
+            let name = match (&it.alias, &it.expression.kind) {
+                (Some(alias), _) => alias.text.clone(),
+                // A CALL exports a binding, not the spelling of its expression.
+                (None, ast::ExprKind::Variable(n)) if matches!(site, ProjectionSite::Call) => {
+                    n.clone()
+                }
+                _ => it.text.clone(),
+            };
             let e = if let ast::ExprKind::Variable(n) = &it.expression.kind
                 && let Some(&v) = old.get(n)
                 && self.vars[v].path
@@ -6072,6 +6245,7 @@ pub(crate) fn clause_reads(c: &Clause, v: VarId) -> bool {
                 || set(on_match)
         }
         Clause::Set(ops) => set(ops),
+        Clause::Subquery(clauses) => clauses.iter().any(|c| clause_reads(c, v)),
         Clause::Union { .. } => false,
     }
 }

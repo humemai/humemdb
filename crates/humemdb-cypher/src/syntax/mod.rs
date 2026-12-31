@@ -279,6 +279,10 @@ impl<'ast> decypher::ast::visit::Visit<'ast> for Shape {
         self.clauses += 1;
         decypher::ast::visit::walk_in_query_call(self, node);
     }
+    fn visit_call_subquery(&mut self, node: &'ast decypher::ast::query::CallSubquery) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_call_subquery(self, node);
+    }
     fn visit_relationship_pattern(
         &mut self,
         node: &'ast decypher::ast::pattern::RelationshipPattern,

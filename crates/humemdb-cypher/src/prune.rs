@@ -314,6 +314,10 @@ fn prune_top(p: &mut Plan, keep: Option<&BTreeSet<String>>, sorted: &BTreeSet<St
             }
             prune_top(input, keep, &s)
         }
+        // Even a column the caller drops can distinguish two rows of a UNION.
+        Plan::Union {
+            distinct: Some(_), ..
+        } => false,
         Plan::Union { inputs, .. } => {
             // every branch, so no short circuit
             let mut changed = false;

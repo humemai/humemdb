@@ -262,3 +262,56 @@ fn the_patterns_of_several_match_clauses_are_counted_together() {
     );
     assert!(names(&db, &empty).is_empty());
 }
+
+#[test]
+fn a_call_checks_each_union_branch_with_the_outer_patterns() {
+    let db = database();
+    let q = "CALL () { MATCH (:Genre), (:Genre) RETURN 1 AS x
+             UNION ALL MATCH (:Movie) RETURN 2 AS x }
+             MATCH (:Genre), (:Movie) RETURN count(*) AS n";
+    // Inspect only the checks. The product here is (9 + 2) * 6.
+    let plan = db.explain(q, &[]).unwrap();
+    let checks: Vec<_> = plan
+        .steps
+        .iter()
+        .filter_map(|s| s.sql.as_deref())
+        .filter(|s| s.contains("MAX_UNREAD_PRODUCT"))
+        .collect();
+    assert_eq!(checks.len(), 4, "{checks:?}");
+    assert!(
+        checks.iter().any(|s| s.contains("4 node patterns")),
+        "{checks:?}"
+    );
+    assert!(
+        checks.iter().any(|s| s.contains("3 node patterns")),
+        "{checks:?}"
+    );
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values()[0][0],
+        Value::Integer(66)
+    );
+
+    // Each side is below the limit, but 3^13 is over. Run only the check
+    // statements, which read the three-row table by count, never the product.
+    let q = format!(
+        "CALL () {{ MATCH (:Genre){} RETURN 1 AS x UNION ALL RETURN 2 AS x }}
+         MATCH (:Genre){} RETURN count(*) AS n",
+        patterns("Genre", 6),
+        patterns("Genre", 5)
+    );
+    let plan = db.explain(&q, &[]).unwrap();
+    let failures: Vec<_> = plan
+        .steps
+        .iter()
+        .filter(|s| s.kind == "check")
+        .flat_map(|s| {
+            db.query(s.sql.as_deref().unwrap(), &[])
+                .unwrap()
+                .to_values()
+        })
+        .collect();
+    assert_eq!(failures.len(), 1);
+    assert!(
+        matches!(&failures[0][1], Value::Text(message) if message.contains("1594323 times in all"))
+    );
+}

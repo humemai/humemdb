@@ -10,6 +10,7 @@
 //! Once the plan is built, [`crate::prune`] drops the columns nothing reads and the joins to node
 //! tables whose key alone is read and is held by a relationship row (#115).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mapping::{
@@ -8801,8 +8802,10 @@ fn index_bound(then: &SExpr) -> Option<SExpr> {
 }
 
 /// Whether a column of `input` is what a `WITH` computed from literals and parameters alone
-/// (#974): a date that was named there.
-fn given_by_with(input: &Plan, e: &SExpr) -> bool {
+/// (#974): a date that was named there. `seen` holds the columns looked at, so that each is
+/// looked at once however often the ones after it name it. Every test of them must hold, so a
+/// column that did not has ended the search.
+fn given_by_with<'p>(input: &'p Plan, e: &SExpr, seen: &RefCell<Vec<(&'p Plan, String)>>) -> bool {
     let SExpr::Column { alias, name } = e else {
         return false;
     };
@@ -8818,9 +8821,18 @@ fn given_by_with(input: &Plan, e: &SExpr) -> bool {
             let Plan::Project { input, items, .. } = p else {
                 return false;
             };
+            let at: &'p Plan = input;
+            if seen
+                .borrow()
+                .iter()
+                .any(|(p, key)| std::ptr::eq(*p, at) && key == name)
+            {
+                return true;
+            }
+            seen.borrow_mut().push((at, name.to_string()));
             items
                 .iter()
-                .any(|(value, key)| key == name && given(value, &|x| given_by_with(input, x)))
+                .any(|(value, key)| key == name && given(value, &|x| given_by_with(at, x, seen)))
         }
         _ => false,
     }
@@ -8875,7 +8887,7 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
         };
         if !matches!(&column, SExpr::Column { alias: a, .. } if a == alias)
             || !matches!(input.as_ref(), Plan::Project { input, .. } if matches!(**input, Plan::Scan { .. }))
-            || !given(day, &|x| given_by_with(left, x))
+            || !given(day, &|x| given_by_with(left, x, &RefCell::default()))
         {
             return Vec::new();
         }

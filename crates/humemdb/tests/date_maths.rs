@@ -729,6 +729,19 @@ fn a_date_computed_by_with_compares_as_the_date_itself() {
     }
 }
 
+// each column names the one before twice, and is still looked at once for the index range
+#[test]
+fn a_long_chain_of_with_is_planned_for_its_date_range() {
+    let db = days();
+    let chain: String = (0..40)
+        .map(|i| format!("WITH DISTINCT n{i} + n{i} AS n{} ", i + 1))
+        .collect();
+    let q = format!(
+        "WITH 0 AS n0 {chain}MATCH (e:E) WHERE date(e.at) = date('2026-03-01') + duration({{days: n40}}) RETURN e.n ORDER BY e.n"
+    );
+    assert_eq!(column(&db, &q, &[]), "1 2");
+}
+
 #[test]
 fn the_date_of_a_value_in_results_grouping_order_and_writes() {
     let db = days();

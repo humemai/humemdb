@@ -150,6 +150,40 @@ fn what_a_list_a_map_or_a_property_gives() {
     }
 }
 
+/// A side that the test reads again is bound once where that costs: an aggregate stays in its
+/// own `SELECT`, and orderings inside orderings do not double the statement at each level.
+#[test]
+fn a_side_is_not_computed_twice() {
+    let db = db();
+    for (query, want) in [
+        (
+            "UNWIND [1, 2] AS n RETURN count(*) > abs(head([x IN [1, 'x'] | x])) AS r",
+            YES,
+        ),
+        (
+            "UNWIND [1, 2] AS n RETURN head([x IN [1, 'x'] | x]) < count(*) AS r",
+            YES,
+        ),
+        (
+            "MATCH (i:item {id: 3}) RETURN coalesce(i.x, COUNT { (j:item) WHERE j.id > 0 }) > 0",
+            YES,
+        ),
+    ] {
+        assert_eq!(rows(&db, query), [[want]], "{query}");
+    }
+    let mut value = "i.x".to_string();
+    let mut lengths = Vec::new();
+    for _ in 0..8 {
+        value = format!("CASE WHEN {value} > 0 THEN i.x ELSE 0 END");
+        let query = format!("MATCH (i:item {{id: 2}}) RETURN {value} AS r");
+        assert_eq!(rows(&db, &query), [[Value::Integer(5)]], "{query}");
+        let steps = db.explain(&query, &[]).unwrap().steps;
+        lengths.push(steps[0].sql.as_ref().unwrap().len());
+    }
+    let step = |i: usize| lengths[i] - lengths[i - 1];
+    assert!(step(7) < 2 * step(3), "{lengths:?}");
+}
+
 /// A column with no type holds what was written: each row answers for itself, and the index of
 /// the column still serves the comparison.
 #[test]

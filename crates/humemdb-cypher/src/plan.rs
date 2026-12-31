@@ -6152,8 +6152,8 @@ impl Planner<'_> {
         let SExpr::Binary(op, x, y) = plain else {
             return Ok(plain);
         };
-        // a subquery is not run twice, once for the comparison and once for the test
-        let bind = stored && (costs_to_repeat(&x) || costs_to_repeat(&y));
+        // the test reads a stored side again
+        let bind = stored && costs_to_repeat([&x, &y]);
         let alias = bind.then(|| self.name("o"));
         let (mut l, mut r) = (*x, *y);
         let mut bound = None;
@@ -8779,20 +8779,31 @@ fn same_class(v: SExpr, kind: &SExpr) -> SExpr {
     }
 }
 
-/// Whether `e` runs a subquery and can be computed in one of its own: an aggregate cannot, as
-/// it would belong to that one. SQLite computes an aggregate that is written twice once.
-fn costs_to_repeat(e: &SExpr) -> bool {
-    let (mut query, mut aggregate) = (false, false);
-    crate::prune::expr_each(&mut e.clone(), &mut |x| match x {
-        SExpr::Exists(_)
-        | SExpr::Scalar(_)
-        | SExpr::InRows(..)
-        | SExpr::Quant { .. }
-        | SExpr::Comprehension { .. } => query = true,
-        SExpr::Agg { .. } => aggregate = true,
-        _ => {}
-    });
-    query && !aggregate
+/// Whether to bind the sides of an ordering in a subquery of their own, so that each is
+/// computed once: one of them runs a subquery, or holds an ordering with a test of its own,
+/// which would double at each level. Not where a side holds an aggregate of this `SELECT`, which
+/// would belong to the inner one; one inside a subquery of the side is that subquery's.
+fn costs_to_repeat(sides: [&SExpr; 2]) -> bool {
+    fn walk(e: &mut SExpr, nested: &mut bool, aggregate: &mut bool) {
+        match e {
+            SExpr::Exists(_)
+            | SExpr::Scalar(_)
+            | SExpr::InRows(..)
+            | SExpr::Quant { .. }
+            | SExpr::Comprehension { .. }
+            | SExpr::NumberGuard(..) => *nested = true,
+            SExpr::Agg { .. } => *aggregate = true,
+            _ => {}
+        }
+        for x in crate::prune::subexprs(e) {
+            walk(x, nested, aggregate);
+        }
+    }
+    let (mut nested, mut aggregate) = (false, false);
+    for side in sides {
+        walk(&mut side.clone(), &mut nested, &mut aggregate);
+    }
+    nested && !aggregate
 }
 
 /// What a JSON type compares as: true and false are booleans (`b`), integer and real are numbers

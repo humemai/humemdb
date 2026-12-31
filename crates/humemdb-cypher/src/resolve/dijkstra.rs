@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Clause, Expr, Notice, RelChoice, Resolver, Type, VarId, VarKind};
+use super::{Clause, Expr, RelChoice, Resolver, Type, VarId, VarKind};
 use crate::Error;
 use crate::mapping::ValueType;
 use crate::syntax::{Span, ast};
@@ -178,8 +178,8 @@ impl Resolver<'_> {
                 }
             }
             if !known {
-                self.notices
-                    .push(Notice::UnknownRelationshipType(name.to_owned()));
+                let unknown = self.unknown_type(name);
+                self.notices.push(unknown);
             }
         }
         Ok(chosen

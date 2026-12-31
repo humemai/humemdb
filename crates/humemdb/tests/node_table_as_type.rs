@@ -66,7 +66,10 @@ fn a_type_that_names_nothing_still_returns_nothing_with_the_old_notice() {
     assert!(rows.to_values().is_empty());
     assert_eq!(
         about(&rows, "the relationship type nothing"),
-        vec!["the relationship type nothing is not in the mapping".to_owned()]
+        vec![
+            "the relationship type nothing is not in the mapping: its relationship types are dst, src"
+                .to_owned()
+        ]
     );
 }
 
@@ -148,4 +151,208 @@ fn with_a_graph_stored_the_notice_has_no_statement_that_would_be_refused() {
         told[0]
     );
     assert!(!told[0].contains("SOURCE KEY"), "{}", told[0]);
+}
+
+const CITY: &str = "
+CREATE TABLE city (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT, city_id INTEGER);
+INSERT INTO city VALUES (1, 'Delft');
+INSERT INTO person VALUES (1, 'Ann', 1);
+";
+
+fn with(sql: &str) -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(sql).unwrap();
+    db
+}
+
+fn notices(db: &Database, query: &str) -> Vec<String> {
+    let rows = db.cypher(query, &[]).unwrap();
+    // the notice about traversal indexes is not this test's
+    rows.notices
+        .into_iter()
+        .filter(|n| n.starts_with("the relationship type") || n.starts_with("the property"))
+        .collect()
+}
+
+#[test]
+fn an_unknown_type_is_the_only_notice_when_the_properties_exist() {
+    let told = notices(
+        &with(CITY),
+        "MATCH (p:person)-[:lives_in]->(c:city) RETURN p.name, c.name",
+    );
+    assert_eq!(
+        told,
+        vec![
+            "the relationship type lives_in is not in the mapping: it has no relationship types"
+                .to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_property_that_does_not_exist_is_still_reported_behind_an_unknown_type() {
+    let db = with(CITY);
+    let told = notices(
+        &db,
+        "MATCH (p:person)-[:lives_in]->(c:city) WITH p, c RETURN p.name, p.nope, c.name",
+    );
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(
+        told.contains(&"the property nope of p is not in the mapping".to_owned()),
+        "{told:?}"
+    );
+    // unlabelled ends: some table has name, none has nope
+    let told = notices(&db, "MATCH (a)-[:x]->(b:city) RETURN a.name, b.nope");
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[1].contains("property nope of b"), "{told:?}");
+}
+
+#[test]
+fn an_unknown_type_names_the_types_there_are() {
+    // a property that the written type lacks is reported, though the labels leave it no source
+    let db = with(
+        "CREATE TABLE city(id INTEGER PRIMARY KEY);
+         CREATE TABLE person(id INTEGER PRIMARY KEY);
+         CREATE TABLE employment(a INTEGER REFERENCES person(id), b INTEGER REFERENCES city(id),
+             role TEXT, PRIMARY KEY (a, b));
+         CREATE TABLE enrollment(a INTEGER REFERENCES person(id), b INTEGER REFERENCES city(id),
+             PRIMARY KEY (a, b));",
+    );
+    let told = notices(&db, "MATCH (:city)-[r:enrollment]->(:city) RETURN r.role");
+    assert_eq!(
+        told,
+        vec!["the property role of r is not in the mapping".to_owned()]
+    );
+    let told = notices(&db, "MATCH (:city)-[r:employment]->(:city) RETURN r.role");
+    assert!(told.is_empty(), "{told:?}");
+
+    let db = database_with_types(12);
+    let told = notices(&db, "MATCH (a:item)-[:nothing]->(b:item) RETURN a.id");
+    assert_eq!(
+        told,
+        vec![
+            "the relationship type nothing is not in the mapping: its relationship types are \
+             e00, e01, e02, e03, e04, e05, e06, e07, e08, e09, and 2 more"
+                .to_owned()
+        ]
+    );
+}
+
+fn database_with_types(n: usize) -> Database {
+    let mut sql = "CREATE TABLE item(id INTEGER PRIMARY KEY);".to_owned();
+    for i in 0..n {
+        sql += &format!(
+            "CREATE TABLE e{i:02}(a INTEGER REFERENCES item(id), b INTEGER REFERENCES item(id), PRIMARY KEY (a, b));"
+        );
+    }
+    with(&sql)
+}
+
+/// The statements of the notice about traversal indexes, and how many indexes it left out.
+fn index_statements(db: &Database) -> Option<(Vec<String>, bool)> {
+    let rows = db
+        .cypher("MATCH (a:item) RETURN a.id LIMIT 1", &[])
+        .unwrap();
+    let text = rows.notices.iter().find(|n| n.starts_with("the columns"))?;
+    let (_, run) = text.split_once("run as SQL: ").expect(text);
+    let (run, cut) = match run.split_once(" more, which") {
+        Some((head, _)) => (&head[..head.rfind(" (").unwrap()], true),
+        None => (run, false),
+    };
+    let statements = run
+        .split("; CREATE ")
+        .map(|s| format!("CREATE {}", s.trim_start_matches("CREATE ")))
+        .collect();
+    Some((statements, cut))
+}
+
+#[test]
+fn running_the_index_statements_of_the_notice_removes_it() {
+    let mut sql = "CREATE TABLE item(id INTEGER PRIMARY KEY, title TEXT);
+        CREATE TABLE sqlite(id INTEGER PRIMARY KEY, item_id INTEGER REFERENCES item(id));
+        CREATE TABLE \"order\"(id INTEGER PRIMARY KEY, \"the item\" INTEGER REFERENCES item(id));
+        CREATE TABLE enrollment(a INTEGER REFERENCES item(id), b INTEGER REFERENCES item(id), PRIMARY KEY (a, b));"
+        .to_owned();
+    for i in 0..12 {
+        sql += &format!(
+            "CREATE TABLE t{i:02}(id INTEGER PRIMARY KEY, item_id INTEGER REFERENCES item(id));"
+        );
+    }
+    let db = with(&sql);
+    // a search index has a name that SQLite does not list, and a temporary table hides a mapped one
+    db.cypher(
+        "CREATE FULLTEXT INDEX t00_item_id IF NOT EXISTS FOR (n:item) ON EACH [n.title]",
+        &[],
+    )
+    .unwrap();
+    db.execute_batch("CREATE TEMP TABLE t01(id INTEGER PRIMARY KEY, item_id INTEGER)")
+        .unwrap();
+    let (first, cut) = index_statements(&db).unwrap();
+    assert_eq!((first.len(), cut), (10, true), "{first:?}");
+    let mut all = first.clone();
+    for s in &first {
+        db.execute_batch(s).unwrap();
+    }
+    // the rest are named once these are made
+    let (rest, cut) = index_statements(&db).unwrap();
+    assert!(!cut, "{rest:?}");
+    for s in &rest {
+        db.execute_batch(s).unwrap();
+    }
+    all.extend(rest);
+    assert!(
+        all.contains(
+            &"CREATE INDEX IF NOT EXISTS main.\"order_the item\" ON \"order\" (\"the item\")"
+                .to_owned()
+        ),
+        "{all:?}"
+    );
+    assert!(
+        all.contains(
+            &"CREATE INDEX IF NOT EXISTS main.enrollment_b_a ON enrollment (b, a)".to_owned()
+        ),
+        "{all:?}"
+    );
+    for name in [
+        "main.t00_item_id_2 ON t00",
+        "main.index_sqlite_item_id ON sqlite",
+    ] {
+        assert!(all.iter().any(|s| s.contains(name)), "{name}: {all:?}");
+    }
+    assert_eq!(index_statements(&db), None);
+}
+
+#[test]
+fn a_column_that_needs_a_unique_constraint_is_not_told_to_be_indexed_as_well() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE city(id INTEGER PRIMARY KEY);
+         CREATE TABLE person(id INTEGER PRIMARY KEY, city_id INTEGER REFERENCES city(id));
+         CREATE TABLE visit(id INTEGER PRIMARY KEY, person_city_id INTEGER REFERENCES person(city_id));",
+    )
+    .unwrap();
+    let query = "MATCH (p:person)-[:city]->(c:city) RETURN p.id AS p";
+    let notices = db.cypher(query, &[]).unwrap().notices;
+    let told = notices
+        .iter()
+        .find(|n| n.contains("unique index"))
+        .expect("a notice")
+        .clone();
+    assert!(!told.contains("ON person (city_id)"), "{told}");
+    // every statement of the notice runs, in the order it gives them
+    if let Some((_, sql)) = told.split_once("run as SQL: ") {
+        for statement in sql.split("; a key that").next().unwrap().split("; ") {
+            db.execute_batch(statement).unwrap();
+        }
+    }
+    let (_, constraint) = told.split_once("has no unique index: run ").expect(&told);
+    for statement in constraint.split(" and ") {
+        db.cypher(statement, &[]).unwrap();
+    }
+    let left = db.cypher(query, &[]).unwrap().notices;
+    assert!(
+        !left.iter().any(|n| n.contains("have no index")),
+        "{left:?}"
+    );
 }

@@ -6867,8 +6867,19 @@ fn notice(n: &Notice) -> String {
                 "the label {l} is not in the mapping: labels are case-sensitive, did you mean {known}?"
             )
         }
-        Notice::UnknownRelationshipType(t) => {
-            format!("the relationship type {t} is not in the mapping")
+        Notice::UnknownRelationshipType {
+            name,
+            known,
+            omitted,
+        } => {
+            let mut types = match known.len() {
+                0 => "it has no relationship types".to_owned(),
+                _ => format!("its relationship types are {}", known.join(", ")),
+            };
+            if *omitted > 0 {
+                types += &format!(", and {omitted} more");
+            }
+            format!("the relationship type {name} is not in the mapping: {types}")
         }
         Notice::NodeLabelAsType { name, table } => format!(
             "the relationship type {name} is not in the mapping: {name} is the label of the node table {table}, not a relationship type. \

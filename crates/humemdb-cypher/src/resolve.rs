@@ -548,7 +548,13 @@ pub enum Notice {
     /// A label that no node table has, and the label of the mapping that differs from it only in
     /// case, when there is one (labels are case-sensitive, so the statement matches nothing).
     UnknownLabel(String, Option<String>),
-    UnknownRelationshipType(String),
+    UnknownRelationshipType {
+        name: String,
+        /// The first relationship types that the mapping has, sorted.
+        known: Vec<String>,
+        /// How many types `known` leaves out.
+        omitted: usize,
+    },
     /// A relationship type that is the label of a node table (#797): the table is a node here, so the type matches
     /// nothing. The table, for the `CREATE PROPERTY GRAPH` that makes it a relationship.
     NodeLabelAsType {
@@ -1328,6 +1334,7 @@ fn resolve_clauses(
         count_params: BTreeSet::new(),
         notices: Vec::new(),
         unknown: Vec::new(),
+        emptied: BTreeMap::new(),
         in_aggregate: false,
         presence: false,
         mixed_vars: BTreeSet::new(),
@@ -1766,6 +1773,10 @@ struct Resolver<'a> {
     /// Variables whose unknown property (read as null) an expression reads outside aggregates,
     /// for the grouping-key check, which cannot see them in the null.
     unknown: Vec<(VarId, String)>,
+    /// What the pattern wrote, from before narrowing: the tables that the labels of a node
+    /// variable left with no table named (`None`: no label), and the relationship sources that
+    /// the types of a relationship variable selected.
+    emptied: BTreeMap<VarId, Option<BTreeSet<usize>>>,
     in_aggregate: bool,
     /// The next expression is asked only whether it is null (see [`Resolver::choice`]).
     presence: bool,
@@ -2609,6 +2620,7 @@ impl Resolver<'_> {
                         && !properties(self.m, &self.vars, target)
                             .iter()
                             .any(|(n, _)| *n == key.text)
+                        && !self.written_has(target, &key.text)
                     {
                         self.notices.push(Notice::UnknownProperty {
                             variable: variable.text.clone(),
@@ -3295,10 +3307,19 @@ impl Resolver<'_> {
                 shortest: p.shortest,
             });
         }
+        let before = labels.clone();
+        for s in paths.iter().flat_map(|p| &p.steps) {
+            let chosen = s.choices.iter().map(|c| c.source).collect();
+            self.emptied.insert(s.rel, Some(chosen));
+        }
         self.narrow(&mut paths, &mut labels);
         for (v, span) in fresh {
             match labels.get(&v).cloned().flatten() {
                 Some(set) => {
+                    if set.is_empty() {
+                        let written = before.get(&v).cloned().flatten();
+                        self.emptied.insert(v, written);
+                    }
                     self.vars[v].kind = VarKind::Node {
                         labels: set.into_iter().collect(),
                     }
@@ -3566,7 +3587,7 @@ impl Resolver<'_> {
                         name: t.text.clone(),
                         table,
                     },
-                    None => Notice::UnknownRelationshipType(t.text.clone()),
+                    None => self.unknown_type(&t.text),
                 });
             }
         }
@@ -3694,6 +3715,45 @@ impl Resolver<'_> {
         open_node(self.m, &self.vars, v)
     }
 
+    /// The notice for a relationship type that the mapping does not have.
+    fn unknown_type(&self, name: &str) -> Notice {
+        // bounded, so that a large schema does not give a huge notice
+        const SHOWN: usize = 10;
+        let types: BTreeSet<&String> = self.m.relationships.iter().map(|r| &r.rel_type).collect();
+        Notice::UnknownRelationshipType {
+            name: name.to_owned(),
+            known: types.iter().take(SHOWN).map(|t| (*t).clone()).collect(),
+            omitted: types.len().saturating_sub(SHOWN),
+        }
+    }
+
+    /// Whether a property that `v` lacks may still be one of what the pattern wrote: a variable
+    /// that stands for nothing, as behind an unknown relationship type, is judged by the labels
+    /// or types written on it (#1332).
+    fn written_has(&self, v: VarId, name: &str) -> bool {
+        let has = |p: &[crate::mapping::Property]| p.iter().any(|p| p.name == name);
+        match &self.vars[v].kind {
+            VarKind::Relationship { sources, .. } => {
+                // types that the mapping does not have select nothing: any source may be meant
+                let written = self.emptied.get(&v).and_then(Option::as_ref);
+                let written = written.filter(|s| !s.is_empty());
+                sources.is_empty()
+                    && self
+                        .m
+                        .relationships
+                        .iter()
+                        .enumerate()
+                        .any(|(i, r)| written.is_none_or(|s| s.contains(&i)) && has(&r.properties))
+            }
+            VarKind::Node { .. } => self.emptied.get(&v).is_some_and(|written| {
+                self.m.nodes.iter().enumerate().any(|(i, n)| {
+                    written.as_ref().is_none_or(|s| s.contains(&i)) && has(&n.properties)
+                })
+            }),
+            VarKind::Value(_) => false,
+        }
+    }
+
     /// A property of a node or relationship variable, or null with a notice when its sources
     /// have no such property.
     fn property(&mut self, v: VarId, name: &str) -> Expr {
@@ -3707,10 +3767,12 @@ impl Resolver<'_> {
             if !self.in_aggregate {
                 self.unknown.push((v, name.to_string()));
             }
-            self.notices.push(Notice::UnknownProperty {
-                variable: self.vars[v].name.clone(),
-                property: name.to_string(),
-            });
+            if !self.written_has(v, name) {
+                self.notices.push(Notice::UnknownProperty {
+                    variable: self.vars[v].name.clone(),
+                    property: name.to_string(),
+                });
+            }
             Expr::Null
         }
     }
@@ -4338,6 +4400,9 @@ impl Resolver<'_> {
                 self.carry(&expr)
             };
             let var = self.push(&name, kind, false);
+            if let Expr::Var(from) = &expr {
+                self.carry_written(*from, var);
+            }
             self.vars[var].vector = vector(&self.vars, self.m, &expr);
             self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
             self.vars[var].stored = stored(self.m, &self.vars, &expr);
@@ -4538,6 +4603,7 @@ impl Resolver<'_> {
                         if !self.scope.contains_key(name) && !self.vars[v].hidden {
                             let kind = self.carry(&Expr::Var(v));
                             let h = self.push(name, kind, true);
+                            self.carry_written(v, h);
                             self.vars[h].vector = self.vars[v].vector;
                             self.vars[h].open_key = self.vars[v].open_key;
                             self.vars[h].stored = self.vars[v].stored;
@@ -4610,6 +4676,13 @@ impl Resolver<'_> {
                 ts.iter().any(|t| *t != ts[0]) && ts.iter().any(odd)
             }
             _ => false,
+        }
+    }
+
+    /// Keep what [`Resolver::written_has`] knows of a variable on the one that carries it on.
+    fn carry_written(&mut self, from: VarId, to: VarId) {
+        if let Some(written) = self.emptied.get(&from).cloned() {
+            self.emptied.insert(to, written);
         }
     }
 
@@ -7227,8 +7300,9 @@ pub(crate) mod tests {
                 .contains(&Notice::UnknownLabel("Persn".into(), None))
         );
         assert!(
-            b.notices
-                .contains(&Notice::UnknownRelationshipType("KNOW".into()))
+            b.notices.iter().any(
+                |n| matches!(n, Notice::UnknownRelationshipType { name, .. } if name == "KNOW")
+            )
         );
         let b = bind("MATCH (p:Person) RETURN p.agee").unwrap();
         assert_eq!(b.columns(&sample())[0].1, Type::Null);

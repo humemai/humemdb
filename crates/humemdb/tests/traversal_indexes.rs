@@ -320,7 +320,10 @@ fn an_inferred_mapping_gives_one_notice_and_an_indexed_one_none() {
         text.contains("person(city_id)") && text.contains("knows(dst)"),
         "{text}"
     );
-    assert!(text.contains("conn.property_graph()"), "{text}");
+    assert!(
+        text.contains("CREATE INDEX IF NOT EXISTS main.person_city_id ON person (city_id)"),
+        "{text}"
+    );
     assert!(
         !text.contains("person(id)") && !text.contains("knows(src"),
         "{text}"

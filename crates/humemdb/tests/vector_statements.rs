@@ -873,3 +873,25 @@ fn a_statement_on_a_temp_table_of_the_name_leaves_the_index_alone() {
     })
     .unwrap();
 }
+
+#[test]
+fn search_rescore_is_changed_by_opening_again() {
+    let dir = Dir::new("rescore");
+    drop(filled(&dir, "INTEGER"));
+    let query = blob(&vector(ROWS + 1));
+    let top = "SELECT id FROM doc ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 5";
+    let search = |rescore| {
+        let db = Database::open_with(dir.file(), walking().with_search_rescore(rescore)).unwrap();
+        db.query(top, std::slice::from_ref(&query))
+            .unwrap()
+            .to_values()
+    };
+    let unset = search(None);
+    for per_row in [0, 1, 40] {
+        assert_eq!(search(Some(per_row)).len(), 5, "{per_row}");
+    }
+    // forty candidates for each row are all that the walk returns here: the answer of the
+    // early stop is among them, so no row of theirs is farther
+    assert_eq!(search(Some(40)), search(Some(u32::MAX)));
+    assert_eq!(search(None), unset);
+}

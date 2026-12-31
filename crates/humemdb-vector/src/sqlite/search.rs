@@ -260,6 +260,54 @@ impl Nearest<'_> {
         Ok(())
     }
 
+    /// The first `n` rows that are there of those that the graph found, all of them offered: none stops it early.
+    fn read_first(&mut self, conn: &Connection, found: Vec<(f32, i64)>, n: usize) -> Result<()> {
+        let mut q = conn.prepare_cached(&self.meta.row_sql())?;
+        let mut read = 0;
+        for (_, id) in found {
+            if read >= n {
+                break;
+            }
+            if q.query_row([id], |r| self.offer(id, r.get_ref(0)?))
+                .optional()?
+                .is_some()
+            {
+                read += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// No rescoring: the `k` rows that come first by their codes, in that order, read for their distances only. The rows held
+    /// already have no code in the walk (they were written since): each goes before the first of the others that is no nearer.
+    fn coded(self, conn: &Connection, found: Vec<(f32, i64)>) -> Result<Vec<(f64, i64)>> {
+        let (query, meta, k) = (self.query, self.meta, self.k);
+        let mut written = self.found().into_iter().peekable();
+        let mut q = conn.prepare_cached(&meta.row_sql())?;
+        let mut picked = Vec::new();
+        for (_, id) in found {
+            if picked.len() >= k {
+                break;
+            }
+            let d = q
+                .query_row([id], |r| {
+                    Ok(meta
+                        .floats(r.get_ref(0)?)?
+                        .map(|v| distance(query, &v, meta.metric)))
+                })
+                .optional()?;
+            // a row that is gone, or whose vector is NULL now, is no answer
+            let Some(Some(d)) = d else { continue };
+            while let Some(w) = written.next_if(|w| w.0 <= d) {
+                picked.push(w);
+            }
+            picked.push((d, id));
+        }
+        picked.extend(written);
+        picked.truncate(k);
+        Ok(picked)
+    }
+
     /// The rows that the graph found, the nearest by their codes first, until so many in a row are none of the nearest that the rest,
     /// which look farther still, are not worth reading: half of `k`, and at least `miss_floor`.
     fn read_nearest(
@@ -531,8 +579,17 @@ fn search(
     }
     let mut near = nearest();
     near.read(conn, rows.written)?;
-    near.read_nearest(conn, rows.found, session.tuning.miss_floor)?;
-    let found = near.found();
+    let found = match session.tuning.rescore {
+        None => {
+            near.read_nearest(conn, rows.found, session.tuning.miss_floor)?;
+            near.found()
+        }
+        Some(0) => near.coded(conn, rows.found)?,
+        Some(n) => {
+            near.read_first(conn, rows.found, n.saturating_mul(k))?;
+            near.found()
+        }
+    };
     // a walk can end short, among many copies of one vector for one: then every row is compared
     if found.len() < k {
         return exact(conn, nearest(), allowed);
@@ -548,6 +605,13 @@ mod tests {
     // Fix the candidate order independently of graph construction. ID 1 is the closest,
     // IDs 2 through 11 fill the heap, and the remaining IDs are farther away.
     fn rescore(k: usize, floor: usize, candidates: Vec<(f32, i64)>) -> Vec<i64> {
+        with_rows(k, |db, mut nearest| {
+            nearest.read_nearest(db, candidates, floor).unwrap();
+            nearest.found().into_iter().map(|(_, id)| id).collect()
+        })
+    }
+
+    fn with_rows<T>(k: usize, f: impl FnOnce(&Connection, Nearest<'_>) -> T) -> T {
         let db = Connection::open_in_memory().unwrap();
         add(&db, Arc::new(Session::new(Tuning::default()))).unwrap();
         db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
@@ -561,15 +625,64 @@ mod tests {
                 .unwrap();
         }
         create_index(&db, "i", "t", "v", 2, Metric::L2).unwrap();
-        let mut nearest = Nearest {
+        let meta = Meta::read(&db, "i").unwrap();
+        let nearest = Nearest {
             query: &[0.0, 0.0],
-            meta: &Meta::read(&db, "i").unwrap(),
+            meta: &meta,
             k,
             glance: Glance::new(false, 2),
             held: BinaryHeap::new(),
         };
-        nearest.read_nearest(&db, candidates, floor).unwrap();
-        nearest.found().into_iter().map(|(_, id)| id).collect()
+        f(&db, nearest)
+    }
+
+    /// Row `id` is at distance `id`, and the codes put the rows in another order.
+    fn coded_order() -> Vec<(f32, i64)> {
+        [5, 999, 3, 4, 9, 2, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (i as f32, id))
+            .collect()
+    }
+
+    #[test]
+    fn a_set_number_of_candidates_is_rescored_without_an_early_stop() {
+        let first = |k, n| {
+            with_rows(k, |db, mut nearest| {
+                nearest.read_first(db, coded_order(), n).unwrap();
+                nearest.found().into_iter().map(|f| f.1).collect::<Vec<_>>()
+            })
+        };
+        // 999 is no row, and does not count
+        assert_eq!(first(2, 2), [3, 5]);
+        assert_eq!(first(2, 4), [3, 4]);
+        assert_eq!(first(2, 6), [1, 2]);
+        assert_eq!(first(2, usize::MAX), [1, 2]);
+        // every miss of `miss_floor` and more is read on
+        assert_eq!(
+            with_rows(1, |db, mut nearest| {
+                let late = (2..=100).chain([1]).enumerate();
+                let late = late.map(|(i, id)| (i as f32, id)).collect();
+                nearest.read_first(db, late, 100).unwrap();
+                nearest.found()[0].1
+            }),
+            1
+        );
+    }
+
+    #[test]
+    fn without_rescoring_the_codes_pick_the_rows_and_their_order() {
+        let coded = |k, written: &[i64]| {
+            with_rows(k, |db, mut nearest| {
+                nearest.read(db, written.iter().copied()).unwrap();
+                nearest.coded(db, coded_order()).unwrap()
+            })
+        };
+        assert_eq!(coded(3, &[]), [(5.0, 5), (3.0, 3), (4.0, 4)]);
+        // rows written since have no codes: they are placed by their distances
+        assert_eq!(coded(3, &[1]), [(1.0, 1), (5.0, 5), (3.0, 3)]);
+        assert_eq!(coded(3, &[100]), [(5.0, 5), (3.0, 3), (4.0, 4)]);
+        assert_eq!(coded(9, &[100]).last(), Some(&(100.0, 100)));
     }
 
     #[test]

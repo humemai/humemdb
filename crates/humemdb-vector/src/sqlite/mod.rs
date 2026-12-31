@@ -102,7 +102,7 @@ impl From<usize> for Vectors {
 /// there is one.
 pub const COMPARE_UP_TO: usize = 40_000;
 
-/// For tests and measurements, not a setting for users.
+/// The numbers of a search. Only `compare_up_to` and `rescore` are settings for users; the rest are for tests and measurements.
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
     /// as [`COMPARE_UP_TO`]
@@ -111,6 +111,9 @@ pub struct Tuning {
     pub effort: usize,
     /// minimum consecutive candidates that leave the top k unchanged before rescoring may stop
     pub miss_floor: usize,
+    /// `None`: rows are rescored in the order of their codes until `miss_floor` stops it. `Some(0)`: no rescoring, the codes pick
+    /// the `k` rows. `Some(n)`: `n * k` rows are rescored, with no early stop, at most those that the walk returns
+    pub rescore: Option<usize>,
     /// the threads that build a graph over rows that are there; 0: as many as the machine has, at most 8
     pub build_threads: usize,
 }
@@ -121,6 +124,7 @@ impl Default for Tuning {
             compare_up_to: COMPARE_UP_TO,
             effort: 200,
             miss_floor: 20,
+            rescore: None,
             build_threads: 0,
         }
     }

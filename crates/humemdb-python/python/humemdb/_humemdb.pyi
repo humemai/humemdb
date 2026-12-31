@@ -97,6 +97,7 @@ def connect(
     duckdb: bool | None = None,
     restricted: bool | None = None,
     duckdb_memory: int | None = None,
+    search_rescore: int | None = None,
 ) -> Connection: ...
 
 class Connection:

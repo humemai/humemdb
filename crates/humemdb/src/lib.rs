@@ -109,6 +109,7 @@ use humemdb_cypher::write::{self, CARRIED, GONE, HELD};
 use humemdb_cypher::{
     Access, CheckedValue, Dialect, ParameterCheck, Program, REFUSAL_PREFIX, Step, Unkept,
 };
+use humemdb_vector::Tuning;
 use rusqlite::hooks::{AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 
@@ -261,6 +262,14 @@ pub struct Options {
     /// rows: ten times the rows, 3.2 times the number. A search without a filter walks the graph
     /// whenever there is one. The default is 40,000.
     pub search_scan_up_to: i64,
+    /// How many of the candidates that the graph finds a vector search rescores, that is, reads
+    /// from the table and ranks by their vectors. `None`, the default: candidates are read, the
+    /// nearest by their codes first, until the next ones stop changing the answer. `Some(0)`:
+    /// off, the codes pick the `k` rows, and only those are read, for their distances. `Some(n)`:
+    /// `n * k` candidates, with no early stop, at most as many as the walk returns (the larger of
+    /// 200 and `3 * k`, plus one). A search that compares every row is exact whatever this says.
+    /// Added in 0.12.0.
+    pub search_rescore: Option<u32>,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
     /// (#343). `false` creates a file without them. A file that exists is opened as it is: see
@@ -339,6 +348,7 @@ impl Default for Options {
             readers: 4,
             progress: None,
             search_scan_up_to: humemdb_vector::COMPARE_UP_TO as i64,
+            search_rescore: None,
             checksums: true,
             durability: Durability::Relaxed,
             open_graph: false,
@@ -358,9 +368,23 @@ impl Options {
         self
     }
 
-    /// `search_scan_up_to` as the vector index takes it.
-    fn compare_up_to(&self) -> usize {
-        usize::try_from(self.search_scan_up_to.max(0)).unwrap_or(usize::MAX)
+    /// These options, with another number of rescored candidates for each row of a vector search
+    /// ([`Options::search_rescore`]).
+    #[must_use]
+    pub fn with_search_rescore(mut self, per_row: Option<u32>) -> Options {
+        self.search_rescore = per_row;
+        self
+    }
+
+    /// `search_scan_up_to` and `search_rescore` as the vector index takes them.
+    fn tuning(&self) -> Tuning {
+        Tuning {
+            compare_up_to: usize::try_from(self.search_scan_up_to.max(0)).unwrap_or(usize::MAX),
+            rescore: self
+                .search_rescore
+                .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+            ..Tuning::default()
+        }
     }
 
     /// These options, with page checksums on or off for a file that HumemDB creates.
@@ -826,7 +850,7 @@ impl Database {
             false,
             false,
             Durability::default(),
-            options.compare_up_to(),
+            options.tuning(),
         )?;
         let open_graph = options.open_graph;
         let db = Database::new(target, None, Some(keep), options);
@@ -853,7 +877,7 @@ impl Database {
         };
         // in memory there is no WAL, so a reader would wait on the writer's lock: none
         let readers = if path.is_some() { options.readers } else { 0 };
-        let compare_up_to = options.compare_up_to();
+        let tuning = options.tuning();
         Database {
             shared: Arc::new(Shared {
                 target,
@@ -875,7 +899,7 @@ impl Database {
                     options.progress.clone(),
                     options.checksums,
                     options.durability,
-                    compare_up_to,
+                    tuning,
                     options.restricted,
                 ),
                 readers: Pool::new(
@@ -884,7 +908,7 @@ impl Database {
                     options.progress.clone(),
                     options.checksums,
                     options.durability,
-                    compare_up_to,
+                    tuning,
                     options.restricted,
                 ),
                 snapshots: Pool {
@@ -896,7 +920,7 @@ impl Database {
                         options.progress,
                         options.checksums,
                         options.durability,
-                        compare_up_to,
+                        tuning,
                         options.restricted,
                     )
                 },
@@ -2087,7 +2111,7 @@ struct Pool {
     checksums: bool,
     durability: Durability,
     /// [`Options::search_scan_up_to`].
-    compare_up_to: usize,
+    tuning: Tuning,
     /// [`Options::restricted`].
     restricted: bool,
 }
@@ -2166,7 +2190,7 @@ impl Pool {
         progress: Option<Progress>,
         checksums: bool,
         durability: Durability,
-        compare_up_to: usize,
+        tuning: Tuning,
         restricted: bool,
     ) -> Pool {
         Pool {
@@ -2186,7 +2210,7 @@ impl Pool {
             progress,
             checksums,
             durability,
-            compare_up_to,
+            tuning,
             restricted,
         }
     }
@@ -2304,7 +2328,7 @@ impl Pool {
                     self.progress.as_ref(),
                     self.checksums,
                     self.durability,
-                    self.compare_up_to,
+                    self.tuning,
                     self.restricted,
                 ) {
                     Ok(conn) => {
@@ -2706,9 +2730,9 @@ fn open_sqlite(
     create: bool,
     checksums: bool,
     durability: Durability,
-    compare_up_to: usize,
+    tuning: Tuning,
 ) -> Result<rusqlite::Connection> {
-    let opened = open_sqlite_at(target, file, create, checksums, durability, compare_up_to);
+    let opened = open_sqlite_at(target, file, create, checksums, durability, tuning);
     match opened {
         Err(Error::Sqlite(e)) if file => Err(unwritable_folder(target, e)),
         other => other,
@@ -2721,7 +2745,7 @@ fn open_sqlite_at(
     create: bool,
     checksums: bool,
     durability: Durability,
-    compare_up_to: usize,
+    tuning: Tuning,
 ) -> Result<rusqlite::Connection> {
     use rusqlite::OpenFlags;
     if file {
@@ -2750,7 +2774,7 @@ fn open_sqlite_at(
         // grows only with what is read (#161).
         conn.execute_batch("PRAGMA cache_size = -131072")?;
     }
-    humemdb_vector::register(&conn, compare_up_to)?;
+    humemdb_vector::register_tuned(&conn, tuning)?;
     register_functions(&conn)?;
     vector_sql::register(&conn)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -3825,20 +3849,12 @@ impl Connection {
         progress: Option<&Progress>,
         checksums: bool,
         durability: Durability,
-        compare_up_to: usize,
+        tuning: Tuning,
         restricted: bool,
     ) -> Result<Connection> {
         if !file {
             return Connection::open(
-                target,
-                false,
-                true,
-                readonly,
-                seen,
-                progress,
-                checksums,
-                durability,
-                compare_up_to,
+                target, false, true, readonly, seen, progress, checksums, durability, tuning,
                 restricted,
             );
         }
@@ -3858,7 +3874,7 @@ impl Connection {
             progress,
             checksums,
             durability,
-            compare_up_to,
+            tuning,
             restricted,
         )?;
         match want {
@@ -3883,10 +3899,10 @@ impl Connection {
         progress: Option<&Progress>,
         checksums: bool,
         durability: Durability,
-        compare_up_to: usize,
+        tuning: Tuning,
         restricted: bool,
     ) -> Result<Connection> {
-        let mut conn = open_sqlite(target, file, create, checksums, durability, compare_up_to)?;
+        let mut conn = open_sqlite(target, file, create, checksums, durability, tuning)?;
         if readonly {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }

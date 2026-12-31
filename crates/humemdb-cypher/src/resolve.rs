@@ -1245,6 +1245,7 @@ fn resolve_clauses(
         fixed_paths: BTreeMap::new(),
         bounded_paths: BTreeMap::new(),
         search_paths: Vec::new(),
+        mixed_dates: Vec::new(),
         scope: BTreeMap::new(),
         params: BTreeSet::new(),
         param_types,
@@ -1276,6 +1277,18 @@ fn resolve_clauses(
                 .any(|c| matches!(c, Clause::Union { all: false }))
         {
             return Err(syntax::refuse(text, "read.union", span, Some(UNION_ENTITY_FIX)).into());
+        }
+    }
+    // JSON gives the row no temporal tag. Only a calendar extraction may consume the
+    // raw element. Otherwise its comparison key could escape into text operations,
+    // a map, a wildcard projection or a write. Check the resolved IDs, including CALL.
+    for &(v, span) in &r.mixed_dates {
+        if clauses.iter().any(|c| clause_uses(c, v, raw_date)) {
+            return Err(r.refuse(
+                "read.temporal",
+                span,
+                "take date(x), x.year, x.month or x.day before using a mixed list element",
+            ));
         }
     }
     // SEARCH yields a ranked entity and score, but no path length. An
@@ -1658,6 +1671,7 @@ struct Resolver<'a> {
     fixed_paths: BTreeMap<VarId, (Vec<VarId>, Vec<VarId>)>,
     bounded_paths: BTreeMap<VarId, PathLists>,
     search_paths: Vec<(VarId, Span)>,
+    mixed_dates: Vec<(VarId, Span)>,
     scope: BTreeMap<String, VarId>,
     params: BTreeSet<String>,
     /// The types of the parameters' values, when the caller knows them.
@@ -3754,6 +3768,9 @@ impl Resolver<'_> {
                         ));
                     }
                     let var = self.push_element(&u.variable.text, &list, t, false);
+                    if matches!(list, Expr::Param(_, Type::MixedTemporalList)) {
+                        self.mixed_dates.push((var, u.variable.span));
+                    }
                     self.scope.insert(u.variable.text.clone(), var);
                     Clause::Unwind { list, var }
                 }
@@ -6211,7 +6228,24 @@ fn scoped(e: &Expr, items: &[Item], new: &BTreeSet<VarId>) -> bool {
 
 /// Whether the clause reads or writes the variable `v`.
 pub(crate) fn clause_reads(c: &Clause, v: VarId) -> bool {
-    let m = |e: &Expr| mentions(e, v);
+    clause_uses(c, v, mentions)
+}
+
+/// A bare use of an element of a mixed temporal parameter, including through a map.
+fn raw_date(e: &Expr, v: VarId) -> bool {
+    match e {
+        Expr::Call(Func::To(Form::Date) | Func::DatePart, args)
+            if args.first() == Some(&Expr::Var(v)) =>
+        {
+            false
+        }
+        Expr::Var(x) | Expr::Prop(x, _) | Expr::MapProjection(x, ..) if *x == v => true,
+        _ => children(e).into_iter().any(|x| raw_date(x, v)),
+    }
+}
+
+fn clause_uses(c: &Clause, v: VarId, uses: fn(&Expr, VarId) -> bool) -> bool {
+    let m = |e: &Expr| uses(e, v);
     let set = |ops: &[SetOp]| {
         ops.iter().any(|op| {
             op.target == v
@@ -6271,7 +6305,7 @@ pub(crate) fn clause_reads(c: &Clause, v: VarId) -> bool {
                 || set(on_match)
         }
         Clause::Set(ops) => set(ops),
-        Clause::Subquery(clauses) => clauses.iter().any(|c| clause_reads(c, v)),
+        Clause::Subquery(clauses) => clauses.iter().any(|c| clause_uses(c, v, uses)),
         Clause::Union { .. } => false,
     }
 }

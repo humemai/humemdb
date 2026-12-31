@@ -137,10 +137,21 @@ fn unwind_mixed_temporal_parameters_preserves_each_wall_date() {
         db.cypher(q, &[("days", text)]),
         Err(Error::Refused { .. })
     ));
-    assert!(matches!(
-        db.cypher("UNWIND $days AS d RETURN d ORDER BY d", &params),
-        Err(Error::Refused { .. })
-    ));
+    for suffix in [
+        "RETURN d ORDER BY d",
+        "RETURN *",
+        "RETURN d + 1",
+        "RETURN toString(d)",
+        "RETURN date(d), d",
+        "RETURN date(d + 1)",
+        "WITH {at: d} AS m WHERE m.at = '2026-03-01' RETURN m.at",
+    ] {
+        let q = format!("UNWIND $days AS d {suffix}");
+        assert!(
+            matches!(db.cypher(&q, &params), Err(Error::Refused { .. })),
+            "{q}"
+        );
+    }
     assert!(matches!(
         db.cypher("RETURN $days", &params),
         Err(Error::Refused { .. })

@@ -344,6 +344,34 @@ fn an_incomplete_or_oversized_chunked_import_keeps_nothing() {
     assert_eq!(server.sql("SELECT * FROM t").1["rows"], json!([[1], [2]]));
 }
 
+/// The server does not read the rest of a request that it refuses, and closes the connection. It says so:
+/// a client that keeps the connection would lose its next request.
+#[test]
+fn a_refusal_of_an_unread_request_says_that_the_connection_closes() {
+    let folder = Folder::new("unread");
+    let server = Server::start(&folder.file(), &["--request-limit", "128"]);
+    let large = format!("80\r\n{}\r\n", "2\n".repeat(64));
+    for (path, token, status) in [
+        ("/v1/import?format=csv&table=t", common::TOKEN, "413"),
+        ("/v1/sql", common::TOKEN, "413"),
+        ("/v1/sql", "wrong", "401"),
+        ("/v1/import?format=csv&table=t", READ, "403"),
+    ] {
+        // two chunks of 128 bytes and no end of the body
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\n\r\n{large}{large}",
+            server.address,
+        );
+        let answer = raw(&server.address, request.as_bytes(), true);
+        let answer = String::from_utf8_lossy(&answer);
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}"))
+                && answer.contains("\r\nconnection: close\r\n"),
+            "{path}: {answer}"
+        );
+    }
+}
+
 /// Send the bytes and read what the server says until it closes. Where they may be too few, say that no more
 /// come: the server then closes, also without an answer.
 fn raw(address: &str, request: &[u8], whole: bool) -> Vec<u8> {

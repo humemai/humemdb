@@ -23,13 +23,14 @@ pub(crate) async fn import(
     request: Request,
 ) -> Result<Response, Failure> {
     if access(&request)? == Access::Read {
-        return Err(Failure::read_token());
+        return Err(Failure::read_token().unread());
     }
     let options = options(request.uri().query().unwrap_or_default());
     // Bound the space taken by files in transit and those waiting for the writer together.
     let upload = server.uploads.clone().try_acquire_owned().map_err(|_| {
         Failure::new("busy", "too many imports in progress; nothing was written")
             .fix("send it again")
+            .unread()
     })?;
     let start = Instant::now();
     let (arrow, options, file) = tokio::time::timeout(
@@ -37,7 +38,9 @@ pub(crate) async fn import(
         receive(request.into_body(), server.request_limit, options),
     )
     .await
-    .map_err(|_| Failure::new("timeout", "the upload took too long; nothing was written"))??;
+    .map_err(|_| {
+        Failure::new("timeout", "the upload took too long; nothing was written").unread()
+    })??;
     let limits = server.limits.after(start);
     let result = server
         .write(move |s| {
@@ -97,7 +100,8 @@ async fn receive(
     limit: usize,
     options: Result<(bool, ImportOptions), Failure>,
 ) -> Result<(bool, ImportOptions, File), Failure> {
-    let too_large = || Failure::new("too_large", format!("a request is at most {limit} bytes"));
+    let too_large =
+        || Failure::new("too_large", format!("a request is at most {limit} bytes")).unread();
     if body.size_hint().lower() > limit as u64 {
         return Err(too_large());
     }

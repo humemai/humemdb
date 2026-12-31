@@ -175,6 +175,7 @@ impl Server {
             code,
             message: hide(message),
             fix: fix.map(hide),
+            unread: false,
         }
     }
 }
@@ -219,6 +220,8 @@ pub struct Failure {
     pub(crate) code: &'static str,
     pub(crate) message: String,
     pub(crate) fix: Option<String>,
+    /// Whether the request was refused before its body was read to the end.
+    unread: bool,
 }
 
 impl Failure {
@@ -227,7 +230,15 @@ impl Failure {
             code,
             message: message.into(),
             fix: None,
+            unread: false,
         }
+    }
+
+    /// The server does not read the rest and closes the connection: the answer says so, or the client keeps the
+    /// connection and loses its next request.
+    pub(crate) fn unread(mut self) -> Failure {
+        self.unread = true;
+        self
     }
 
     pub(crate) fn fix(mut self, fix: impl Into<String>) -> Failure {
@@ -286,6 +297,12 @@ impl IntoResponse for Failure {
             _ => StatusCode::BAD_REQUEST,
         };
         let mut response = json_response(status, &self.body());
+        if self.unread {
+            response.headers_mut().insert(
+                header::CONNECTION,
+                header::HeaderValue::from_static("close"),
+            );
+        }
         if status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
@@ -344,12 +361,14 @@ async fn gate(State(server): State<Arc<Server>>, mut request: Request, next: Nex
             "this server does not answer to that Host or Origin",
         )
         .fix("use localhost or 127.0.0.1, or start the server with --allow-host NAME")
+        .unread()
         .into_response();
     }
     if request.uri().path() != "/health" {
         let Some(access) = server.tokens.check(request.headers()) else {
             return Failure::new("unauthorized", "a token is needed")
                 .fix("send the header Authorization: Bearer <token>")
+                .unread()
                 .into_response();
         };
         request.extensions_mut().insert(access);
@@ -425,7 +444,7 @@ pub(crate) async fn whole(server: &Server, request: Request) -> Result<Bytes, Fa
     let bytes = Bytes::from_request(request, &()).await.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             let limit = server.request_limit;
-            Failure::new("too_large", format!("a request is at most {limit} bytes"))
+            Failure::new("too_large", format!("a request is at most {limit} bytes")).unread()
         } else {
             Failure::invalid("the request did not arrive whole")
         }

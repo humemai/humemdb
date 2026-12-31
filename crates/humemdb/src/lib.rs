@@ -4355,7 +4355,15 @@ impl Connection {
         // compile finds this mapping held and would never queue the traversal-index notice
         self.note_traversal(sh, &m)?;
         self.watch(sh, &m);
-        *lock(&sh.mapping) = Some((version, m.clone()));
+        let mut held = lock(&sh.mapping);
+        // a read-only transaction of an older state leaves the cache to those of the newer one
+        let older = self.snapshot.get().is_some()
+            && held
+                .as_ref()
+                .is_some_and(|(v, _)| v.schema > version.schema);
+        if !older {
+            *held = Some((version, m.clone()));
+        }
         Ok(m)
     }
 

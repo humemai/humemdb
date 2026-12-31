@@ -111,8 +111,9 @@ pub struct Tuning {
     pub effort: usize,
     /// minimum consecutive candidates that leave the top k unchanged before rescoring may stop
     pub miss_floor: usize,
-    /// `None`: rows are rescored in the order of their codes until `miss_floor` stops it. `Some(0)`: no rescoring, the codes pick
-    /// the `k` rows. `Some(n)`: `n * k` rows are rescored, with no early stop, and the walk is made long enough to return them
+    /// `None`: rows are rescored in the order of their codes until `miss_floor` stops it. `Some(n)`: `n * k` rows are rescored,
+    /// with no early stop, and the walk is made long enough to return them. `Some(0)`: no rescoring, the codes pick the `k` rows,
+    /// as `Some(1)` does
     pub oversampling: Option<usize>,
     /// the threads that build a graph over rows that are there; 0: as many as the machine has, at most 8
     pub build_threads: usize,

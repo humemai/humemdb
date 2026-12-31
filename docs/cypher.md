@@ -1170,7 +1170,7 @@ None [(1,)]
 
 In Rust the setting is `Options::default().with_search_oversampling(Some(4))`.
 
-A search collects 200 candidates, or `3 * k` if that is more. Where `N * k` is more than both, it collects `N * k`, so a larger `N` costs more work in the index as well as more rows read. A search that compares every row is exact whatever the setting: in a small index that has no graph yet, and where a filter leaves very few rows. Rows written in a transaction that is still open, or not yet in the graph, are always compared by their vectors. With `0`, the rows that `humemdb_vector_search` returns are in the order of their codes; a statement that orders by distance sorts those rows by their exact distances.
+A search collects 200 candidates, or `3 * k` if that is more. Where `N * k` is more than both, it collects `N * k`, so a larger `N` costs more work in the index as well as more rows read. Where `N * k` is a quarter of the rows or more, every row is compared instead. A selective filter can leave the index with fewer than `N * k` candidates to give. A search that compares every row is exact whatever the setting: in a small index that has no graph yet, and where a filter leaves very few rows. Rows written in a transaction that is still open, or not yet in the graph, are always compared by their vectors. With `0` the codes choose the rows, and they are returned nearest first by their distances.
 
 ### Half-size vectors: float16
 

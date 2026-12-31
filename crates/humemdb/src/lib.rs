@@ -267,7 +267,8 @@ pub struct Options {
     /// nearest by their codes first, until the next ones stop changing the answer. `Some(0)`:
     /// off, the codes pick the `k` rows, and only those are read, for their distances. `Some(n)`:
     /// `n * k` candidates, with no early stop, and the walk of the index is made long enough to
-    /// return them. A search that compares every row is exact whatever this says.
+    /// return them; under a selective filter it can find fewer. A search that compares every
+    /// row, as one does where `n * k` is a quarter of the rows or more, is exact.
     /// Added in 0.12.0.
     pub search_oversampling: Option<u32>,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read

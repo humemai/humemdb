@@ -225,8 +225,12 @@ pub struct Path {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Clause {
-    /// A leading read with its own scope, exporting the first part's columns.
-    Subquery(Vec<Clause>),
+    /// A `CALL { }` read with its own scope, exporting the first part's columns. With
+    /// `per_row` it runs once for each row before it; else it starts the statement.
+    Subquery {
+        clauses: Vec<Clause>,
+        per_row: bool,
+    },
     /// `UNION` (`all` false) or `UNION ALL` between the clauses of two parts of a read. Every one
     /// of a statement has the same `all`.
     Union {
@@ -550,14 +554,14 @@ pub struct Bound {
 impl Clause {
     fn reads(&self) -> &[Clause] {
         match self {
-            Clause::Subquery(clauses) => clauses,
+            Clause::Subquery { clauses, .. } => clauses,
             _ => std::slice::from_ref(self),
         }
     }
 }
 
 impl Bound {
-    /// Clauses in reading order, including all branches of a leading CALL.
+    /// Clauses in reading order, including all branches of each CALL.
     pub(crate) fn read_clauses(&self) -> impl Iterator<Item = &Clause> {
         self.clauses.iter().flat_map(Clause::reads)
     }
@@ -1262,6 +1266,8 @@ fn resolve_clauses(
         path_values: BTreeMap::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
+        enclosing: None,
+        imports: BTreeMap::new(),
     };
     let (mut clauses, union_at) = r.bind(&query.clauses, unwound, None)?;
     if let Some(span) = union_at {
@@ -1666,6 +1672,10 @@ enum ProjectionSite {
 struct Resolver<'a> {
     text: &'a str,
     m: &'a Mapping,
+    /// The scope around the `CALL { }` being bound.
+    enclosing: Option<BTreeMap<String, VarId>>,
+    /// What its scope clause imports: visible in the whole body.
+    imports: BTreeMap<String, VarId>,
     vars: Vec<Var>,
     /// Node and relationship bindings in traversal order, including anonymous steps.
     fixed_paths: BTreeMap<VarId, (Vec<VarId>, Vec<VarId>)>,
@@ -3696,42 +3706,59 @@ impl Resolver<'_> {
             if std::mem::take(&mut taken) {
                 continue;
             }
+            // `CALL { WITH a, b ...`: the outer variables that this part reads
+            if let ast::Clause::With(p) = c
+                && (i == 0 || matches!(input[i - 1], ast::Clause::Union { .. }))
+                && let Some(imported) = self.importing_with(p)
+            {
+                self.scope = imported;
+                continue;
+            }
             let clause = match c {
-                ast::Clause::Subquery { clauses, span } => {
-                    if i != 0
-                        || input[1..].iter().any(|c| {
-                            !matches!(
-                                c,
-                                ast::Clause::Match(_)
-                                    | ast::Clause::With(_)
-                                    | ast::Clause::Unwind(_)
-                                    | ast::Clause::Return(_)
-                            )
-                        })
-                        || clauses.iter().any(|c| {
-                            !matches!(
-                                c,
-                                ast::Clause::Match(_)
-                                    | ast::Clause::With(_)
-                                    | ast::Clause::Unwind(_)
-                                    | ast::Clause::Return(_)
-                                    | ast::Clause::Union { .. }
-                            )
-                        })
-                    {
+                ast::Clause::Subquery {
+                    clauses: body,
+                    imports,
+                    span,
+                } => {
+                    if input.iter().any(|c| {
+                        !matches!(
+                            c,
+                            ast::Clause::Match(_)
+                                | ast::Clause::With(_)
+                                | ast::Clause::Unwind(_)
+                                | ast::Clause::Return(_)
+                                | ast::Clause::Subquery { .. }
+                        )
+                    }) || body.iter().any(|c| {
+                        !matches!(
+                            c,
+                            ast::Clause::Match(_)
+                                | ast::Clause::With(_)
+                                | ast::Clause::Unwind(_)
+                                | ast::Clause::Return(_)
+                                | ast::Clause::Union { .. }
+                        )
+                    }) {
                         return Err(self.refuse(
                             "ext.call_subquery",
                             *span,
-                            "start the read with one CALL () and use only read clauses",
+                            "use CALL { } only in a read without an outer UNION, and only MATCH, WITH, UNWIND, RETURN, and UNION inside it",
                         ));
                     }
+                    let subquery = self.subquery(
+                        body,
+                        imports,
+                        *span,
+                        unwound.saturating_sub(i + offset),
+                        !clauses.is_empty(),
+                    )?;
                     // The retry counts the inner clauses in place of the CALL itself.
-                    offset = clauses.len().saturating_sub(1);
-                    self.subquery(clauses, *span, unwound)?
+                    offset += body.len().saturating_sub(1);
+                    subquery
                 }
                 ast::Clause::Union { all, span } => {
                     // the next part has variables of its own
-                    self.scope.clear();
+                    self.scope = self.imports.clone();
                     union_at = Some(*span);
                     Clause::Union { all: *all }
                 }
@@ -3817,9 +3844,33 @@ impl Resolver<'_> {
     fn subquery(
         &mut self,
         input: &[ast::Clause],
+        written: &ast::Imports,
         span: Span,
         unwound: usize,
+        per_row: bool,
     ) -> Result<Clause, Error> {
+        let visible = |scope: &BTreeMap<String, VarId>, vars: &[Var]| {
+            scope
+                .iter()
+                .filter(|&(_, &v)| !vars[v].hidden)
+                .map(|(n, &v)| (n.clone(), v))
+                .collect()
+        };
+        let imports: BTreeMap<String, VarId> = match written {
+            ast::Imports::All => visible(&self.scope, &self.vars),
+            ast::Imports::Named(names) => names
+                .iter()
+                .map(|n| Ok((n.text.clone(), self.lookup(&n.text, n.span)?)))
+                .collect::<Result<_, Error>>()?,
+            ast::Imports::With => BTreeMap::new(),
+        };
+        if imports.values().any(|&v| self.vars[v].path) {
+            return Err(self.refuse(
+                "ext.call_subquery",
+                span,
+                "import the nodes of the path, not the path itself",
+            ));
+        }
         for c in input {
             if let ast::Clause::Return(p) = c
                 && p.items.iter().any(|i| {
@@ -3833,7 +3884,13 @@ impl Resolver<'_> {
                 ));
             }
         }
-        let (mut clauses, union) = self.bind(input, unwound, Some(span.end))?;
+        let outer = std::mem::replace(&mut self.scope, imports.clone());
+        self.imports = imports;
+        self.enclosing = matches!(written, ast::Imports::With).then(|| outer.clone());
+        let bound = self.bind(input, unwound, Some(span.end));
+        self.imports.clear();
+        self.enclosing = None;
+        let (mut clauses, union) = bound?;
         self.same_columns(&mut clauses, union.unwrap_or(span))?;
         let mut columns = Vec::new();
         for part in clauses.split_mut(|c| matches!(c, Clause::Union { .. })) {
@@ -3890,11 +3947,43 @@ impl Resolver<'_> {
                 }
             }
         }
-        self.scope = columns
+        self.scope = outer;
+        for v in columns {
+            let name = self.vars[v].name.clone();
+            if self.scope.insert(name.clone(), v).is_some() {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("variable `{name}` already declared outside the CALL: return it under another name"),
+                    span,
+                ));
+            }
+        }
+        Ok(Clause::Subquery { clauses, per_row })
+    }
+
+    /// The scope that a leading `WITH a, b` of a `CALL { }` part imports: it names outer
+    /// variables and does nothing else.
+    fn importing_with(&self, p: &ast::Projection) -> Option<BTreeMap<String, VarId>> {
+        let outer = self.enclosing.as_ref()?;
+        if p.star
+            || p.distinct
+            || p.where_clause.is_some()
+            || !p.order_by.is_empty()
+            || p.skip.is_some()
+            || p.limit.is_some()
+        {
+            return None;
+        }
+        p.items
             .iter()
-            .map(|&v| (self.vars[v].name.clone(), v))
-            .collect();
-        Ok(Clause::Subquery(clauses))
+            .map(|it| match &it.expression.kind {
+                ast::ExprKind::Variable(n) if it.alias.as_ref().is_none_or(|a| &a.text == n) => {
+                    let v = *outer.get(n)?;
+                    (!self.vars[v].path).then(|| (n.clone(), v))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Every part of a `UNION` ends with a `RETURN` of the same column names, in any order
@@ -4036,6 +4125,13 @@ impl Resolver<'_> {
         let first = self.vars.len();
         let mut written: Vec<(Expr, String)> = Vec::new();
         let mut paths = BTreeMap::new();
+        if p.star && matches!(site, ProjectionSite::Call) && !self.imports.is_empty() {
+            return Err(self.refuse(
+                "ext.call_subquery",
+                p.span,
+                "name the columns that the CALL returns instead of *",
+            ));
+        }
         if p.star {
             for (name, &v) in &old {
                 if self.vars[v].path {
@@ -4145,6 +4241,17 @@ impl Resolver<'_> {
                 if let Some(value) = self.path_value(&expr) {
                     self.path_values.insert(var, value);
                 }
+            }
+            if let Some(&imported) = self.imports.get(&name)
+                && expr != Expr::Var(imported)
+            {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!(
+                        "variable `{name}` is imported into the CALL and cannot be declared again"
+                    ),
+                    p.span,
+                ));
             }
             if scope.insert(name.clone(), var).is_some() {
                 return Err(self.semantic(
@@ -4290,6 +4397,11 @@ impl Resolver<'_> {
             }
         }
         self.scope = scope;
+        // What the scope clause of a CALL imports stays in sight after each WITH, as the
+        // same variable: a WITH that names it passes the same value on.
+        for (name, &v) in &self.imports {
+            self.scope.insert(name.clone(), v);
+        }
         let filter = match &p.where_clause {
             // collect() leaves a null out (an `UNWIND` is taken in only without a `WHERE`)
             None => unwound_to.map(|at| Expr::IsNull(true, Box::new(Expr::Var(items[at].var)))),
@@ -6305,7 +6417,7 @@ fn clause_uses(c: &Clause, v: VarId, uses: fn(&Expr, VarId) -> bool) -> bool {
                 || set(on_match)
         }
         Clause::Set(ops) => set(ops),
-        Clause::Subquery(clauses) => clauses.iter().any(|c| clause_uses(c, v, uses)),
+        Clause::Subquery { clauses, .. } => clauses.iter().any(|c| clause_uses(c, v, uses)),
         Clause::Union { .. } => false,
     }
 }

@@ -34,11 +34,23 @@ impl Query {
     }
 }
 
+/// Which outer variables a `CALL { }` reads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Imports {
+    /// `CALL (*) { }`.
+    All,
+    /// `CALL (a, b) { }`: visible in the whole body.
+    Named(Vec<Name>),
+    /// `CALL { }`: each part may start with `WITH a, b`.
+    With,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Clause {
-    /// A leading, uncorrelated read. Its RETURNs define the next clause's scope.
+    /// A read-only `CALL { }`. Its RETURNs add their columns to the outer scope.
     Subquery {
         clauses: Vec<Clause>,
+        imports: Imports,
         span: Span,
     },
     Match(Match),

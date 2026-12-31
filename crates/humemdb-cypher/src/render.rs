@@ -154,6 +154,16 @@ impl Renderer {
         )
     }
 
+    /// Cypher sorts null last in ascending order and first in descending order.
+    fn sort_key(&self, e: &SExpr, descending: bool) -> String {
+        let order = if descending {
+            "DESC NULLS FIRST"
+        } else {
+            "ASC NULLS LAST"
+        };
+        format!("{} {order}", self.key(e))
+    }
+
     fn tail(&self, from: &str, wheres: &[String]) -> String {
         let mut s = String::new();
         if !from.is_empty() {
@@ -234,13 +244,7 @@ impl Renderer {
         } else if !keys.is_empty() {
             let k: Vec<String> = keys
                 .iter()
-                .map(|(e, desc)| match self.dialect {
-                    // Cypher sorts null last in ascending order and first in descending order
-                    Dialect::Sqlite | Dialect::DuckDb if *desc => {
-                        format!("{} DESC NULLS FIRST", self.key(e))
-                    }
-                    Dialect::Sqlite | Dialect::DuckDb => format!("{} ASC NULLS LAST", self.key(e)),
-                })
+                .map(|(e, desc)| self.sort_key(e, *desc))
                 .collect();
             s.push_str(" ORDER BY ");
             s.push_str(&k.join(", "));
@@ -1119,6 +1123,21 @@ impl Renderer {
                 format!("json_array({})", parts.join(", "))
             }
             SqlFn::KeyPart(i) => key_part(&a(0), i),
+            SqlFn::RowNumber(descending) => {
+                let Some((partition, keys)) = args.split_first() else {
+                    return "row_number() OVER ()".into();
+                };
+                let mut over = format!("PARTITION BY {}", self.key(partition));
+                if !keys.is_empty() {
+                    let keys: Vec<String> = keys
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| self.sort_key(e, descending & (1 << i) != 0))
+                        .collect();
+                    over = format!("{over} ORDER BY {}", keys.join(", "));
+                }
+                format!("row_number() OVER ({over})")
+            }
             SqlFn::JsonArray => named("json_array"),
             SqlFn::JsonObject => named("json_object"),
             SqlFn::Json => named("json"),

@@ -563,7 +563,7 @@ fn whole_paths_are_final_results_and_not_subquery_bindings() {
 }
 
 #[test]
-fn a_leading_call_refuses_writes_procedures_and_imports() {
+fn a_call_refuses_writes_procedures_and_unknown_imports() {
     let db = db();
     for q in [
         "CALL () { CREATE (p:person) RETURN p } RETURN p",
@@ -576,10 +576,7 @@ fn a_leading_call_refuses_writes_procedures_and_imports() {
         "CALL () { RETURN 1 AS x UNION CREATE (p:person) RETURN 1 AS x } RETURN x",
         "CALL () { CALL () { RETURN 1 AS x } RETURN x } RETURN x",
         "CALL (x) { RETURN x } RETURN x",
-        "CALL (*) { RETURN 1 AS x } RETURN x",
-        "CALL { RETURN 1 AS x } RETURN x",
         "OPTIONAL CALL () { RETURN 1 AS x } RETURN x",
-        "MATCH (p:person) CALL () { RETURN 1 AS x } RETURN x",
         "CALL () { RETURN 1 AS x UNION RETURN 1 AS y } RETURN x",
         "CALL () { RETURN 1 AS x, 2 AS x } RETURN x",
         "CALL () { RETURN 1 } RETURN 1",

@@ -566,11 +566,7 @@ fn clauses_of(clauses: &[dq::QueryClause], out: &mut Vec<Clause>, outer: bool) -
             dq::QueryClause::Reading(r) => {
                 let clause = match r {
                     dq::ReadingClause::CallSubquery(c)
-                        if outer
-                            && out.is_empty()
-                            && !c.optional
-                            && c.in_transactions.is_none()
-                            && matches!(&c.scope, Some(dq::SubqueryScope::Variables(v)) if v.is_empty()) =>
+                        if outer && !c.optional && c.in_transactions.is_none() =>
                     {
                         let mut clauses = Vec::new();
                         composite(&c.query, &mut clauses, false)?;
@@ -586,11 +582,18 @@ fn clauses_of(clauses: &[dq::QueryClause], out: &mut Vec<Clause>, outer: bool) -
                         }
                         Clause::Subquery {
                             clauses,
+                            imports: match &c.scope {
+                                None => Imports::With,
+                                Some(dq::SubqueryScope::All) => Imports::All,
+                                Some(dq::SubqueryScope::Variables(v)) => {
+                                    Imports::Named(v.iter().map(var).collect())
+                                }
+                            },
                             span: sp(c.span),
                         }
                     }
                     dq::ReadingClause::InQueryCall(c)
-                        if matches!(out.first(), Some(Clause::Subquery { .. })) =>
+                        if out.iter().any(|c| matches!(c, Clause::Subquery { .. })) =>
                     {
                         return Err(Refusal::Feature(
                             "ext.call_subquery",
@@ -612,11 +615,13 @@ fn clauses_of(clauses: &[dq::QueryClause], out: &mut Vec<Clause>, outer: bool) -
                 out.push(clause);
             }
             dq::QueryClause::Updating(u) => {
-                if let Some(Clause::Subquery { span, .. }) = out.first() {
+                if let Some(Clause::Subquery { span, .. }) =
+                    out.iter().find(|c| matches!(c, Clause::Subquery { .. }))
+                {
                     return Err(Refusal::Feature(
                         "ext.call_subquery",
                         *span,
-                        Some("use CALL () only in a read statement"),
+                        Some("use CALL { } only in a read statement"),
                     ));
                 }
                 first_write.get_or_insert(out.len());

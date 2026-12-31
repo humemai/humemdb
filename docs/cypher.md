@@ -128,7 +128,7 @@ Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER 
 | `UNION` returns no nodes or relationships, also not in a list or a map (nor a value read from one that holds them) | refused: return their keys or properties, or use `UNION ALL` |
 | A node or relationship column of `UNION ALL` has the same properties in every part, as from one table | refused: return the properties |
 
-## Leading read subqueries
+## Read subqueries
 
 Start a read with `CALL ()` to use the rows of another read. Only its returned names are visible outside the braces. Give each expression a name with `AS`. An empty result gives no rows to the next clause.
 
@@ -154,7 +154,42 @@ print(result.data())
 
 Inside this call, `UNION` can compare nodes from the same single table by identity. Two nodes with identical properties stay distinct. `UNION ALL` keeps repeated rows. Each part must return the same named columns, with matching scalar types (integer, float, string, boolean, or null) or nodes from the same single table.
 
-Use one leading `CALL ()` in a read without an outer `UNION`. The subquery must end in `RETURN`. Imports, nested calls, `OPTIONAL CALL`, procedures inside the subquery, writes, and `IN TRANSACTIONS` are refused.
+### Once for each row
+
+Name variables in the brackets to run the subquery once for each row before it. It can read those variables, and it adds its returned columns to the row.
+
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person)
+    CALL (p) {
+        MATCH (p)-[:knows]->(f:person)
+        RETURN count(f) AS friends, collect(f.name) AS names
+    }
+    RETURN p.name AS name, friends, names ORDER BY name
+    """
+)
+print(result.data())
+```
+
+```text
+[{'name': 'Ada', 'friends': 1, 'names': ['Grace']}, {'name': 'Alan', 'friends': 0, 'names': []}, {'name': 'Grace', 'friends': 1, 'names': ['Alan']}]
+```
+
+The rows follow Neo4j:
+
+- A subquery that returns no row drops the row before it. An aggregate with no grouping key always returns one row, so Alan stays above with 0.
+- `ORDER BY`, `SKIP`, `LIMIT`, `DISTINCT`, and `UNION` apply within each row. `ORDER BY f.name LIMIT 1` gives one friend for each person.
+- Rows that are equal run the subquery each, and a null variable matches no pattern.
+- A returned name must differ from every variable outside the braces.
+
+`CALL (*)` imports every variable, and the older `CALL { WITH p ... }` imports what its first `WITH` names, in each part of a `UNION`. Without either, the subquery sees none.
+
+A lookup before the `CALL`, as in `MATCH (p:person {name: $name})`, keeps the work to the rows it finds, through the same indexes as a `MATCH` there.
+
+The subquery reads with `MATCH`, `OPTIONAL MATCH`, `WITH`, `UNWIND`, `UNION`, and ends in `RETURN`. Refused: `OPTIONAL CALL`, a `CALL` inside a `CALL`, procedures, writes, `IN TRANSACTIONS`, an outer `UNION`, `RETURN *` with imports, importing a named path, and an aggregate next to a value that is no grouping key, as in `RETURN p.age + count(f)`.
+
+SQLite expands the rows before a `CALL` each time they are named, so a long chain of calls that aggregate with no grouping key is refused, from the eighth such call on in the simplest form. Return several counts from one `CALL` instead.
 
 ## Lists: comprehensions and list predicates
 
@@ -782,7 +817,7 @@ Not supported today:
 - A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), `allShortestPaths`, and returning a whole path or its lists for an unbounded walk or shortest path
 - Pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
-- Subqueries other than [a leading read with `CALL ()`](#leading-read-subqueries), `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`
+- Subqueries other than [a read with `CALL`](#read-subqueries), `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`
 - A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`; `datetime({epochMillis: n})` and `datetime({epochSeconds: n})` are [built](dates.md#a-datetime-from-a-number-since-1970)), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values

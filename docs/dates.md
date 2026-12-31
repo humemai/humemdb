@@ -212,6 +212,10 @@ A date or datetime also has `.year`, `.month`, and `.day`, read in its own offse
 
 In a mixed list literal, `head()` and `last()` can distinguish a map of scalar literals from a value of a single known temporal type. For example, `head([{year: 1}, e.at]).year` reads the map key and returns `1`. With a datetime in `e.at`, `last([{year: 1}, e.at]).year` returns its calendar year.
 
+`CASE` and `coalesce()` can pick a date or datetime on one row and a map of literal values, written there, on another. `.year`, `.month`, and `.day` are then read from the value that is picked: with a null `e.day`, `coalesce(e.day, {year: 1}).year` is `1`. A map that holds a parameter or a column, or that repeats the key, is still refused there, and so is a map that is not the last value of `coalesce()`.
+
+A date or datetime in a map written in the statement keeps its parts when the map passes through `WITH` or another map, as in `WITH {d: coalesce(e.day, e.at)} AS m RETURN m.d.year`.
+
 ## Comparing datetimes
 
 - As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset. A parameter `2026-01-01T10:30:00+01:00` is not equal to a stored `2026-01-01T09:30:00+00:00`, and it comes after it.

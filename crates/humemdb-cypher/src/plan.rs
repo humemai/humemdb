@@ -7599,7 +7599,16 @@ impl Planner<'_> {
         {
             out.push(e);
         }
-        for x in crate::resolve::children(e) {
+        let inside = match e {
+            // what a CASE tests is not its value; an ordering in the test has its own guard
+            Expr::Case(_, branches, otherwise) => branches
+                .iter()
+                .map(|(_, then)| then)
+                .chain(otherwise.as_deref())
+                .collect(),
+            _ => crate::resolve::children(e),
+        };
+        for x in inside {
             self.numeric_properties(x, out);
         }
     }

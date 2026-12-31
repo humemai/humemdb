@@ -200,9 +200,15 @@ def main(args):
         + " |"
     )
 
-    now = lambda c: replay(c, NOW)
-    cand = lambda c: replay(c, new)
-    measured = lambda c: (c["engine"] == "DuckDb", c["routed_ns"])
+    def now(c):
+        return replay(c, NOW)
+
+    def cand(c):
+        return replay(c, new)
+
+    def measured(c):
+        return c["engine"] == "DuckDb", c["routed_ns"]
+
     print("\n## The rule against the faster engine\n")
     print(
         "`right`: cells where the engine picked is the faster one or within 5% or 0.1 ms of it. Regret: time above the faster engine, summed. `measured` is the repeated statement through `query_routed` with today's constants and the router's memory; `now` and `candidate` are the first read of a statement, replayed from the estimate."

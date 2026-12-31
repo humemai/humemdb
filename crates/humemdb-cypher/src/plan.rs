@@ -457,6 +457,8 @@ pub enum SqlFn {
     JsonQuote,
     /// Quote a text for comparison but keep SQL NULL for coalesce.
     JsonString,
+    /// JSON text, or SQL NULL where it is the JSON `null`.
+    JsonPresent,
     /// `a -> path`: the value at a JSON path as JSON text, so that it nests as it is.
     JsonSub,
     JsonSet,
@@ -644,6 +646,37 @@ fn call_limit(p: &Projection, dedup: bool) -> Option<i64> {
     }
 }
 
+/// Most SQL expression nodes, counted as often as the SQL writes them, in the expressions of
+/// one statement. SQLite takes some 40 bytes of memory for each byte of SQL.
+const MAX_EXPRESSION_NODES: usize = 100_000;
+
+/// The nodes of `e` as its SQL has them, and one more for each 16 bytes of a text.
+fn nodes(e: &mut SExpr) -> usize {
+    let [first, rest] = crate::render::copies(e);
+    let mut n = match e {
+        SExpr::Str(s) => 1 + s.len() / 16,
+        SExpr::Exists(p) | SExpr::Scalar(p) | SExpr::InRows(_, p) => 1 + plan_nodes(p),
+        _ => 1,
+    };
+    for (i, x) in crate::prune::subexprs(e).into_iter().enumerate() {
+        let copies = if i == 0 { first } else { rest };
+        n = n.saturating_add(nodes(x).saturating_mul(copies));
+    }
+    n
+}
+
+fn plan_nodes(p: &mut Plan) -> usize {
+    let (exprs, inputs) = crate::prune::parts(p);
+    let mut n: usize = 0;
+    for e in exprs {
+        n = n.saturating_add(nodes(e));
+    }
+    for input in inputs {
+        n = n.saturating_add(plan_nodes(input));
+    }
+    n
+}
+
 /// The check that refuses an unread product above MAX_UNREAD_PRODUCT (#389, #404).
 /// Count the inputs separately, so checking never requires building the product.
 fn unread_product_check(tables: &[String], outer: &[String], limit: Option<i64>) -> String {
@@ -820,6 +853,7 @@ impl<'a> Planner<'a> {
             binds: Vec::new(),
             cols: BTreeMap::new(),
             quantifiers: 0,
+            expression_nodes: 0,
             tagged: BTreeSet::new(),
             stand_ins: BTreeMap::new(),
             origins: BTreeMap::new(),
@@ -1616,6 +1650,8 @@ struct Planner<'a> {
     cols: BTreeMap<VarId, Layout>,
     /// The number of quantifiers planned, for their aliases.
     quantifiers: usize,
+    /// The SQL expression nodes of what [`Planner::value`] has made.
+    expression_nodes: usize,
     /// Value variables that may hold a map with a tagged date or datetime in it.
     tagged: BTreeSet<VarId>,
     /// Node aliases whose key a relationship row holds under an enforced reference.
@@ -4899,15 +4935,6 @@ impl Planner<'_> {
                 }
             }
         }
-        // The collect/UNWIND rewrite emits each entity directly. All rows
-        // from the original group still share one precision, even when the
-        // collected entities are distinct.
-        for i in partition_flags {
-            let args = std::iter::once(items[i].0.clone())
-                .chain(group_by.iter().cloned())
-                .collect();
-            items[i].0 = SExpr::Call(SqlFn::PartitionPrecision, args);
-        }
         // inside a CALL, the number of the outer row and its variables go along
         let mut carried_row = None;
         let mut carried = Vec::new();
@@ -4927,6 +4954,15 @@ impl Planner<'_> {
             items.push((row, rid.clone()));
             carried = self.pass_outer(&layouts, &mut items)?;
             carried_row = Some(rid);
+        }
+        // The collect/UNWIND rewrite emits each entity directly. All rows
+        // from the original group still share one precision, even when the
+        // collected entities are distinct. Inside a CALL a group is of one outer row.
+        for i in partition_flags {
+            let args = std::iter::once(items[i].0.clone())
+                .chain(group_by.iter().cloned())
+                .collect();
+            items[i].0 = SExpr::Call(SqlFn::PartitionPrecision, args);
         }
         let saved = self.cols.clone();
         for (v, l) in &outs {
@@ -5537,6 +5573,29 @@ impl Planner<'_> {
         }
     }
 
+    /// The map or list that `e` takes one entry out of, and the path of the entry in it.
+    fn entry_path<'e>(&self, e: &'e Expr) -> Result<Option<(&'e Expr, String)>, Error> {
+        Ok(match e {
+            Expr::Field(base, key) => {
+                self.no_tagged_read(base, key)?;
+                Some((base, key_path(key)))
+            }
+            Expr::Index(base, index) => match index.as_ref() {
+                Expr::Int(i) if *i >= 0 => Some((base, format!("$[{i}]"))),
+                Expr::Int(i) => Some((base, format!("$[#{i}]"))),
+                Expr::Str(k) => {
+                    self.no_tagged_read(base, k)?;
+                    Some((base, key_path(k)))
+                }
+                _ => None,
+            },
+            Expr::Call(f @ (Func::Head | Func::Last), args) => {
+                Some((&args[0], end_path(*f).into()))
+            }
+            _ => None,
+        })
+    }
+
     /// A value inside a JSON list or map.
     /// A property of the JSON column of properties, as JSON text that nests as it is: a stored
     /// true stays true inside a list or a map, and as a result column.
@@ -5546,15 +5605,43 @@ impl Planner<'_> {
         {
             return self.carried_json(e);
         }
-        if matches!(
-            e,
-            Expr::Field(..)
-                | Expr::Index(..)
-                | Expr::Case(..)
-                | Expr::Call(Func::Coalesce | Func::Head | Func::Last, _)
-        ) && self.b.is_open_key(self.m, e)
+        if self.b.is_open_key(self.m, e)
+            && let Some((base, path)) = self.entry_path(e)?
         {
-            return self.carried_json(e);
+            // `->` gives the JSON text at once: naming the value and its type apart would
+            // copy the map once for each, at every level of nested keys (#1287)
+            let base = self.container(base)?;
+            return Ok(Some(SExpr::Call(
+                SqlFn::JsonSub,
+                vec![base, SExpr::Str(path)],
+            )));
+        }
+        // each branch as its own JSON text, so that it is written once
+        if self.b.is_open_key(self.m, e) {
+            match e {
+                Expr::Case(subject, branches, otherwise) => {
+                    return Ok(Some(self.case_expr(
+                        Self::branch_json,
+                        subject.as_deref(),
+                        branches,
+                        otherwise.as_deref(),
+                    )?));
+                }
+                Expr::Call(Func::Coalesce, args) => {
+                    let mut values = Vec::new();
+                    for a in args {
+                        let j = self.branch_json(a)?;
+                        // a JSON null is passed over, as the null that it is
+                        values.push(SExpr::Call(SqlFn::JsonPresent, vec![j]));
+                    }
+                    return Ok(Some(if values.len() == 1 {
+                        values.remove(0)
+                    } else {
+                        SExpr::Call(SqlFn::Coalesce, values)
+                    }));
+                }
+                _ => {}
+            }
         }
         let Expr::Prop(v, name) = e else {
             return Ok(None);
@@ -5569,6 +5656,28 @@ impl Planner<'_> {
             .iter()
             .find(|(n, _)| n == OPEN_PROPS)
             .map(|(_, p)| SExpr::Call(SqlFn::JsonSub, vec![p.clone(), SExpr::Str(key_path(name))])))
+    }
+
+    /// What a `CASE` or `coalesce()` of an open key picks, as JSON text.
+    #[inline(never)]
+    fn branch_json(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        if let Some(j) = self.open_json(e)? {
+            return Ok(j);
+        }
+        let v = self.value(e)?;
+        Ok(match self.b.type_of(self.m, e) {
+            Type::String => SExpr::Call(SqlFn::JsonQuote, vec![v]),
+            // text that is not JSON is the string that it is
+            Type::Json => SExpr::Case {
+                subject: None,
+                branches: vec![(
+                    SExpr::Call(SqlFn::JsonValid, vec![v.clone()]),
+                    SExpr::Call(SqlFn::JsonSub, vec![v.clone(), SExpr::Str("$".into())]),
+                )],
+                otherwise: Some(Box::new(SExpr::Call(SqlFn::JsonQuote, vec![v]))),
+            },
+            t => as_json(v, &t),
+        })
     }
 
     /// A value that a `WITH` made from a key of a JSON column, as JSON text: its carried
@@ -5625,7 +5734,33 @@ impl Planner<'_> {
         })
     }
 
+    /// [`Planner::value_of`], refused when the SQL of the statement's expressions grows too
+    /// large. SQL names a compared or computed operand several times, so nesting such forms
+    /// multiplies the text at each level (#1287).
     fn value(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        let before = self.expression_nodes;
+        let mut out = self.value_of(e)?;
+        // what the parts of `e` added gives way to what `out` holds of them; a long chain of
+        // AND or OR copies nothing, and keeps the sum of its parts
+        if !matches!(e, Expr::Binary(BinaryOp::And | BinaryOp::Or, ..)) {
+            let total = before.saturating_add(nodes(&mut out));
+            self.fits(total)?;
+            self.expression_nodes = total;
+        }
+        Ok(out)
+    }
+
+    fn fits(&self, nodes: usize) -> Result<(), Error> {
+        if nodes <= MAX_EXPRESSION_NODES {
+            return Ok(());
+        }
+        Err(self.refuse(
+            "read.expression_size",
+            "nest fewer comparisons, calculations, and functions in one expression: compute the inner value in a WITH first",
+        ))
+    }
+
+    fn value_of(&mut self, e: &Expr) -> Result<SExpr, Error> {
         Ok(match e {
             Expr::Unary(UnaryOp::Not, x) => {
                 // a key under a NOT fixes nothing
@@ -5725,25 +5860,12 @@ impl Planner<'_> {
                     }),
                 }
             }
-            Expr::Field(base, key) => {
-                self.no_tagged_read(base, key)?;
-                let b = self.container(base)?;
-                SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(key_path(key))])
-            }
-            Expr::Index(base, index) => {
-                let path = match index.as_ref() {
-                    Expr::Int(i) if *i >= 0 => format!("$[{i}]"),
-                    Expr::Int(i) => format!("$[#{i}]"),
-                    Expr::Str(k) => {
-                        self.no_tagged_read(base, k)?;
-                        key_path(k)
-                    }
-                    _ => {
-                        return Err(self.refuse(
-                            "read.map_list",
-                            "index with a literal integer or string, as in list[0]",
-                        ));
-                    }
+            Expr::Field(..) | Expr::Index(..) => {
+                let Some((base, path)) = self.entry_path(e)? else {
+                    return Err(self.refuse(
+                        "read.map_list",
+                        "index with a literal integer or string, as in list[0]",
+                    ));
                 };
                 let b = self.container(base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(path)])
@@ -5924,8 +6046,12 @@ impl Planner<'_> {
                     return Ok(None);
                 }
                 let mut out: Option<SExpr> = None;
+                let mut size = 0;
                 for i in items {
-                    let one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    let mut one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    // each item names `a` again, so a long list multiplies it
+                    size += nodes(&mut one);
+                    self.fits(size)?;
                     out = Some(match out {
                         None => one,
                         Some(o) => SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)),
@@ -6064,8 +6190,12 @@ impl Planner<'_> {
                     return Ok(None);
                 }
                 let mut out: Option<SExpr> = None;
+                let mut size = 0;
                 for i in items {
-                    let one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    let mut one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    // each item names `a` again, so a long list multiplies it
+                    size += nodes(&mut one);
+                    self.fits(size)?;
                     out = Some(match out {
                         None => one,
                         Some(o) => SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)),
@@ -6359,8 +6489,13 @@ impl Planner<'_> {
         }
         let (subject, tests) = self.case_subject(subject, branches)?;
         let mut bs = Vec::new();
+        let mut size: usize = 0;
         for (w, t) in branches {
-            bs.push((self.case_test(&tests, w)?, branch(self, t)?));
+            let mut test = self.case_test(&tests, w)?;
+            // each WHEN can name the subject again
+            size = size.saturating_add(nodes(&mut test));
+            self.fits(size)?;
+            bs.push((test, branch(self, t)?));
         }
         let otherwise = match otherwise {
             Some(o) => Some(Box::new(branch(self, o)?)),
@@ -6797,32 +6932,16 @@ impl Planner<'_> {
                 .map(|(_, e)| e.clone()));
         }
         match e {
+            Expr::Call(Func::Head | Func::Last, _) if !self.b.is_open_key(self.m, e) => {}
             // a value out of a map or a list: the JSON type at its path
-            Expr::Field(base, key) => {
-                let b = self.container(base)?;
-                return Ok(Some(SExpr::Call(
-                    SqlFn::JsonType,
-                    vec![b, SExpr::Str(key_path(key))],
-                )));
-            }
-            Expr::Index(base, index) => {
-                let path = match index.as_ref() {
-                    Expr::Int(i) if *i >= 0 => format!("$[{i}]"),
-                    Expr::Int(i) => format!("$[#{i}]"),
-                    Expr::Str(k) => key_path(k),
-                    _ => return Ok(None),
+            Expr::Field(..) | Expr::Index(..) | Expr::Call(Func::Head | Func::Last, _) => {
+                let Some((base, path)) = self.entry_path(e)? else {
+                    return Ok(None);
                 };
                 let b = self.container(base)?;
                 return Ok(Some(SExpr::Call(
                     SqlFn::JsonType,
                     vec![b, SExpr::Str(path)],
-                )));
-            }
-            Expr::Call(f @ (Func::Head | Func::Last), args) if self.b.is_open_key(self.m, e) => {
-                let b = self.container(&args[0])?;
-                return Ok(Some(SExpr::Call(
-                    SqlFn::JsonType,
-                    vec![b, SExpr::Str(end_path(*f).into())],
                 )));
             }
             Expr::Case(subject, branches, otherwise) if self.b.is_open_key(self.m, e) => {
@@ -6844,6 +6963,12 @@ impl Planner<'_> {
             }
             Expr::Call(Func::Coalesce, args) if self.b.is_open_key(self.m, e) => {
                 let mut bs = Vec::new();
+                // coalesce() in coalesce() picks the same value from all of them in one row, and
+                // names each once: the kind and value of an inner one would name it twice
+                // (one of whole columns of JSON only picks by their stored text, not by their
+                // values, and stays as it is)
+                let open = |c: &Expr| self.b.is_open_key(self.m, c);
+                let args = coalesced(args, &open);
                 for a in args {
                     let k = self.branch_kind(a)?;
                     let v = self.branch_value(a, true)?;
@@ -7766,7 +7891,19 @@ impl Planner<'_> {
             Agg::Collect => {
                 // collect() leaves out nulls
                 let v = self.value(x)?;
-                let j = self.json(x)?;
+                // DISTINCT compares what is collected: of an entry of a map or a list, a
+                // number as a number (1 and 1.0 are one), not its JSON text
+                let j = match x {
+                    Expr::Field(..) | Expr::Index(..) | Expr::Case(..) | Expr::Call(..)
+                        if distinct && self.b.is_open_key(self.m, x) =>
+                    {
+                        match self.carried_json(x)? {
+                            Some(j) => j,
+                            None => self.json(x)?,
+                        }
+                    }
+                    _ => self.json(x)?,
+                };
                 agg(
                     SqlAgg::JsonArray,
                     Some(j),
@@ -9265,6 +9402,21 @@ fn tagged(e: SExpr, t: &Type) -> SExpr {
 /// The path of what `head()` or `last()` gives.
 fn end_path(f: Func) -> &'static str {
     if f == Func::Head { "$[0]" } else { "$[#-1]" }
+}
+
+/// The arguments of `coalesce()`, with those of each `coalesce()` among them that `splice`
+/// takes in its place.
+fn coalesced<'e>(args: &'e [Expr], splice: &dyn Fn(&Expr) -> bool) -> Vec<&'e Expr> {
+    let mut out = Vec::new();
+    for a in args {
+        match a {
+            Expr::Call(Func::Coalesce, inner) if splice(a) => {
+                out.extend(coalesced(inner, splice));
+            }
+            a => out.push(a),
+        }
+    }
+    out
 }
 
 fn as_json(e: SExpr, t: &Type) -> SExpr {

@@ -756,6 +756,38 @@ fn unwinding_collected_nodes_preserves_the_precision_of_each_group() {
     }
 }
 
+/// Inside a CALL the rows of one precision are a group of one outer row, not of all of them.
+#[test]
+fn a_call_keeps_the_precision_of_each_outer_row() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "UPDATE doc SET embedding=vector_from_json('[1]');
+         UPDATE note SET embedding=vector16('[1]');
+         INSERT INTO p VALUES (8);
+         UPDATE pd SET src = 8;",
+    )
+    .unwrap();
+    for distinct in ["", "DISTINCT "] {
+        let q = format!(
+            "MATCH (a:p)
+             CALL (a) {{
+                 MATCH (a)-[]->(n) WITH n.embedding AS e, collect({distinct}n) AS l
+                 UNWIND l AS x MATCH (b:p)-[]->(x)
+                 RETURN x.id AS id, e = [1.0001] AS same
+             }}
+             RETURN a.id AS a, id, same ORDER BY a"
+        );
+        assert_eq!(
+            cypher(&db, &q, &[]),
+            vec![
+                vec![Value::from(8), Value::from(1), Value::from(false)],
+                vec![Value::from(9), Value::from(2), Value::from(true)],
+            ],
+            "{q}"
+        );
+    }
+}
+
 #[test]
 fn mixed_vectors_do_not_block_the_ordered_union_merge() {
     let db = mixed_vectors();

@@ -593,8 +593,6 @@ fn unread_patterns_of_a_call_are_counted_part_by_part() {
         "UNWIND [1] AS i CALL () { MATCH (:person) RETURN 1 AS x } \
          CALL () { MATCH (:person) RETURN 1 AS y } RETURN x",
         "MATCH (:person) CALL () { MATCH (:person) RETURN count(*) AS n } RETURN n",
-        "UNWIND [1] AS i CALL () { MATCH (:topic) RETURN 1 AS x UNION ALL \
-         MATCH (:person) RETURN 2 AS x } MATCH (:person) RETURN count(*)",
     ] {
         let error = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
         assert!(error.contains("MAX_UNREAD_PRODUCT"), "{q}: {error}");
@@ -617,5 +615,53 @@ fn a_chain_of_aggregating_calls_runs_up_to_what_sqlite_takes() {
             .unwrap_err()
             .to_string();
         assert!(error.contains("ext.call_subquery"), "{error}");
+    }
+}
+
+/// The restricted patterns in the bodies add to what SQLite expands: the statement failed with
+/// "too many CTEs" where the plan without them runs.
+#[test]
+fn restricting_the_patterns_of_calls_stays_within_what_sqlite_takes() {
+    let db = db();
+    let start = "MATCH (p:person {id: 1}) ";
+    let walks: String = (0..5)
+        .map(|i| format!("CALL (p) {{ MATCH (p)-[:knows*1..2]->(f) RETURN count(f) AS n{i} }} "))
+        .collect();
+    let steps: String = (0..6)
+        .map(|i| {
+            format!("CALL (p) {{ MATCH (p)-[:knows]-(f)-[:knows]-(g) RETURN count(g) AS n{i} }} ")
+        })
+        .collect();
+    for (calls, want) in [(walks, "3"), (steps, "2")] {
+        let q = format!("{start}{calls}RETURN n0");
+        assert_eq!(text(&run(&db, &q, &[]).1), want, "{q}");
+    }
+}
+
+/// A leading `WITH *` that does more than import was read as an ordinary `WITH` of no variable,
+/// so that the patterns after it matched anything.
+#[test]
+fn an_importing_with_that_does_more_is_refused() {
+    let db = db();
+    let one = "MATCH (p:person {id: 1}) ";
+    let body = "MATCH (p)-[:knows]->(f) RETURN count(f) AS n } RETURN n";
+    for with in [
+        "WITH *, 1 AS k",
+        "WITH DISTINCT *",
+        "WITH * WHERE p.id > 1",
+        "WITH * ORDER BY p.id",
+        "WITH * SKIP 1",
+        "WITH * LIMIT 1",
+    ] {
+        let q = format!("{one}CALL {{ {with} {body}");
+        let error = db.cypher(&q, &[]).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("importing WITH"), "{q}: {error}");
+    }
+    for with in ["WITH *", "WITH path"] {
+        let q = format!(
+            "MATCH path = (p:person)-[:knows]->() CALL {{ {with} MATCH (p:person) RETURN count(*) AS n }} RETURN n"
+        );
+        let error = db.cypher(&q, &[]).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("not the path itself"), "{q}: {error}");
     }
 }

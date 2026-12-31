@@ -929,6 +929,13 @@ fn call(
             ),
         ));
     }
+    if p.implicit_arguments && procedure.text == "apoc.meta.data" {
+        return Err(Refusal::Feature(
+            "read.call.apoc",
+            span,
+            Some("write the parentheses, as in CALL apoc.meta.data() YIELD label"),
+        ));
+    }
     if p.implicit_arguments {
         return Err(Refusal::Feature(
             "read.call.search",

@@ -717,7 +717,7 @@ relationship wrote year INTEGER []
 - **Merged rows.** Tables that share a label, or a relationship type, give one row for each name. Where their columns differ in type, the type is `ANY`, and `other` holds the end labels of all of them.
 - **Types.** `INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `DATE`, `DATE_TIME` (a datetime in UTC), `LOCAL_DATE_TIME`, `POINT`, `LIST` (a vector, or bytes), and `ANY` (a JSON column, or a column with no type). A type comes from the mapping, so a `DATE` column that the mapping does not [declare as a date](mapping.md#dates-lists-and-other-types) is a `FLOAT`.
 - **Differences from Neo4j.** Neo4j lists what the data holds. Here a property or a relationship type with no rows is listed too.
-- **Yield and config.** `YIELD` takes `label`, `other`, `elementType`, `type`, and `property`; APOC's other columns, such as `count`, are refused, so a `YIELD` is needed. The config takes `sample` and `maxRels`, which have nothing to sample here, and any other key is refused.
+- **Yield and config.** `YIELD` takes `label`, `other`, `elementType`, `type`, and `property`; APOC's other columns, such as `count`, are refused, so a `YIELD` is needed. The config takes `sample` and `maxRels`, which have nothing to sample here, and any other key is refused. In a map written in the statement, each is a number or a parameter.
 - **Refused graphs.** A table with `DYNAMIC LABEL` or `DYNAMIC PROPERTIES`, and the open graph, keep names in their rows. The call is refused there, naming the table and the column, rather than listing part of the schema.
 
 It only reads: `read_cypher`, a read-only transaction, and the read token of the [server](server.md) run it.

@@ -45,8 +45,8 @@ const OTHER_COLUMNS: [&str; 9] = [
 const FEATURE: &str = "read.call.apoc";
 const COLUMN_FIX: &str = "apoc.meta.data yields label, other, elementType, type, and property: \
 count the rows or read the SQLite catalog for the rest";
-const CONFIG_FIX: &str = "leave out the config, or give it the keys sample and maxRels only: \
-nothing is sampled, since the rows come from the mapping";
+const CONFIG_FIX: &str = "leave out the config, or give it the keys sample and maxRels only, \
+with a number or a parameter: nothing is sampled, since the rows come from the mapping";
 const YIELD_FIX: &str =
     "write CALL apoc.meta.data() YIELD label, other, elementType, type, property";
 
@@ -201,10 +201,19 @@ impl Resolver<'_> {
                 Expr::Param(name, _) => Ok(Some(name)),
                 _ => Err(self.refuse(FEATURE, e.span, CONFIG_FIX)),
             },
-            // the values are not read: nothing is sampled
+            // the values are not read, since nothing is sampled: so each is a number or a
+            // parameter, which has no error of its own to raise
             ast::ExprKind::Map(entries) => {
                 for (k, v) in entries {
-                    if !matches!(k.text.as_str(), "sample" | "maxRels") {
+                    let number = match &v.kind {
+                        ast::ExprKind::Unary(ast::UnaryOp::Negate, x) => &x.kind,
+                        kind => kind,
+                    };
+                    let ignorable = matches!(
+                        number,
+                        ast::ExprKind::Integer(_) | ast::ExprKind::Parameter(_)
+                    );
+                    if !matches!(k.text.as_str(), "sample" | "maxRels") || !ignorable {
                         return Err(self.refuse(FEATURE, k.span, CONFIG_FIX));
                     }
                     self.expr(v, false)?;

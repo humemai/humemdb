@@ -336,7 +336,7 @@ fn other_columns_and_config_keys_are_refused() {
         let q = format!("CALL apoc.meta.data() YIELD {column} RETURN {column}");
         assert!(refused(&db, &q, &[]).contains("yields label, other"), "{q}");
     }
-    for config in ["{includeLabels: []}", "1"] {
+    for config in ["{includeLabels: []}", "{sample: 1 / 0}", "1"] {
         let q = format!("CALL apoc.meta.data({config}) YIELD label RETURN label");
         assert!(refused(&db, &q, &[]).contains("sample and maxRels"), "{q}");
     }
@@ -367,6 +367,8 @@ fn other_columns_and_config_keys_are_refused() {
     for q in ["CALL apoc.meta.data()", "CALL apoc.meta.data() YIELD *"] {
         assert!(refused(&db, q, &[]).contains("YIELD label"), "{q}");
     }
+    let bare = "CALL apoc.meta.data YIELD label";
+    assert!(refused(&db, bare, &[]).contains("write the parentheses"));
     let alone = "CALL apoc.meta.data() YIELD property";
     assert_eq!(
         db.cypher(alone, &[]).unwrap().columns.to_vec(),

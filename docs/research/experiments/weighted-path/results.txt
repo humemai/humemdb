@@ -1,0 +1,80 @@
+SQLite 3.55.0
+
+VM instructions, layered graph, equal weights:
+
+| k | edges | paths | walks | node_cost | any_cost | settle | loop |
+|---|---|---|---|---|---|---|---|
+| 5 | 20 | 32 | 2,118 | 424 | 469 | 469 | 198 |
+| 10 | 40 | 1,024 | 68,086 | 794 | 879 | 879 | 388 |
+| 15 | 60 | 32,768 | 2,179,062 | 1,164 | 1,289 | 1,289 | 578 |
+
+VM instructions, layered graph, every path its own cost:
+
+| k | edges | paths | walks | node_cost | any_cost | settle | loop |
+|---|---|---|---|---|---|---|---|
+| 5 | 20 | 32 | 2,118 | 2,309 | 469 | 659 | 198 |
+| 10 | 40 | 1,024 | 68,086 | 74,229 | 879 | 1,299 | 388 |
+| 15 | 60 | 32,768 | 2,179,062 | 2,375,669 | 1,289 | 1,939 | 578 |
+
+VM instructions, layered graph, every path its own cost, no path to the end:
+
+| k | edges | paths | walks | node_cost | any_cost | settle | loop |
+|---|---|---|---|---|---|---|---|
+| 5 | 20 | 32 | 2,653 | 2,844 | 477 | 688 | 207 |
+| 10 | 40 | 1,024 | 85,485 | 91,628 | 887 | 1,328 | 397 |
+| 15 | 60 | 32,768 | 2,736,109 | 2,932,716 | 1,297 | 1,968 | 587 |
+
+Cycles (1 -> 2 -> 1, cost 1 each) and an end that nothing reaches:
+
+| answer, instructions | walks | node_cost | any_cost | settle | loop |
+|---|---|---|---|---|---|
+| positive cycle | stopped, >5,000,000 | stopped, >5,000,000 | no row, 85 | no row, 108 | no row, 27 |
+| zero-cost cycle | stopped, >5,000,000 | no row, 76 | no row, 85 | no row, 85 | no row, 27 |
+
+The example of the issue (direct 9, through node 3 2):
+
+| walks | node_cost | any_cost | settle | loop |
+|---|---|---|---|---|
+| 2 | 2 | 9 | 2 | 2 |
+
+A negative weight past the end: the loop gives 1, Bellman-Ford -3.
+
+The check step over 100,000 relationships:
+
+|  | VM instructions | plan | bad weights |
+|---|---|---|---|
+| no index on the weight | 700,011 | SEARCH e USING COVERING INDEX e_src (src>?) | none |
+| index on the weight | 20 | MULTI-INDEX OR; INDEX 1; SEARCH e USING INDEX e_w (w=?); INDEX 2; SEARCH e USING INDEX e_w (w<?); INDEX 3; SEARCH e USING INDEX e_w (w>?) | none |
+
+What the check step stops:
+
+| weight | stopped |
+|---|---|
+| null | yes |
+| negative | yes |
+| infinite | yes |
+| text | yes |
+| blob | yes |
+| zero | no |
+| negative, a row with no start | no |
+
+400 random graphs, 1783 pairs, against Bellman-Ford (walks and node_cost on reachable pairs only):
+
+|  | walks | node_cost | any_cost | settle | loop |
+|---|---|---|---|---|---|
+| wrong | 0 | 0 | 11 | 0 | 0 |
+| stopped | 42 | 0 | 0 | 0 | 0 |
+
+What SQLite does with a weight that is not a nonnegative number:
+
+| expression | value |
+|---|---|
+| `1 + NULL` | NULL |
+| `1 + 'abc'` | 1 |
+| `1 + '2x'` | 3 |
+| `1 + x'01'` | 1 |
+| `9223372036854775807 + 1` | 9.2233720368547758e+18 |
+| `1 + 9e999` | 9.0e+999 |
+| `9e999 - 9e999` | NULL |
+
+`ORDER BY` of a null, a number, and a text, ascending: [None, 2, '1']

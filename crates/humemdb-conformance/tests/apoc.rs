@@ -477,6 +477,11 @@ fn a_date_or_a_path_taken_through_a_list_is_still_told_apart() {
     .map(|x| format!("RETURN {}", clean(x)))
     .collect();
     queries.push(format!("WITH head({mixed}) AS d RETURN {}", clean("d")));
+    queries.push(format!("UNWIND {mixed} AS d RETURN {}", clean("d")));
+    queries.push(format!(
+        "RETURN [d IN {mixed} | {}]",
+        clean("d").replace(" AS x", "")
+    ));
     queries.push(
         "MATCH p = (m:Memo), q = (n:Memo) RETURN apoc.coll.flatten([nodes(p)]) = apoc.coll.flatten([nodes(q)]) AS x"
             .to_owned(),

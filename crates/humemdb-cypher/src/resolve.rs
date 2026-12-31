@@ -5219,6 +5219,10 @@ impl Resolver<'_> {
         if self.dated(list) == (true, false) {
             self.dated_vars.insert(var);
         }
+        // an element of a list of dates beside other values is one or the other, row by row
+        if !element_of(type_of(self.m, &self.vars, list)).is_temporal() && self.bare_date(list) {
+            self.bare_vars.insert(var);
+        }
         if self.carries_entity(list) {
             self.entity_vars.insert(var);
             if let Some(item) = self.path_value(list).and_then(|v| v.select(None)) {

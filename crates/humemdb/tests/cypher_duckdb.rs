@@ -485,3 +485,20 @@ fn the_json_type_of_a_stored_value_is_read_on_sqlite() {
     }
     check(&db, &cases);
 }
+
+/// `apoc.meta.data` answers from the mapping, inside the statement (#1285): it has no copy form.
+#[test]
+fn the_schema_by_apoc_meta_data_stays_on_sqlite() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE thing(id INTEGER PRIMARY KEY, name TEXT)")
+        .unwrap();
+    let q = "CALL apoc.meta.data() YIELD elementType, type \
+             RETURN elementType, type, count(*) AS n ORDER BY type";
+    let routed = db.cypher_on(q, &[], Engine::DuckDb).unwrap();
+    assert_eq!(routed.engine, Engine::Sqlite, "{}", routed.reason);
+    assert_eq!(routed.rows.len(), 2);
+    assert_eq!(
+        routed.rows.to_values(),
+        db.cypher(q, &[]).unwrap().to_values()
+    );
+}

@@ -23,6 +23,9 @@ pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
 mod dijkstra;
 pub use dijkstra::Dijkstra;
 pub(crate) use dijkstra::types as procedure_types;
+mod meta_data;
+pub use meta_data::MetaData;
+pub(crate) use meta_data::config_check;
 
 /// An index into [`Bound::vars`].
 pub type VarId = usize;
@@ -257,6 +260,8 @@ pub enum Clause {
     Search(Search),
     /// `CALL apoc.algo.dijkstra`: see [`Dijkstra`].
     Dijkstra(Dijkstra),
+    /// `CALL apoc.meta.data`: see [`MetaData`].
+    MetaData(MetaData),
     /// One `CREATE` clause: its new nodes and relationships, each in the order written.
     Create {
         nodes: Vec<NewNode>,
@@ -2869,6 +2874,9 @@ impl Resolver<'_> {
         let p = c.procedure.text.as_str();
         if p == "apoc.algo.dijkstra" {
             return self.dijkstra_clause(c);
+        }
+        if p == "apoc.meta.data" {
+            return self.meta_data_clause(c);
         }
         let fulltext = p == "db.index.fulltext.queryNodes";
         let rel = p == "db.index.vector.queryRelationships";
@@ -6775,6 +6783,7 @@ fn clause_uses(c: &Clause, v: VarId, uses: fn(&Expr, VarId) -> bool) -> bool {
                     .any(m)
         }
         Clause::Dijkstra(d) => d.start == v || d.end == v || d.filter.as_ref().is_some_and(m),
+        Clause::MetaData(d) => d.filter.as_ref().is_some_and(m),
         Clause::Delete { targets, .. } => targets.iter().any(|t| t.var == v),
         Clause::Create {
             nodes,

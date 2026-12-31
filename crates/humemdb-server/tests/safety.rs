@@ -90,6 +90,10 @@ fn the_read_token_only_reads() {
     for (path, body) in [
         ("/v1/sql", json!({"query": "SELECT a FROM t"})),
         ("/v1/cypher", json!({"query": "MATCH (n:t) RETURN n.a"})),
+        (
+            "/v1/cypher",
+            json!({"query": "CALL apoc.meta.data() YIELD label RETURN label"}),
+        ),
         ("/v1/batch", json!({"statements": [{"sql": "SELECT 1"}]})),
     ] {
         let (status, answer) = server.send("POST", path, Some(READ), &[], &body.to_string());

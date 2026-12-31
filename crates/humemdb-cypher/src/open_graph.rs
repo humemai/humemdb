@@ -211,7 +211,7 @@ pub fn lookup_keys(tree: &crate::syntax::ast::Query, mapping: &Mapping) -> Vec<S
             }
         }
     };
-    for c in &tree.clauses {
+    for c in tree.read_clauses() {
         match c {
             Clause::Match(m) => m.patterns.iter().flat_map(nodes).for_each(&mut take),
             Clause::Merge(m) => nodes(&m.pattern).for_each(&mut take),
@@ -428,7 +428,7 @@ fn each_pattern(
             }
         }
     }
-    for c in &tree.clauses {
+    for c in tree.read_clauses() {
         match c {
             Clause::Match(m) => {
                 m.patterns.iter().for_each(|p| path(p, take));
@@ -454,7 +454,7 @@ fn each_pattern(
             }
             Clause::Set(s) => set(&s.items, take),
             Clause::Delete(d) => d.targets.iter().for_each(|x| expr(x, take)),
-            Clause::Union { .. } => {}
+            Clause::Union { .. } | Clause::Subquery { .. } => {}
         }
     }
 }

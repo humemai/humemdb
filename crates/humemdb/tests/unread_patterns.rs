@@ -262,3 +262,105 @@ fn the_patterns_of_several_match_clauses_are_counted_together() {
     );
     assert!(names(&db, &empty).is_empty());
 }
+
+#[test]
+fn a_call_checks_each_union_branch_with_the_outer_patterns() {
+    let db = database();
+    let q = "CALL () { MATCH (:Genre), (:Genre) RETURN 1 AS x
+             UNION ALL MATCH (:Movie) RETURN 2 AS x }
+             MATCH (:Genre), (:Movie) RETURN count(*) AS n";
+    // Inspect only the checks. The product here is (9 + 2) * 6.
+    let plan = db.explain(q, &[]).unwrap();
+    let checks: Vec<_> = plan
+        .steps
+        .iter()
+        .filter_map(|s| s.sql.as_deref())
+        .filter(|s| s.contains("MAX_UNREAD_PRODUCT"))
+        .collect();
+    assert_eq!(checks.len(), 4, "{checks:?}");
+    assert!(
+        checks.iter().any(|s| s.contains("4 node patterns")),
+        "{checks:?}"
+    );
+    assert!(
+        checks.iter().any(|s| s.contains("3 node patterns")),
+        "{checks:?}"
+    );
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values()[0][0],
+        Value::Integer(66)
+    );
+
+    // Each side is below the limit, but 3^13 is over. Run only the check
+    // statements, which read the three-row table by count, never the product.
+    let q = format!(
+        "CALL () {{ MATCH (:Genre){} RETURN 1 AS x UNION ALL RETURN 2 AS x }}
+         MATCH (:Genre){} RETURN count(*) AS n",
+        patterns("Genre", 6),
+        patterns("Genre", 5)
+    );
+    assert_guard_count(&db, &q, "1594323");
+}
+
+/// Execute only the count checks, never the large query they guard.
+fn assert_guard_count(db: &Database, q: &str, expected: &str) {
+    let plan = db.explain(q, &[]).unwrap();
+    let failures: Vec<_> = plan
+        .steps
+        .iter()
+        .filter(|s| s.kind == "check")
+        .flat_map(|s| {
+            db.query(s.sql.as_deref().unwrap(), &[])
+                .unwrap()
+                .to_values()
+        })
+        .collect();
+    assert_eq!(failures.len(), 1, "{q}: {failures:?}");
+    assert!(
+        matches!(&failures[0][1], Value::Text(message) if message.contains(&format!("{expected} times in all"))),
+        "{q}: {failures:?}"
+    );
+}
+
+#[test]
+fn a_call_bounds_the_product_after_a_branch_collapses_its_rows() {
+    let db = database();
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(4) UNION ALL SELECT i+1 FROM n WHERE i<1001)
+        INSERT INTO Genre(id) SELECT i FROM n",
+    )
+    .unwrap();
+    for (body, expected) in [
+        (
+            "MATCH (:Genre) RETURN count(*) AS n UNION ALL MATCH (:Movie) RETURN count(*) AS n",
+            2002,
+        ),
+        ("MATCH (:Genre) RETURN count(*) AS n", 1001),
+        ("MATCH (:Genre) RETURN 1 AS n LIMIT 2", 2002),
+        ("MATCH (:Genre) RETURN 1 AS n UNION RETURN 1 AS n", 1001),
+    ] {
+        let q = format!("CALL () {{ {body} }} MATCH (:Genre) RETURN count(*) AS c");
+        assert_eq!(
+            db.cypher(&q, &[]).unwrap().to_values()[0][0],
+            Value::Integer(expected),
+            "{q}"
+        );
+    }
+
+    // Only run the generated guard queries, never the large products.
+    for (body, expected) in [
+        ("MATCH (:Genre), (:Genre) RETURN count(*) AS n", "1002001"),
+        ("MATCH (:Genre) RETURN 1 AS n LIMIT 1000", "1001000"),
+        (
+            "MATCH (:Genre), (m:Movie) RETURN m.id AS id, count(*) AS n",
+            "1002001",
+        ),
+        (
+            "MATCH (:Genre) RETURN 1 AS n UNION ALL RETURN 1 AS n",
+            "1002001",
+        ),
+    ] {
+        let q = format!("CALL () {{ {body} }} MATCH (:Genre) RETURN count(*) AS c");
+        assert_guard_count(&db, &q, expected);
+    }
+}

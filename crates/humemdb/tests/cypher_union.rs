@@ -462,3 +462,316 @@ fn a_union_stays_on_sqlite() {
     let routed = db.cypher_on(q, &[], humemdb::Engine::DuckDb).unwrap();
     assert_eq!(routed.engine, humemdb::Engine::Sqlite, "{}", routed.reason);
 }
+
+#[test]
+fn a_leading_call_exports_only_its_return_and_preserves_rows() {
+    check(&[
+        ("CALL () { RETURN 1 AS x } RETURN x + 1 AS y", "2"),
+        (
+            "CALL () { RETURN 1 AS x UNION ALL RETURN 1 AS x } RETURN count(*) AS n",
+            "2",
+        ),
+        (
+            "CALL () { MATCH (p:person) RETURN p } MATCH (p)-[:knows]->(q) RETURN q.name AS name",
+            "Bob; Cid; Cid",
+        ),
+        (
+            "CALL () { MATCH (p:person) RETURN p UNION MATCH (p:person) RETURN p } RETURN count(*) AS n",
+            "3",
+        ),
+        (
+            "CALL () { MATCH (p:person) RETURN p.name AS n ORDER BY n LIMIT 2 } RETURN n ORDER BY n",
+            "Ann; Bob",
+        ),
+        (
+            "CALL () { MATCH (p:person) WHERE false RETURN p } RETURN count(*) AS n",
+            "0",
+        ),
+        (
+            "CALL () { RETURN 1 AS a, 2 AS b UNION RETURN 3 AS b, 1 AS a } RETURN a",
+            "1; 1",
+        ),
+        (
+            "CALL () { RETURN 1 AS a UNION ALL RETURN 1 AS a } RETURN a",
+            "1; 1",
+        ),
+        (
+            "CALL () { RETURN 1 AS a UNION RETURN 1 AS a } RETURN a",
+            "1",
+        ),
+    ]);
+    let db = db();
+    assert!(
+        db.cypher(
+            "CALL () { MATCH (p:person) RETURN p.name AS n } RETURN p",
+            &[]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_leading_call_keeps_node_identity_through_union_and_an_outer_filter() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE Entity(id INTEGER PRIMARY KEY, name_key TEXT, type TEXT, merged_into INTEGER);
+         INSERT INTO Entity VALUES (1,'ana','person',NULL), (2,'ana','person',NULL),
+             (3,'ava','person',9), (4,'ada','other',NULL);",
+    ).unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (Entity PROPERTIES (name_key, type, merged_into))",
+        &[],
+    )
+    .unwrap();
+    let (columns, rows) = run(
+        &db,
+        "CALL () {
+            MATCH (e:Entity) WHERE $head IS NOT NULL AND e.name_key STARTS WITH $head RETURN e
+            UNION
+            MATCH (e:Entity) WHERE $tail IS NOT NULL AND e.name_key ENDS WITH $tail RETURN e
+        } WITH e WHERE e.type = $type AND e.merged_into IS NULL RETURN e LIMIT $limit",
+        &[
+            ("head", Value::from("a")),
+            ("tail", Value::from("a")),
+            ("type", Value::from("person")),
+            ("limit", Value::Integer(3)),
+        ],
+    );
+    assert_eq!(columns, ["e"]);
+    // Both branches find both people. The key is hidden from the returned properties.
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1]);
+}
+
+#[test]
+fn whole_paths_are_final_results_and_not_subquery_bindings() {
+    let db = db();
+    let q = "CALL () { MATCH (a:person {id: 1}) RETURN a }
+             MATCH p = (a)-[:knows]->(b:person) RETURN p";
+    let (_, rows) = run(&db, q, &[]);
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert!(matches!(row.as_slice(), [Value::Map(_)]));
+    }
+    let q = "CALL () { MATCH p = (a:person)-[:knows]->(b:person) RETURN p } RETURN p";
+    assert!(
+        db.cypher(q, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("read.named_path")
+    );
+}
+
+#[test]
+fn a_leading_call_refuses_writes_procedures_and_imports() {
+    let db = db();
+    for q in [
+        "CALL () { CREATE (p:person) RETURN p } RETURN p",
+        "CALL () { MATCH (p:person) DELETE p } RETURN 1",
+        "CALL () { RETURN 1 AS x } CREATE (p:person) RETURN p",
+        "CALL () { RETURN 1 AS x } IN TRANSACTIONS RETURN x",
+        "CALL () { CALL db.labels() YIELD label RETURN label } RETURN label",
+        "CALL () { RETURN 1 AS x } CALL db.index.fulltext.queryNodes('idx', 'x') YIELD node RETURN node",
+        "CALL () { MATCH (p:person) RETURN p } SET p.age = 100 RETURN p",
+        "CALL () { RETURN 1 AS x UNION CREATE (p:person) RETURN 1 AS x } RETURN x",
+        "CALL () { CALL () { RETURN 1 AS x } RETURN x } RETURN x",
+        "CALL (x) { RETURN x } RETURN x",
+        "CALL (*) { RETURN 1 AS x } RETURN x",
+        "CALL { RETURN 1 AS x } RETURN x",
+        "OPTIONAL CALL () { RETURN 1 AS x } RETURN x",
+        "MATCH (p:person) CALL () { RETURN 1 AS x } RETURN x",
+        "CALL () { RETURN 1 AS x UNION RETURN 1 AS y } RETURN x",
+        "CALL () { RETURN 1 AS x, 2 AS x } RETURN x",
+        "CALL () { RETURN 1 } RETURN 1",
+        "CALL () { RETURN 1 AS x UNION RETURN true AS x } RETURN x",
+        "CALL () { MATCH (p:person) RETURN p UNION MATCH (p:topic) RETURN p } RETURN p",
+        "CALL () { MATCH (p:person) RETURN p } RETURN p UNION MATCH (p:person) RETURN p",
+    ] {
+        assert!(db.cypher(q, &[]).is_err(), "{q}");
+    }
+    assert_eq!(
+        text(&run(&db, "MATCH (p:person) RETURN count(*) AS n", &[]).1),
+        "3"
+    );
+}
+
+#[test]
+fn a_call_union_checks_all_sources_of_numeric_values_in_either_order() {
+    let db = db();
+    db.execute_batch("UPDATE person SET age = 'old' WHERE id = 3")
+        .unwrap();
+    let ages = "MATCH (p:person) RETURN p.age AS v";
+    for other in ["MATCH (t:topic) RETURN t.id AS v", "RETURN 1 AS v"] {
+        for (first, second) in [(other, ages), (ages, other)] {
+            let call = format!("CALL () {{ {first} UNION ALL {second} }}");
+            let q = format!("{call} WITH v WHERE v > 5 RETURN v ORDER BY v");
+            assert_eq!(text(&run(&db, &q, &[]).1), "25; 30", "{q}");
+            let q = format!("{call} RETURN min(v) AS lo, max(v) AS hi");
+            assert_eq!(text(&run(&db, &q, &[]).1), "old,30", "{q}");
+            let q = format!("{call} RETURN v ORDER BY v LIMIT 1");
+            assert_eq!(text(&run(&db, &q, &[]).1), "old", "{q}");
+            for aggregate in ["sum", "avg"] {
+                let q = format!("{call} RETURN {aggregate}(v) AS n");
+                assert!(db.cypher(&q, &[]).is_err(), "{q}");
+            }
+        }
+    }
+    let q = "CALL () { RETURN $name AS n UNION MATCH (p:person) RETURN p.name AS n } RETURN n ORDER BY n";
+    assert_eq!(
+        text(&run(&db, q, &[("name", Value::from("Ann"))]).1),
+        "Ann; Bob; Cid"
+    );
+    check(&[
+        (
+            "CALL () { MATCH (p:person) RETURN p.name AS n UNION RETURN 'Cid' AS n } RETURN n",
+            "Ann; Bob; Cid",
+        ),
+        (
+            "CALL () { RETURN 1 + 1 AS n UNION MATCH (t:topic) RETURN t.id AS n } RETURN n",
+            "1; 2",
+        ),
+    ]);
+}
+
+#[test]
+fn a_call_keeps_collect_unwind_and_shortest_distance_plans() {
+    check(&[
+        (
+            "CALL () { MATCH (p:person) WITH collect(p) AS ps UNWIND ps AS q
+         MATCH (q)-[:knows]->(r) RETURN r.name AS n } RETURN n",
+            "Bob; Cid; Cid",
+        ),
+        (
+            "CALL () { MATCH (p:person) RETURN p } WITH collect(p) AS ps UNWIND ps AS q
+         MATCH (q)-[:knows]->(r) RETURN r.name AS n",
+            "Bob; Cid; Cid",
+        ),
+    ]);
+    let db = db();
+    // An endpoint bound by an earlier clause has the same plan as the equivalent WITH.
+    let path = "MATCH path = (a)-[:knows*]->(b:person) RETURN b.id AS id, min(length(path)) AS d";
+    let bound = format!("CALL () {{ MATCH (a:person {{id: 1}}) RETURN a }} {path}");
+    let with = format!("MATCH (a:person {{id: 1}}) WITH a {path}");
+    let plan = |q: &str| {
+        db.explain(q, &[])
+            .unwrap()
+            .steps
+            .into_iter()
+            .find(|s| s.kind == "query")
+            .unwrap()
+            .sql
+            .unwrap()
+    };
+    assert_eq!(plan(&bound), plan(&with));
+    for q in [
+        "CALL () { RETURN 1 AS x }
+         MATCH path = (a:person {id: 1})-[:knows*]->(b:person) RETURN b.id AS id, min(length(path)) AS d",
+        "CALL () { MATCH path = (a:person {id: 1})-[:knows*]->(b:person)
+         RETURN b.id AS id, min(length(path)) AS d } RETURN id, d",
+    ] {
+        assert!(plan(q).contains(humemdb_cypher::plan::REACH), "{q}");
+        let mut rows = run(&db, q, &[]).1;
+        rows.sort_by_key(|r| cell(&r[0]));
+        assert_eq!(text(&rows), "2,1; 3,1", "{q}");
+    }
+}
+
+#[test]
+fn a_call_union_keeps_list_elements_separate_from_seeded_rows() {
+    check(&[
+        (
+            "CALL () { MATCH (a:person {id: 1}) RETURN a
+                   UNION MATCH (a:person {id: 2}) RETURN a }
+          MATCH (a)-[:knows]-(b:person) RETURN [x IN [1, 2] | x] AS l",
+            "[1,2]; [1,2]; [1,2]; [1,2]",
+        ),
+        (
+            "CALL () { MATCH (a:person {id: 1}) RETURN a
+                   UNION ALL MATCH (a:person {id: 2}) RETURN a }
+          MATCH (a)-[:knows]-(b:person) WHERE any(x IN [2, 3] WHERE x = b.id)
+          RETURN b.id AS id",
+            "2; 3; 3",
+        ),
+    ]);
+}
+
+#[test]
+fn an_outer_list_name_does_not_keep_the_inner_list_alive() {
+    check(&[
+        (
+            "CALL () { MATCH (p:person) WITH collect(p) AS ps UNWIND ps AS q
+                   MATCH (q)-[:knows]->(r) RETURN r }
+          WITH collect(r) AS ps RETURN size(ps) AS n",
+            "3",
+        ),
+        (
+            "CALL () { MATCH (r:person {id: 1}) RETURN r
+                   UNION ALL MATCH (p:person) WITH collect(p) AS ps UNWIND ps AS q
+                   MATCH (q)-[:knows]->(r) RETURN r }
+          WITH collect(r) AS ps RETURN size(ps) AS n",
+            "4",
+        ),
+    ]);
+    let q = "CALL () { MATCH (p:person) WITH collect(p) AS ps UNWIND ps AS q
+             MATCH (q)-[:knows]->(r) RETURN size(ps) AS n } RETURN n";
+    let err = db().cypher(q, &[]).unwrap_err().to_string();
+    assert!(err.contains("read.with"), "{err}");
+}
+
+#[test]
+fn a_call_union_bounds_the_walk_only_if_each_branch_is_few() {
+    let db = db();
+    let lookup = "MATCH (a:person {id: 1}) RETURN a";
+    let other = "MATCH (a:person {id: 2}) RETURN a";
+    let broad = "MATCH (a:person) RETURN a";
+    for (first, union, second, seeded, expected) in [
+        (lookup, "UNION ALL", broad, false, "3; 3"),
+        (broad, "UNION ALL", lookup, false, "3; 3"),
+        (lookup, "UNION", broad, false, "3"),
+        (lookup, "UNION ALL", other, true, "3"),
+        (lookup, "UNION", other, true, "3"),
+    ] {
+        let q = format!(
+            "CALL () {{ {first} {union} {second} }}
+             MATCH (a)-[:knows]->(b:person)
+             MATCH (b)-[:knows*]->(c:person) RETURN c.id"
+        );
+        let sql = db
+            .explain(&q, &[])
+            .unwrap()
+            .steps
+            .into_iter()
+            .find(|s| s.kind == "query")
+            .unwrap()
+            .sql
+            .unwrap();
+        assert_eq!(sql.contains("humemdb_rows1"), seeded, "{q}: {sql}");
+        assert_eq!(text(&run(&db, &q, &[]).1), expected, "{q}");
+    }
+}
+
+#[test]
+fn a_call_exports_the_variable_name_without_source_punctuation() {
+    check(&[
+        (
+            "CALL () { MATCH (`a b`:person) RETURN `a b` } RETURN `a b`.id",
+            "1; 2; 3",
+        ),
+        (
+            "CALL () { MATCH (p:person) RETURN (p) } RETURN p.id",
+            "1; 2; 3",
+        ),
+        (
+            "CALL () { MATCH (x:person) RETURN `x` UNION MATCH (x:person) RETURN x } RETURN x.id",
+            "1; 2; 3",
+        ),
+        (
+            "CALL () { MATCH (p:person) RETURN (p) AS `a b` } RETURN `a b`.id",
+            "1; 2; 3",
+        ),
+    ]);
+    let db = db();
+    let q = "CALL () { MATCH (x:person) RETURN x, `x` } RETURN x.id";
+    assert!(db.cypher(q, &[]).is_err());
+    assert_eq!(run(&db, "MATCH (x:person) RETURN `x`", &[]).0, ["`x`"]);
+}

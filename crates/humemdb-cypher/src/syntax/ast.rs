@@ -24,8 +24,23 @@ pub struct Query {
     pub span: Span,
 }
 
+impl Query {
+    /// Clauses in reading order, including the body of a leading CALL.
+    pub fn read_clauses(&self) -> impl Iterator<Item = &Clause> {
+        self.clauses.iter().flat_map(|c| match c {
+            Clause::Subquery { clauses, .. } => clauses.as_slice(),
+            _ => std::slice::from_ref(c),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Clause {
+    /// A leading, uncorrelated read. Its RETURNs define the next clause's scope.
+    Subquery {
+        clauses: Vec<Clause>,
+        span: Span,
+    },
     Match(Match),
     Unwind(Unwind),
     With(Projection),

@@ -479,3 +479,23 @@ fn a_value_that_mixes_a_datetime_with_another_type_is_not_compared() {
     );
     assert_eq!(rows, vec![vec![Value::Integer(1)], vec![Value::Integer(2)]]);
 }
+
+#[test]
+fn a_call_union_compares_strings_derived_from_datetime_columns() {
+    let db = database(
+        ValueType::DateTime,
+        &["2026-01-31T09:30:00+00:00", "2026-01-31 09:30:00Z"],
+    );
+    let branch = "MATCH (e:E) RETURN toString(coalesce(e.at, 'none')) AS s";
+    let q = format!("CALL () {{ {branch} UNION {branch} }} RETURN s");
+    let plain = format!("{branch} UNION {branch}");
+    let all = format!("CALL () {{ {branch} UNION ALL {branch} }} RETURN s");
+    assert_eq!(db.cypher(&all, &[]).unwrap().to_values().len(), 4);
+    let expected = refusal(&db, &plain, &[]);
+    assert_eq!(refusal(&db, &q, &[]), expected);
+    let second = format!("CALL () {{ RETURN 'none' AS s UNION {branch} }} RETURN s");
+    assert_eq!(refusal(&db, &second, &[]), expected);
+    let rows = answer(&db, &q, &[]).0;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows, answer(&db, &plain, &[]).0);
+}

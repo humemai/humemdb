@@ -2786,6 +2786,7 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             | Clause::MergeRelationship { .. }
             | Clause::Set(_)
             | Clause::Delete { .. }
+            | Clause::Subquery(_)
             | Clause::Union { .. } => {}
         }
     }

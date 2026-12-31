@@ -505,6 +505,24 @@ impl<'p> Joined<'p> {
                     self.few.insert(alias);
                     return true;
                 }
+                // A CALL UNION projects each independently planned branch from its
+                // own derived table. A join to the union must not link the sources
+                // of different branches. Only a bound on every branch counts.
+                if let Plan::Union { inputs, .. } = input.as_ref()
+                    && inputs.iter().all(|branch| {
+                        matches!(branch, Plan::Project { input, .. } if matches!(**input, Plan::Derived { .. }))
+                    })
+                {
+                    for branch in inputs {
+                        let mut own = Joined::default();
+                        if !own.body(branch, m, &mut Vec::new()) || !own.all_found(m, false) {
+                            return false;
+                        }
+                    }
+                    self.sources.insert(alias, None);
+                    self.few.insert(alias);
+                    return true;
+                }
                 let mut columns = Vec::new();
                 let read = self.body(input, m, &mut columns);
                 self.relations.insert(alias, columns);

@@ -128,6 +128,34 @@ Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER 
 | `UNION` returns no nodes or relationships, also not in a list or a map (nor a value read from one that holds them) | refused: return their keys or properties, or use `UNION ALL` |
 | A node or relationship column of `UNION ALL` has the same properties in every part, as from one table | refused: return the properties |
 
+## Leading read subqueries
+
+Start a read with `CALL ()` to use the rows of another read. Only its returned names are visible outside the braces. Give each expression a name with `AS`. An empty result gives no rows to the next clause.
+
+```python
+result = conn.cypher(
+    """
+    CALL () {
+        MATCH (p:person) WHERE p.name STARTS WITH $prefix RETURN p
+        UNION
+        MATCH (p:person) WHERE p.name ENDS WITH $suffix RETURN p
+    }
+    RETURN p.name AS name ORDER BY name
+    """,
+    prefix="A",
+    suffix="a",
+)
+print(result.data())
+```
+
+```text
+[{'name': 'Ada'}, {'name': 'Alan'}]
+```
+
+Inside this call, `UNION` can compare nodes from the same single table by identity. Two nodes with identical properties stay distinct. `UNION ALL` keeps repeated rows. Each part must return the same named columns, with matching scalar types (integer, float, string, boolean, or null) or nodes from the same single table.
+
+Use one leading `CALL ()` in a read without an outer `UNION`. The subquery must end in `RETURN`. Imports, nested calls, `OPTIONAL CALL`, procedures inside the subquery, writes, and `IN TRANSACTIONS` are refused.
+
 ## Lists: comprehensions and list predicates
 
 A list comprehension builds a list from a list, in reads and in the values that a write sets. The elements keep their order and their type: `true` stays a boolean and `1.0` a float.
@@ -754,7 +782,7 @@ Not supported today:
 - A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), `allShortestPaths`, and returning a whole path or its lists for an unbounded walk or shortest path
 - Pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
-- `CALL { }` and `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`
+- Subqueries other than [a leading read with `CALL ()`](#leading-read-subqueries), `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`
 - A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`; `datetime({epochMillis: n})` and `datetime({epochSeconds: n})` are [built](dates.md#a-datetime-from-a-number-since-1970)), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values

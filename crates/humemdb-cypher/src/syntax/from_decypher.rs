@@ -390,8 +390,8 @@ fn part_span(p: &dq::SinglePartQuery) -> Span {
 
 fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
     match b {
-        dq::QueryBody::SingleQuery(s) => single(s, out),
-        dq::QueryBody::Composite(n) => composite(n, out),
+        dq::QueryBody::SingleQuery(s) => single(s, out, true),
+        dq::QueryBody::Composite(n) => composite(n, out, true),
         dq::QueryBody::Standalone(c) => {
             let items = match &c.yield_items {
                 Some(dpr::YieldSpec::Items(i)) => Some(i),
@@ -463,7 +463,7 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
 }
 
 /// `UNION`, `NEXT`, and `WHEN` around queries: of these only `UNION` is built, between reads.
-fn composite(n: &dq::NextStatement, out: &mut Vec<Clause>) -> R<()> {
+fn composite(n: &dq::NextStatement, out: &mut Vec<Clause>, outer: bool) -> R<()> {
     if let Some(d) = n.definitions.first() {
         return Err(Refusal::NotOpenCypher(
             "DEFINE FUNCTION and DEFINE PROCEDURE are Cypher 25, not openCypher",
@@ -471,7 +471,7 @@ fn composite(n: &dq::NextStatement, out: &mut Vec<Clause>) -> R<()> {
         ));
     }
     match n.parts.as_slice() {
-        [dq::RegularQuery::Union(u)] => union(u, out),
+        [dq::RegularQuery::Union(u)] => union(u, out, outer),
         [dq::RegularQuery::When(w)] => Err(Refusal::NotOpenCypher(
             "WHEN is Cypher 25, not openCypher; run the branch you want as its own query",
             sp(w.span),
@@ -484,9 +484,9 @@ fn composite(n: &dq::NextStatement, out: &mut Vec<Clause>) -> R<()> {
 }
 
 /// The parts of a `UNION`, with a [`Clause::Union`] between two of them.
-fn union(u: &dq::UnionQuery, out: &mut Vec<Clause>) -> R<()> {
+fn union(u: &dq::UnionQuery, out: &mut Vec<Clause>, outer: bool) -> R<()> {
     let start = out.len();
-    single(&u.single_query, out)?;
+    single(&u.single_query, out, outer && u.unions.is_empty())?;
     for next in &u.unions {
         if next.all != u.unions[0].all {
             return Err(Refusal::NotOpenCypher(
@@ -498,7 +498,7 @@ fn union(u: &dq::UnionQuery, out: &mut Vec<Clause>) -> R<()> {
             all: next.all,
             span: sp(next.span),
         });
-        single(&next.single_query, out)?;
+        single(&next.single_query, out, false)?;
     }
     let writes = out[start..].iter().any(|c| {
         matches!(
@@ -518,7 +518,7 @@ fn union(u: &dq::UnionQuery, out: &mut Vec<Clause>) -> R<()> {
     }
 }
 
-fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
+fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>, outer: bool) -> R<()> {
     if s.use_clause.is_some() {
         return Err(Refusal::NotOpenCypher(
             "USE is not openCypher; the mapping names the tables",
@@ -526,14 +526,14 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
         ));
     }
     match &s.kind {
-        dq::SingleQueryKind::SinglePart(p) => single_part(p, out),
+        dq::SingleQueryKind::SinglePart(p) => single_part(p, out, outer),
         dq::SingleQueryKind::Block(_) => Err(Refusal::NotOpenCypher(
             "a braced query is Cypher 25, not openCypher",
             Span::default(),
         )),
         dq::SingleQueryKind::MultiPart(m) => {
             for part in &m.parts {
-                clauses_of(&part.clauses, out)?;
+                clauses_of(&part.clauses, out, outer)?;
                 let w = &part.with;
                 if w.group_by.is_some() {
                     return Err(Refusal::NotOpenCypher(
@@ -552,19 +552,54 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
                     w.span,
                 )?));
             }
-            single_part(&m.final_part, out)
+            single_part(&m.final_part, out, outer)
         }
     }
 }
 
 /// The reading and writing clauses of one part of a query, up to its `WITH` or `RETURN`.
-fn clauses_of(clauses: &[dq::QueryClause], out: &mut Vec<Clause>) -> R<()> {
+fn clauses_of(clauses: &[dq::QueryClause], out: &mut Vec<Clause>, outer: bool) -> R<()> {
     let mut first_write: Option<usize> = None;
     for c in clauses {
         match c {
             dq::QueryClause::Annotation(a) => return Err(annotation(a)),
             dq::QueryClause::Reading(r) => {
-                let clause = reading(r)?;
+                let clause = match r {
+                    dq::ReadingClause::CallSubquery(c)
+                        if outer
+                            && out.is_empty()
+                            && !c.optional
+                            && c.in_transactions.is_none()
+                            && matches!(&c.scope, Some(dq::SubqueryScope::Variables(v)) if v.is_empty()) =>
+                    {
+                        let mut clauses = Vec::new();
+                        composite(&c.query, &mut clauses, false)?;
+                        if clauses
+                            .iter()
+                            .any(|c| writes_at(c).is_some() || matches!(c, Clause::Call(_)))
+                        {
+                            return Err(Refusal::Feature(
+                                "ext.call_subquery",
+                                sp(c.span),
+                                Some("use only reads ending in RETURN, without procedures"),
+                            ));
+                        }
+                        Clause::Subquery {
+                            clauses,
+                            span: sp(c.span),
+                        }
+                    }
+                    dq::ReadingClause::InQueryCall(c)
+                        if matches!(out.first(), Some(Clause::Subquery { .. })) =>
+                    {
+                        return Err(Refusal::Feature(
+                            "ext.call_subquery",
+                            sp(c.span),
+                            Some("use procedures in a separate read"),
+                        ));
+                    }
+                    _ => reading(r)?,
+                };
                 // Cypher 25 lets a read follow a write; the older grammar filed it with the
                 // reads before the write, which would run it first. Neither is built.
                 if let Some(first) = first_write.and_then(|at| out.get(at)).and_then(writes_at) {
@@ -577,6 +612,13 @@ fn clauses_of(clauses: &[dq::QueryClause], out: &mut Vec<Clause>) -> R<()> {
                 out.push(clause);
             }
             dq::QueryClause::Updating(u) => {
+                if let Some(Clause::Subquery { span, .. }) = out.first() {
+                    return Err(Refusal::Feature(
+                        "ext.call_subquery",
+                        *span,
+                        Some("use CALL () only in a read statement"),
+                    ));
+                }
                 first_write.get_or_insert(out.len());
                 out.push(write(u)?);
             }
@@ -585,8 +627,8 @@ fn clauses_of(clauses: &[dq::QueryClause], out: &mut Vec<Clause>) -> R<()> {
     Ok(())
 }
 
-fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
-    clauses_of(&p.clauses, out)?;
+fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>, outer: bool) -> R<()> {
+    clauses_of(&p.clauses, out, outer)?;
     match &p.body {
         dq::SinglePartBody::Return(r) => {
             if r.group_by.is_some() {

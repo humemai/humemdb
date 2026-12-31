@@ -126,6 +126,9 @@ impl<'a> Walk<'a> {
                 Some(ast::Properties::Map(entries)) => entries.as_slice(),
                 Some(ast::Properties::Parameter(_)) => return Err(None),
             };
+            if merge && entries.iter().any(|(_, v)| v.kind == ast::ExprKind::Null) {
+                return Err(None);
+            }
             let w = self.entry(&label.text, false);
             w.nodes += 1;
             if merge {
@@ -310,20 +313,21 @@ fn ours(m: &Mapping, table: &str) -> bool {
     m.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) && !m.listed.contains(table)
 }
 
-/// The label or type of the mapping that is `name` in any case.
+/// The label or type of the mapping that is `name`, or else one that is `name` in another case.
 fn known<'m>(m: &'m Mapping, name: &str, is_type: bool) -> Option<&'m str> {
-    if is_type {
+    let all: Vec<&str> = if is_type {
         m.relationships
             .iter()
             .map(|r| r.rel_type.as_str())
-            .find(|t| t.eq_ignore_ascii_case(name))
+            .collect()
     } else {
-        m.nodes
-            .iter()
-            .flat_map(|n| &n.labels)
-            .map(String::as_str)
-            .find(|l| l.eq_ignore_ascii_case(name))
-    }
+        let labels = m.nodes.iter().flat_map(|n| &n.labels);
+        labels.map(String::as_str).collect()
+    };
+    all.iter()
+        .find(|x| **x == name)
+        .or_else(|| all.iter().find(|x| x.eq_ignore_ascii_case(name)))
+        .copied()
 }
 
 /// The `ALTER TABLE` statements that add what `table` lacks of `w`.
@@ -496,6 +500,9 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
             }
             [i] => {
                 let n = &m.nodes[*i];
+                if w.merged.is_some() && n.key.len() != 1 {
+                    return Err(None);
+                }
                 alter(m, &n.table, &n.properties, w, &mut run)?;
                 let new_name = |k: &&str| !n.properties.iter().any(|p| p.name == *k);
                 let added = w
@@ -557,7 +564,7 @@ pub(crate) fn fix(m: &Mapping, tree: &ast::Query, refused: &str, first: &str) ->
 /// How to add a property to `table` when the statement does not name it: its key comes from a
 /// parameter.
 pub(crate) fn add_a_property(m: &Mapping, table: &str) -> String {
-    if m.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) {
+    let add = if m.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) {
         let tick = if plain(table) { "" } else { "`" };
         format!("ALTER TABLE {tick}{table}{tick} ADD <property> <type>")
     } else {
@@ -565,5 +572,10 @@ pub(crate) fn add_a_property(m: &Mapping, table: &str) -> String {
             "ALTER TABLE {} ADD COLUMN <property> <type> with conn.execute",
             quote(table)
         )
+    };
+    if m.listed.contains(table) {
+        format!("{add} and in the PROPERTIES of the property graph")
+    } else {
+        add
     }
 }

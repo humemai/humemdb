@@ -284,6 +284,32 @@ fn a_name_or_a_shape_that_sqlite_or_a_write_refuses() {
     );
 }
 
+#[test]
+fn a_merge_that_no_declaration_lets_through() {
+    said(
+        &[],
+        "MERGE (:Thing {email: null})",
+        "no node table has the label (:Thing)",
+    );
+    said(
+        &["CREATE NODE TABLE C(a INT64, b INT64, PRIMARY KEY (a, b))"],
+        "MERGE (:C {email: 'a'})",
+        "has no property email",
+    );
+}
+
+#[test]
+fn a_label_that_differs_from_another_only_by_case() {
+    check(
+        &[
+            "CREATE NODE TABLE P(id SERIAL, PRIMARY KEY (id))",
+            "CREATE TABLE u(id INTEGER PRIMARY KEY)",
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (u LABEL p, P)",
+        ],
+        "CREATE (:P {age: 1})",
+    );
+}
+
 const ROWS_P: &str = "CREATE (:P {id: 1})";
 
 #[test]

@@ -196,6 +196,31 @@ fn a_weight_without_a_minimum_fails_the_statement() {
 }
 
 #[test]
+fn a_text_weight_behind_a_cast_fails_the_statement() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY);
+         CREATE TABLE knows(k INTEGER PRIMARY KEY, src INTEGER REFERENCES person(id),
+                            dst INTEGER REFERENCES person(id), cost TEXT);
+         INSERT INTO person VALUES (1), (2), (3);
+         INSERT INTO knows(src, dst, cost) VALUES (3, 1, '3');",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                                DESTINATION KEY (dst) REFERENCES person (id)
+                                PROPERTIES (CAST(cost AS DOUBLE) AS weight))",
+        &[],
+    )
+    .unwrap();
+    let e = db
+        .cypher(COST, &[("a", Value::Integer(1)), ("b", Value::Integer(2))])
+        .expect_err("a text weight");
+    assert!(e.to_string().contains("not a finite number"), "{e}");
+}
+
+#[test]
 fn what_is_refused_says_what_to_write() {
     let db = example();
     let call = |args: &str, tail: &str| {

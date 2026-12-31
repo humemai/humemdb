@@ -143,11 +143,11 @@ Every relationship of a listed type that has both ends must have a finite, nonne
 ```sql
 SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', '<what is wrong and how to find the rows>'
 FROM <table>
-WHERE (<weight> IS NULL OR <weight> < 0 OR <weight> >= 9e999) AND <the columns of both ends> IS NOT NULL
+WHERE (<weight> IS NULL OR <weight> < 0 OR <weight> >= 9e999 OR <weight> >= '') AND <the columns of both ends> IS NOT NULL
 LIMIT 1
 ```
 
-A text and a blob sort above every number, so `>= 9e999` finds them with the infinite weights. A check while the search reads would not do. The search stops when it reaches the end, so it can miss a negative relationship further on and return a cost that is not the minimum: with `s→t` 1, `s→x` 2, and `x→t` -5 the loop gives 1, and the minimum is -3. And among nodes of equal cost, which one is expanded first would decide whether a statement fails. So one bad weight anywhere in a listed type fails the statement, also where no path goes. Without an index on the weight this reads the table once for each statement; with one it is three lookups. HumemDB does not make that index by itself.
+Every text and blob is at least `''`, also in a column of text that a property graph reads with a `CAST`, where the other bounds are compared as text. A check while the search reads would not do. The search stops when it reaches the end, so it can miss a negative relationship further on and return a cost that is not the minimum: with `s→t` 1, `s→x` 2, and `x→t` -5 the loop gives 1, and the minimum is -3. And among nodes of equal cost, which one is expanded first would decide whether a statement fails. So one bad weight anywhere in a listed type fails the statement, also where no path goes. Without an index on the weight this reads the table once for each statement; with one it is three lookups. HumemDB does not make that index by itself.
 
 The check step over 100,000 relationships:
 

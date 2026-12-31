@@ -87,7 +87,6 @@ where
     let mut reached: Vec<(N, f64, bool)> = vec![(start.clone(), 0.0, false)];
     let mut numbers: HashMap<N, usize> = HashMap::from([(start, 0)]);
     let mut queue = BinaryHeap::from([Reverse((Cost(0.0), 0))]);
-    let mut found: Vec<(N, f64)> = Vec::new();
     while let Some(Reverse((Cost(cost), at))) = queue.pop() {
         if reached[at].2 {
             continue;
@@ -102,18 +101,15 @@ where
         }
         let node = reached[at].0.clone();
         let mut bad = false;
-        found.clear();
+        // each relationship is taken as it is read, so that a node with many holds none of them
         neighbours(&node, &mut |next, weight| {
-            bad |= !(weight.is_finite() && weight >= 0.0);
-            found.push((next, weight));
-        })?;
-        if bad {
-            return Err(BadWeight::Relationship.into());
-        }
-        for (next, weight) in found.drain(..) {
+            if !(weight.is_finite() && weight >= 0.0) {
+                bad = true;
+                return;
+            }
             let total = cost + weight;
             let number = match numbers.get(&next) {
-                Some(&n) if reached[n].2 || total >= reached[n].1 => continue,
+                Some(&n) if reached[n].2 || total >= reached[n].1 => return,
                 Some(&n) => {
                     reached[n].1 = total;
                     n
@@ -125,6 +121,9 @@ where
                 }
             };
             queue.push(Reverse((Cost(total), number)));
+        })?;
+        if bad {
+            return Err(BadWeight::Relationship.into());
         }
     }
     Ok(None)

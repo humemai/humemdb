@@ -115,10 +115,11 @@ impl Planner<'_> {
 }
 
 /// One weight that no minimum can be taken over, anywhere in the table, fails the statement: the
-/// search stops at the end, and would miss one past it. Text and blobs sort above every number.
+/// search stops at the end, and would miss one past it. Every text and blob is at least `''`,
+/// also in a column of text, where the bounds are compared as text.
 fn weight_check(e: &ReachEdge, weight: &str) -> String {
     let (table, w) = (quote(&e.table), quote(weight));
-    let bad = format!("{w} IS NULL OR {w} < 0 OR {w} >= 9e999");
+    let bad = format!("{w} IS NULL OR {w} < 0 OR {w} >= 9e999 OR {w} >= ''");
     // the same text in both directions, so that a table is checked once
     let columns: BTreeSet<&String> = e.from.iter().chain(&e.to).collect();
     let ends = columns

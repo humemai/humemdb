@@ -1,16 +1,19 @@
 //! The plan of `CALL apoc.algo.dijkstra` (#1179): the check of the weights before the search, and
 //! the search as a table function of each row.
 
+use std::collections::BTreeSet;
+
 use super::{
     Layout, Plan, Planner, ReachEdge, SEARCH_FAILED, SExpr, SqlFn, col, eq, key_column, sql_text,
 };
 use crate::Error;
-use crate::dijkstra::MAX_KEY;
 use crate::render::quote;
 use crate::resolve::Dijkstra;
 
 const MAPPING_FIX: &str = "apoc.algo.dijkstra follows relationships that hold the whole key of both node tables under a reference the database enforces, and the columns of those keys compare as they are: declare the relationship with CREATE REL TABLE, or with a foreign key to the primary key, and declare each reference column with the type of the key that it references";
-const KEY_FIX: &str = "apoc.algo.dijkstra takes node tables with a key of at most 16 columns: give the table a shorter key";
+/// The most `SELECT`s of one compound statement, as SQLite's default has it.
+const MAX_STEPS: usize = 500;
+const STEPS_FIX: &str = "list fewer relationship types in apoc.algo.dijkstra: it follows at most 500 pairs of a relationship table and a direction";
 
 /// The relationships that a search can take, and where their weights are.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,8 +29,8 @@ impl Planner<'_> {
         let Some((edges, width)) = self.reach_edges(d.start, d.end, &d.choices) else {
             return Err(self.refuse("read.call.apoc", MAPPING_FIX));
         };
-        if width > MAX_KEY {
-            return Err(self.refuse("read.call.apoc", KEY_FIX));
+        if edges.len() > MAX_STEPS {
+            return Err(self.refuse("read.call.apoc", STEPS_FIX));
         }
         let edges: Vec<(ReachEdge, String)> = edges
             .into_iter()
@@ -116,10 +119,10 @@ impl Planner<'_> {
 fn weight_check(e: &ReachEdge, weight: &str) -> String {
     let (table, w) = (quote(&e.table), quote(weight));
     let bad = format!("{w} IS NULL OR {w} < 0 OR {w} >= 9e999");
-    let ends = e
-        .from
-        .iter()
-        .chain(&e.to)
+    // the same text in both directions, so that a table is checked once
+    let columns: BTreeSet<&String> = e.from.iter().chain(&e.to).collect();
+    let ends = columns
+        .into_iter()
         .map(|c| format!("{} IS NOT NULL", quote(c)))
         .collect::<Vec<_>>()
         .join(" AND ");

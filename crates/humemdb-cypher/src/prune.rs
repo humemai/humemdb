@@ -220,7 +220,9 @@ pub(crate) fn widest_join(plan: &mut Plan) -> usize {
         match p {
             Plan::Unit => 0,
             Plan::Scan { .. } => 1,
-            Plan::Expand { input, .. } | Plan::Unwind { input, .. } => width(input) + 1,
+            Plan::Expand { input, .. }
+            | Plan::Unwind { input, .. }
+            | Plan::Cheapest { input, .. } => width(input) + 1,
             // a right side with conditions of its own is rendered as one derived table
             Plan::Join { left, right, .. } => {
                 width(left)

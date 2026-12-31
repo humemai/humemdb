@@ -475,15 +475,88 @@ fn a_check_and_a_time_limit_stop_a_running_search() {
 fn the_function_takes_no_statement_that_writes_and_no_view() {
     let db = example();
     for statement in ["COMMIT", "DELETE FROM knows", "SELECT 1"] {
-        let q = format!("SELECT * FROM humemdb_cheapest('{statement}', 0, 1, 0, 2)");
+        let q = format!(
+            "SELECT * FROM humemdb_cheapest('{statement}', humemdb_state(0, 1), humemdb_state(0, 2))"
+        );
         let e = db.query(&q, &[]).expect_err(statement);
         assert!(e.to_string().contains("humemdb_cheapest"), "{e}");
     }
     db.execute_batch(
-        "CREATE VIEW v AS SELECT * FROM humemdb_cheapest('SELECT 0, 1, 1 WHERE 0', 0, 1, 0, 2)",
+        "CREATE VIEW v AS SELECT * FROM humemdb_cheapest('SELECT 0, 1, 1 WHERE 0', NULL, NULL)",
     )
     .ok();
     assert!(db.query("SELECT * FROM v", &[]).is_err());
+}
+
+#[test]
+fn a_key_of_many_columns() {
+    let db = Database::open_in_memory().unwrap();
+    let columns: Vec<String> = (1..=9).map(|i| format!("k{i}")).collect();
+    let list = |p: &str| {
+        columns
+            .iter()
+            .map(|c| format!("{p}{c}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (keys, src, dst) = (list(""), list("s"), list("d"));
+    let typed = |p: &str| list(p).replace(", ", " INTEGER, ") + " INTEGER";
+    let ones = |last: u8| format!("1, 1, 1, 1, 1, 1, 1, 1, {last}");
+    db.execute_batch(&format!(
+        "CREATE TABLE n({}, PRIMARY KEY ({keys}));
+         CREATE TABLE e(k INTEGER PRIMARY KEY, {}, {}, w REAL,
+             FOREIGN KEY ({src}) REFERENCES n, FOREIGN KEY ({dst}) REFERENCES n);
+         INSERT INTO n VALUES ({}), ({});
+         INSERT INTO e({src}, {dst}, w) VALUES ({}, {}, 4);",
+        typed(""),
+        typed("s"),
+        typed("d"),
+        ones(1),
+        ones(2),
+        ones(1),
+        ones(2)
+    ))
+    .unwrap();
+    db.execute(
+        &format!(
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (n)
+             EDGE TABLES (e SOURCE KEY ({src}) REFERENCES n ({keys})
+                            DESTINATION KEY ({dst}) REFERENCES n ({keys}))"
+        ),
+        &[],
+    )
+    .unwrap();
+    let q = "MATCH (a:n), (b:n) CALL apoc.algo.dijkstra(a, b, 'e>', 'w') YIELD weight \
+             RETURN weight ORDER BY weight";
+    let row = |w| vec![Value::Real(w)];
+    assert_eq!(values(&db, q), [row(0.0), row(0.0), row(4.0)]);
+}
+
+#[test]
+fn a_statement_too_wide_for_sqlite_is_refused() {
+    let db = example();
+    let calls: String = (0..70)
+        .map(|i| format!("CALL apoc.algo.dijkstra(a, b, 'knows>', 'weight') YIELD weight AS w{i} "))
+        .collect();
+    let q = format!("MATCH (a:person {{id: 1}}), (b:person {{id: 2}}) {calls}RETURN w0");
+    let e = db.cypher(&q, &[]).unwrap_err();
+    assert_eq!(e.code(), "refused", "{e}");
+}
+
+#[test]
+fn a_type_that_only_the_open_graph_holds_is_refused_as_for_a_shortest_path() {
+    let mut options = Options::default();
+    options.open_graph = true;
+    let db = Database::open_in_memory_with(options).unwrap();
+    db.cypher("CREATE (:P {id: 1})-[:owes {weight: 2}]->(:P {id: 2})", &[])
+        .unwrap();
+    let q = "MATCH (a:P {id: 1}), (b:P {id: 2}) \
+             CALL apoc.algo.dijkstra(a, b, 'owes>', 'weight') YIELD weight RETURN weight";
+    let e = db
+        .cypher(q, &[])
+        .expect_err("no answer without the relationship");
+    assert_eq!(e.code(), "refused", "{e}");
+    assert!(e.to_string().contains("is in the open graph"), "{e}");
 }
 
 #[cfg(feature = "analytics")]

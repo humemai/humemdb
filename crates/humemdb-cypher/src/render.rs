@@ -572,12 +572,18 @@ impl Renderer {
         } else {
             steps.join(" UNION ALL ")
         };
-        let args: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
+        let states: Vec<String> = args
+            .chunks(n.width + 1)
+            .map(|state| {
+                let values: Vec<String> = state.iter().map(|a| self.expr(a)).collect();
+                format!("{}({})", crate::dijkstra::STATE, values.join(", "))
+            })
+            .collect();
         format!(
             "{}('{}', {}) AS {}",
             crate::dijkstra::FUNCTION,
             neighbours.replace('\'', "''"),
-            args.join(", "),
+            states.join(", "),
             quote(alias)
         )
     }

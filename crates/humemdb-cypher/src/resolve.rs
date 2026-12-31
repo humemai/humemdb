@@ -21,6 +21,7 @@ pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
 
 mod dijkstra;
 pub use dijkstra::Dijkstra;
+pub(crate) use dijkstra::types as procedure_types;
 
 /// An index into [`Bound::vars`].
 pub type VarId = usize;

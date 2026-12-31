@@ -16,7 +16,7 @@ humemdb-vector-form = { path = "../humemdb-vector-form", version = "0" }
 decypher = { version = "=0.7.1", default-features = false }
 # The table function of `apoc.algo.dijkstra` (feature `sqlite`). The same pin as crates/humemdb,
 # moved with it.
-rusqlite = { version = "=0.44.0", features = ["vtab"], optional = true }
+rusqlite = { version = "=0.44.0", features = ["functions", "vtab"], optional = true }
 
 [features]
 # `dijkstra::register`, which puts the search of `apoc.algo.dijkstra` on a connection.

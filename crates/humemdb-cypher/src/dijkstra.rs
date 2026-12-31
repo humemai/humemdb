@@ -14,18 +14,18 @@ mod sqlite;
 #[cfg(feature = "sqlite")]
 pub use sqlite::register;
 
-/// The table-valued function that runs the search:
-/// `humemdb_cheapest(neighbour_sql, t, k1, .., kN, t, k1, .., kN)`, the statement that gives the
-/// relationships out of a node, the state of the start, and the state of the end. A state is the
-/// node table `t` and the key of the node. It has one row, `weight`, or none when the end is not
-/// reached.
+/// The table-valued function that runs the search: `humemdb_cheapest(neighbour_sql, start, end)`,
+/// the statement that gives the relationships out of a node, and the states of the two ends, each
+/// made by [`STATE`]. It has one row, `weight`, or none when the end is not reached.
 ///
 /// `neighbour_sql` reads the state in `?1 .. ?N+1` and gives, for each relationship out of it,
 /// the state at its other end and its weight: `N + 2` columns.
 pub const FUNCTION: &str = "humemdb_cheapest";
 
-/// The most key columns a node table of a search can have.
-pub const MAX_KEY: usize = 16;
+/// The function that makes a state one value, `humemdb_state(t, k1, .., kN)`: the node table `t`
+/// and the key of the node. It is null when `t` or `k1` is, as for a node that the row does not
+/// hold.
+pub const STATE: &str = "humemdb_state";
 
 /// A weight that no minimum can be taken over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -32,7 +32,7 @@ const DEFAULT_FIX: &str = "leave out the default weight and the number of paths:
 const PATH_FIX: &str = "YIELD weight alone: the path of a minimum is not built yet (#1179)";
 
 /// The types of `'T>|<U|V'`, each with whether it is followed and whether it is gone against.
-fn types(text: &str) -> Option<Vec<(&str, bool, bool)>> {
+pub(crate) fn types(text: &str) -> Option<Vec<(&str, bool, bool)>> {
     text.split('|')
         .map(|part| {
             let (name, out, back) = if let Some(name) = part.strip_prefix('<') {
@@ -153,6 +153,15 @@ impl Resolver<'_> {
                     continue;
                 }
                 known = true;
+                if self.m.open_kind(i).is_some() {
+                    return Err(self.refuse_with(
+                        FEATURE,
+                        span,
+                        format!(
+                            "the relationship type {name} is in the open graph, whose weights the search does not read: declare a table for it with CREATE REL TABLE, with the weight as a column"
+                        ),
+                    ));
+                }
                 let fault = match s.properties.iter().find(|p| p.name == property) {
                     None => Some("has no property"),
                     Some(p) => (!matches!(

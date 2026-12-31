@@ -4,22 +4,37 @@ use std::borrow::Cow;
 use std::ffi::{CStr, c_int};
 use std::marker::PhantomData;
 
-use rusqlite::types::{Value, ValueRef};
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::ValueRef;
 use rusqlite::vtab::{
     Context, Filters, IndexConstraintOp, IndexInfo, Module, VTab, VTabConfig, VTabConnection,
     VTabCursor,
 };
 use rusqlite::{Connection, Error, Result, ffi};
 
-use super::{BadWeight, FUNCTION, MAX_KEY, cheapest};
+use super::{BadWeight, FUNCTION, STATE, cheapest};
 
-/// The arguments of the widest search: the statement, and two states.
-const ARGUMENTS: usize = 1 + 2 * (1 + MAX_KEY);
+/// The statement, the start, and the end.
+const ARGUMENTS: usize = 3;
 
-/// Put [`FUNCTION`] on a connection. It reads only, on that connection, so it sees the open
-/// transaction. A view or a trigger cannot call it.
+/// Put [`FUNCTION`] and [`STATE`] on a connection. The search reads only, on that connection, so
+/// it sees the open transaction. A view or a trigger cannot call it.
 pub fn register(conn: &Connection) -> Result<()> {
     const MODULE: Module<Table> = Module::eponymous_only_module();
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_INNOCUOUS;
+    conn.create_scalar_function(STATE, -1, flags, |ctx| {
+        // a node that the row does not hold, as after an OPTIONAL MATCH that found nothing
+        if ctx.len() < 2 || (0..2).any(|i| ctx.get_raw(i) == ValueRef::Null) {
+            return Ok(None);
+        }
+        let mut state = Vec::new();
+        for i in 0..ctx.len() {
+            Key::of(ctx.get_raw(i)).write(&mut state);
+        }
+        Ok(Some(state))
+    })?;
     conn.create_module(FUNCTION, &MODULE, None)
 }
 
@@ -49,10 +64,9 @@ unsafe impl VTab for Table {
         db.config(VTabConfig::DirectOnly)?;
         // SAFETY: the handle is kept for the life of the table, which is the connection's
         let db = unsafe { db.handle() };
-        let hidden: String = (0..ARGUMENTS).map(|i| format!(", a{i} HIDDEN")).collect();
-        let columns = std::ffi::CString::new(format!("CREATE TABLE x(weight REAL{hidden})"))?;
+        let columns = c"CREATE TABLE x(weight REAL, statement HIDDEN, start HIDDEN, stop HIDDEN)";
         Ok((
-            Cow::Owned(columns),
+            Cow::Borrowed(columns),
             Self {
                 base: ffi::sqlite3_vtab::default(),
                 db,
@@ -76,9 +90,7 @@ unsafe impl VTab for Table {
                 found[at] = Some(i);
             }
         }
-        let given = found.iter().take_while(|f| f.is_some()).count();
-        // the statement, and two states of a table number and a key each
-        if given < 5 || given % 2 == 0 || found[given..].iter().any(Option::is_some) {
+        if found.iter().any(Option::is_none) {
             return Err(failed(format!(
                 "{FUNCTION} takes a statement, the state of the start, and the state of the end"
             )));
@@ -138,6 +150,40 @@ impl Key {
         }
     }
 
+    /// Append the value to a state: its type, its length, and its bytes.
+    fn write(&self, state: &mut Vec<u8>) {
+        let (of, bytes): (u8, Vec<u8>) = match self {
+            Self::Null => (0, Vec::new()),
+            Self::Integer(i) => (1, i.to_le_bytes().to_vec()),
+            Self::Real(r) => (2, r.to_le_bytes().to_vec()),
+            Self::Text(t) => (3, t.clone()),
+            Self::Blob(b) => (4, b.clone()),
+        };
+        state.push(of);
+        state.extend((bytes.len() as u64).to_le_bytes());
+        state.extend(bytes);
+    }
+
+    /// The values of a state, or `None` when `state` is not one.
+    fn read(mut state: &[u8]) -> Option<Vec<Self>> {
+        let mut out = Vec::new();
+        while let Some((&of, rest)) = state.split_first() {
+            let (length, rest) = rest.split_first_chunk::<8>()?;
+            let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
+            let (bytes, rest) = rest.split_at_checked(length)?;
+            out.push(match of {
+                0 => Self::Null,
+                1 => Self::Integer(i64::from_le_bytes(bytes.try_into().ok()?)),
+                2 => Self::Real(u64::from_le_bytes(bytes.try_into().ok()?)),
+                3 => Self::Text(bytes.to_vec()),
+                4 => Self::Blob(bytes.to_vec()),
+                _ => return None,
+            });
+            state = rest;
+        }
+        Some(out)
+    }
+
     fn value(&self) -> ValueRef<'_> {
         match self {
             Self::Null => ValueRef::Null,
@@ -193,23 +239,25 @@ fn search(conn: &Connection, sql: &str, start: Vec<Key>, end: &[Key]) -> Result<
 unsafe impl VTabCursor for Cursor<'_> {
     fn filter(&mut self, _: c_int, _: Option<&CStr>, args: &Filters<'_>) -> Result<()> {
         self.weight = None;
-        let values: Vec<Value> = (0..args.len())
-            .map(|i| args.get(i))
-            .collect::<Result<_>>()?;
-        let Some(Value::Text(sql)) = values.first() else {
-            return Err(failed(format!("{FUNCTION}: the statement is a text")));
-        };
-        let state = |v: &[Value]| -> Vec<Key> { v.iter().map(|v| Key::of(v.into())).collect() };
-        let half = (values.len() - 1) / 2;
-        let (start, end) = (state(&values[1..=half]), state(&values[1 + half..]));
-        // a node that the row does not hold, as after an OPTIONAL MATCH that found nothing
-        if [&start, &end].iter().any(|s| s[..2].contains(&Key::Null)) {
+        let sql: String = args.get(0)?;
+        let start: Option<Vec<u8>> = args.get(1)?;
+        let end: Option<Vec<u8>> = args.get(2)?;
+        // a null state is a node that the row does not hold
+        let (Some(start), Some(end)) = (start, end) else {
             return Ok(());
+        };
+        let (Some(start), Some(end)) = (Key::read(&start), Key::read(&end)) else {
+            return Err(failed(format!("{FUNCTION}: a state is made by {STATE}")));
+        };
+        if start.is_empty() || start.len() != end.len() {
+            return Err(failed(format!(
+                "{FUNCTION}: the two states have the same number of values"
+            )));
         }
         // SAFETY: the cursor lives no longer than its table (`'vtab`), and the handle is the
         // connection that runs this statement
         let conn = unsafe { Connection::from_handle(self.db)? };
-        self.weight = search(&conn, sql, start, &end)?;
+        self.weight = search(&conn, &sql, start, &end)?;
         Ok(())
     }
 

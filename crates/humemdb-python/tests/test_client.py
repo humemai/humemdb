@@ -1011,6 +1011,11 @@ def test_failed_snapshot_rollback_preserves_the_original_exception(remote, runni
         with remote.transaction(read_only=True):
             raise ValueError("original")
     assert "snapshot expired" in exc.value.__notes__[0]
+    original = ValueError("refuses notes")
+    original.__notes__ = ()
+    with pytest.raises(ValueError) as caught, remote.transaction(read_only=True):
+        raise original
+    assert caught.value is original
     assert not remote.in_transaction
 
     async def run():
@@ -1021,6 +1026,13 @@ def test_failed_snapshot_rollback_preserves_the_original_exception(remote, runni
                     raise asyncio.CancelledError
         # A cancelled caller returns before cleanup. Closing waits for its result.
         assert "snapshot expired" in cancelled.value.__notes__[0]
+
+        async with asyncio.timeout(5), humemdb.connect_async(running.url, token=running.token) as conn:
+            monkeypatch.setattr(conn._connection, "_end_read", failed)
+            with pytest.raises(ValueError) as caught:
+                async with conn.transaction(read_only=True):
+                    raise original
+            assert caught.value is original
 
     asyncio.run(run())
 

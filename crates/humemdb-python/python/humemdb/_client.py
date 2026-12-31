@@ -1006,7 +1006,8 @@ class RemoteConnection:
                 try:
                     self._end_read(transaction, False)
                 except Exception as error:
-                    original.add_note(f"Could not confirm snapshot rollback: {error}")
+                    with contextlib.suppress(Exception):
+                        original.add_note(f"Could not confirm snapshot rollback: {error}")
                 raise
             else:
                 self._end_read(transaction, True)

@@ -258,9 +258,11 @@ class AsyncConnection:
             # A shutdown may cancel every task before a new cleanup task even starts.
             # Chain the requests directly so close() can still wait for the reply.
             def failed(error):
-                if original is not None and error is not original:
-                    original.add_note(f"Could not confirm snapshot rollback: {error}")
+                # Attaching a note to a user exception can itself fail.
                 finish(error)
+                if original is not None and error is not original:
+                    with contextlib.suppress(Exception):
+                        original.add_note(f"Could not confirm snapshot rollback: {error}")
 
             def ended(reply):
                 try:

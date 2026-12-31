@@ -64,3 +64,26 @@ fn a_parameter_that_nothing_reads_is_not_bound() {
         assert_eq!(ids(&db, q, &params), vec![vec![want.clone()]], "{q}");
     }
 }
+
+/// Only the value that is picked has to be a number: a null in another branch is no reason to drop the row.
+#[test]
+fn a_null_in_a_branch_that_is_not_picked_drops_no_row() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE event(id INTEGER PRIMARY KEY, day TEXT, n INTEGER);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (event LABEL event PROPERTIES (id, n, CAST(day AS DATE) AS day));
+         INSERT INTO event VALUES (1, '2026-03-01', NULL), (2, NULL, 2030), (3, NULL, NULL), (4, '1999-01-01', 2030);",
+    )
+    .unwrap();
+    for (filter, want) in [
+        ("coalesce(e.day.year, e.n) > 2000", &[1, 2][..]),
+        (
+            "CASE WHEN e.id = 1 THEN 2026 ELSE e.n END > 2000",
+            &[1, 2, 4],
+        ),
+    ] {
+        let q = format!("MATCH (e:event) WHERE {filter} RETURN e.id AS id ORDER BY id");
+        let want: Vec<Vec<Value>> = want.iter().map(|i| vec![Value::Integer(*i)]).collect();
+        assert_eq!(ids(&db, &q, &[]), want, "{q}");
+    }
+}

@@ -157,8 +157,10 @@ edges = [(1, 2, 1), (1, 3, 2), (3, 2, -5)]
 db = Db(edges)
 print(f"A negative weight past the end: the loop gives {db.run('loop', 1, 2)[0]}, Bellman-Ford {brute(edges, 1, 2)}.\n")
 
-# the test that runs before the search, on 100,000 relationships, without and with an index
-check = "SELECT 1 FROM e WHERE w < 0 LIMIT 1"
+# the test that runs before the search, on 100,000 relationships, without and with an index. A
+# text and a blob sort above every number, so `w >= 9e999` finds them with the infinite weights
+BAD = "(w IS NULL OR w < 0 OR w >= 9e999) AND src IS NOT NULL AND dst IS NOT NULL"
+check = f"SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', 'bad weight' FROM e WHERE {BAD} LIMIT 1"
 db = Db([(i, i + 1, 1) for i in range(100_000)])
 rows = []
 for label in ("no index on the weight", "index on the weight"):
@@ -167,9 +169,24 @@ for label in ("no index on the weight", "index on the weight"):
     plan = "; ".join(r[3] for r in db.db.execute("EXPLAIN QUERY PLAN " + check))
     db.steps = 0
     found = db.one(check, ())
-    rows.append([label, f"{db.steps:,}", plan, "none" if found is None else found])
-print(f"The test `{check}` over 100,000 relationships:\n")
-table(["", "VM instructions", "plan", "negative weights"], rows)
+    rows.append([label, f"{db.steps:,}", plan, "none" if found is None else "found"])
+print("The check step over 100,000 relationships:\n")
+table(["", "VM instructions", "plan", "bad weights"], rows)
+
+rows = []
+for label, src, w in [
+    ("null", 1, None),
+    ("negative", 1, -1),
+    ("infinite", 1, float("inf")),
+    ("text", 1, "abc"),
+    ("blob", 1, b"1"),
+    ("zero", 1, 0),
+    ("negative, a row with no start", None, -1),
+]:
+    db = Db([(src, 2, w)])
+    rows.append([label, "no" if db.one(check, ()) is None else "yes"])
+print("What the check step stops:\n")
+table(["weight", "stopped"], rows)
 
 # random graphs with zero weights, self loops, parallel relationships, and cycles
 rng = random.Random(1179)

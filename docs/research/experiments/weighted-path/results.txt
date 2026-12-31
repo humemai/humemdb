@@ -39,12 +39,24 @@ The example of the issue (direct 9, through node 3 2):
 
 A negative weight past the end: the loop gives 1, Bellman-Ford -3.
 
-The test `SELECT 1 FROM e WHERE w < 0 LIMIT 1` over 100,000 relationships:
+The check step over 100,000 relationships:
 
-|  | VM instructions | plan | negative weights |
+|  | VM instructions | plan | bad weights |
 |---|---|---|---|
-| no index on the weight | 300,008 | SCAN e | none |
-| index on the weight | 10 | SEARCH e USING COVERING INDEX e_w (w<?) | none |
+| no index on the weight | 700,011 | SEARCH e USING COVERING INDEX e_src (src>?) | none |
+| index on the weight | 20 | MULTI-INDEX OR; INDEX 1; SEARCH e USING INDEX e_w (w=?); INDEX 2; SEARCH e USING INDEX e_w (w<?); INDEX 3; SEARCH e USING INDEX e_w (w>?) | none |
+
+What the check step stops:
+
+| weight | stopped |
+|---|---|
+| null | yes |
+| negative | yes |
+| infinite | yes |
+| text | yes |
+| blob | yes |
+| zero | no |
+| negative, a row with no start | no |
 
 400 random graphs, 1783 pairs, against Bellman-Ford (walks and node_cost on reachable pairs only):
 

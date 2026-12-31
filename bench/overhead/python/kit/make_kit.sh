@@ -32,10 +32,11 @@ done
 audit="$commit:bench/overhead/python/audit.py"
 operations=$(git -C "$repo" show "$audit" | sed -n '/^OPS = {/,/^}/s/^ *"\([a-z0-9]*\)": op_.*/\1/p' | paste -sd, -)
 [ -n "$operations" ] || { echo "no operations found in audit.py of $commit" >&2; exit 2; }
-# The server and stdio forwarder are opt-in. Older wheels may lack them.
+# Date comparisons, the server, and the stdio forwarder need newer wheels.
 defaults=",$operations,"
 defaults=${defaults/,http,/,}
 defaults=${defaults/,mcp,/,}
+defaults=${defaults/,dates,/,}
 defaults=${defaults#,}
 only=${requested:-${defaults%,}}
 [[ -n $only ]] || { echo "no embedded operations found" >&2; exit 2; }

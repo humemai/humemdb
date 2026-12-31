@@ -427,3 +427,162 @@ fn a_map_of_on_match_props_sets_keys_of_the_open_graph_as_set_plus_does() {
     assert_eq!(counters.counters.unwrap().properties_set, 3);
     assert_eq!(sql(&db, props), [r#"{"b":true,"id":1,"c":[1,2]}"#]);
 }
+
+const TYPED: &str = "MERGE (a:__Entity__ {id: 'a'}) MERGE (b:__Entity__ {id: 'b'}) WITH a, b
+    UNWIND $rows AS row
+    CALL apoc.merge.relationship(a, row.type, {since: 1}, {}, b) YIELD rel RETURN count(*)";
+
+#[test]
+fn a_table_that_cannot_take_the_call_refuses_its_own_rows_only() {
+    let db = declared();
+    let rows = |t: &str| serde_json::json!({"rows": [{"type": t}]});
+    // `likes` has no property `since`
+    ok(&db, TYPED, rows("KNOWS"));
+    fails(&db, TYPED, rows("LIKES"), "of the type LIKES");
+    assert_eq!(sql(&db, "SELECT count(*) FROM knows"), ["1"]);
+    assert_eq!(sql(&db, "SELECT count(*) FROM likes"), ["0"]);
+
+    // a table that only the write refuses: two key columns, and a map of each row
+    let db = database(
+        &format!(
+            "{SCHEMA}
+             CREATE TABLE met(s TEXT REFERENCES entity(id), t TEXT REFERENCES entity(id),
+                 PRIMARY KEY (s, t));"
+        ),
+        &GRAPH.replace(
+            "EDGE TABLES (",
+            "EDGE TABLES (met SOURCE KEY (s) REFERENCES entity (id)
+                 DESTINATION KEY (t) REFERENCES entity (id) LABEL MET NO PROPERTIES,",
+        ),
+    );
+    let q = corpus("langchain-neo4j._get_rel_import_query.52");
+    let data = |t: &str| serde_json::json!({"data": [{"source": "a", "target": "b", "type": t, "properties": {}}]});
+    ok(&db, &q, data("KNOWS"));
+    fails(&db, &q, data("MET"), "of the type MET");
+    assert_eq!(sql(&db, "SELECT count(*) FROM knows"), ["1"]);
+}
+
+#[test]
+fn a_type_is_a_string_and_nothing_that_is_stored_like_one() {
+    let db = open();
+    let rows = |t: serde_json::Value| serde_json::json!({"rows": [{"type": t}]});
+    for t in [
+        serde_json::json!(["KNOWS"]),
+        serde_json::json!({"a": 1}),
+        serde_json::json!(true),
+    ] {
+        fails(&db, TYPED, rows(t), "non-empty string");
+    }
+    fails(
+        &db,
+        "MATCH (a:__Entity__), (b:__Entity__)
+         CALL apoc.merge.relationship(a, ['KNOWS'], {}, {}, b) YIELD rel RETURN count(*)",
+        serde_json::json!({}),
+        "string on every row",
+    );
+}
+
+#[test]
+fn on_match_props_do_not_change_what_identifies_the_relationship() {
+    let db = declared();
+    fails(
+        &db,
+        "MATCH (a:__Entity__), (b:__Entity__)
+         CALL apoc.merge.relationship(a, 'KNOWS', {since: 1}, {}, b, {since: 2}) YIELD rel
+         RETURN count(*)",
+        serde_json::json!({}),
+        "identProps",
+    );
+}
+
+#[test]
+fn a_later_call_does_not_read_a_type_that_an_earlier_one_changes() {
+    let db = declared();
+    ok(
+        &db,
+        "CREATE (:__Entity__ {id: 'a'})-[:KNOWS {note: 'LIKES'}]->(:__Entity__ {id: 'b'})",
+        serde_json::json!({}),
+    );
+    fails(
+        &db,
+        "MATCH (a:__Entity__ {id: 'a'})-[r:KNOWS]->(b)
+         CALL apoc.merge.relationship(a, 'KNOWS', {}, {}, b, {note: 'x'}) YIELD rel AS first
+         CALL apoc.merge.relationship(a, r.note, {}, {}, b) YIELD rel RETURN count(*)",
+        serde_json::json!({}),
+        "after a SET",
+    );
+}
+
+#[test]
+fn a_connection_without_the_open_graph_still_writes_declared_tables() {
+    let path = std::env::temp_dir().join(format!("apoc-merge-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let db = Database::open_with(&path, Options::default().with_open_graph(true)).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute(GRAPH, &[]).unwrap();
+    ok(&db, "CREATE (:X)-[:Y]->(:X)", serde_json::json!({}));
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    ok(&db, TYPED, serde_json::json!({"rows": [{"type": "KNOWS"}]}));
+    fails(
+        &db,
+        TYPED,
+        serde_json::json!({"rows": [{"type": "Y"}]}),
+        "open_graph=True",
+    );
+    drop(db);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn what_a_trigger_changes_in_a_map_is_refused() {
+    let db = declared();
+    db.execute_batch(
+        "CREATE TRIGGER t AFTER INSERT ON knows BEGIN
+             UPDATE knows SET why = 'other' WHERE k = new.k; END;",
+    )
+    .unwrap();
+    fails(
+        &db,
+        "MERGE (a:__Entity__ {id: 'a'}) MERGE (b:__Entity__ {id: 'b'}) WITH a, b
+         UNWIND $rows AS row
+         CALL apoc.merge.relationship(a, 'KNOWS', {}, row.made, b, row.seen) YIELD rel
+         RETURN count(*)",
+        serde_json::json!({"rows": [{"made": {"why": "w"}, "seen": {"why": "s"}}]}),
+        "does not hold",
+    );
+
+    // a JSON true that becomes 1, and a list that becomes its text
+    for (made, change) in [
+        (serde_json::json!(true), "1"),
+        (serde_json::json!([1]), "'[1]'"),
+    ] {
+        let db = open();
+        let q = "MERGE (a:P {id: 'a'}) MERGE (b:P {id: 'b'}) WITH a, b UNWIND $rows AS row
+            CALL apoc.merge.relationship(a, 'T', {}, {}, b, row.seen) YIELD rel RETURN count(*)";
+        let rows = serde_json::json!({"rows": [{"seen": {"x": made}}]});
+        ok(&db, q, rows.clone());
+        db.execute_batch(&format!(
+            "CREATE TRIGGER t AFTER UPDATE ON humemdb_open_edge
+                 WHEN json_type(new.props, '$.x') IN ('true', 'array') BEGIN
+                 UPDATE humemdb_open_edge SET props = json_set(props, '$.x', {change})
+                 WHERE eid = new.eid; END;"
+        ))
+        .unwrap();
+        fails(&db, q, rows, "does not hold");
+    }
+}
+
+#[test]
+fn a_type_of_the_open_graph_is_not_counted_as_a_property() {
+    let db = open();
+    let rows = db
+        .cypher(
+            "MERGE (a:P {id: 'a'}) MERGE (b:P {id: 'b'}) WITH a, b
+             CALL apoc.merge.relationship(a, $type, {}, {}, b) YIELD rel RETURN count(*)",
+            &[("type", Value::Text("T".to_owned()))],
+        )
+        .unwrap();
+    // the two ids
+    assert_eq!(rows.counters.unwrap().properties_set, 2);
+}

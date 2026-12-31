@@ -22,7 +22,8 @@ use super::{
 use crate::mapping::{RelationshipOrigin, ValueType};
 use crate::plan::Bind;
 use crate::resolve::{
-    ByCall, MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, SetOp, VarId, VarKind, mentions,
+    ByCall, Guard, MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, Only, SetOp, VarId, VarKind,
+    mentions,
 };
 use crate::syntax::Span;
 use crate::temporal::{self, Form};
@@ -826,6 +827,10 @@ impl<'a> Writer<'a> {
                 || c.default.is_some()
                 || has(ends, &c.name)
                 || dynamic
+                || insert
+                    .fills
+                    .iter()
+                    .any(|w| w.column.eq_ignore_ascii_case(&c.name))
             {
                 continue;
             }
@@ -895,7 +900,7 @@ impl<'a> Writer<'a> {
             .and_then(|_| m.open_kind(rel.source));
         let mut checks: Vec<Step> = std::mem::take(&mut linked.schema);
         checks.append(&mut linked.values);
-        let after = vec![RowCheck {
+        let mut after = vec![RowCheck {
             sql: format!(
                 "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND ({})",
                 linked.condition
@@ -951,6 +956,7 @@ impl<'a> Writer<'a> {
             }
         };
         // the map of `onCreateProps`: its columns go into the insert
+        let written = insert.columns.len();
         let mut create = None;
         if let Some(op) = call.and_then(|c| c.create_map.as_ref()) {
             self.call_keys.clone_from(&call_keys);
@@ -1002,7 +1008,8 @@ impl<'a> Writer<'a> {
         if let Some(column) = kind_column {
             let held = super::held_type_of(var);
             insert.kind = None;
-            insert.columns.push(Written {
+            // the type is no property, so it is filled and not counted
+            insert.fills.push(Written {
                 column: column.to_owned(),
                 held: held.clone(),
                 default: None,
@@ -1012,6 +1019,31 @@ impl<'a> Writer<'a> {
                 quote(column),
                 quote(&held)
             ));
+        }
+        // the read-back of the link was made before the call added its columns
+        let added: Vec<String> = insert.columns[written..]
+            .iter()
+            .chain(&insert.fills)
+            .map(Written::kept)
+            .chain(
+                insert
+                    .open
+                    .iter()
+                    .filter(|o| o.base.is_some())
+                    .flat_map(super::Open::kept),
+            )
+            .collect();
+        if !added.is_empty() {
+            after.push(RowCheck {
+                sql: format!(
+                    "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND (SELECT count(*) FROM main.{} AS w WHERE {} AND {}) <> 1",
+                    quote(&table),
+                    same_key("w", &insert.key),
+                    added.join(" AND ")
+                ),
+                code: refuses.clone(),
+                message: linked.fix.clone(),
+            });
         }
         let facts = self.facts(&table, &edge.key, rel.span)?;
         self.feature = MERGE_REL;
@@ -1144,7 +1176,7 @@ impl<'a> Writer<'a> {
         &self,
         call: Option<&ByCall>,
         var: VarId,
-        checks: &mut Vec<Step>,
+        checks: &mut [Step],
         read_back: &mut Step,
     ) -> Option<String> {
         let only = call?.only.as_ref()?;
@@ -1163,55 +1195,74 @@ impl<'a> Writer<'a> {
                 *sql = sql.replace(HELD_SQL, &rows);
             }
         }
-        if let Some(guard) = &only.guard {
-            let mut first = vec![check_step(format!(
-                "SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', {} FROM {HELD_SQL} \
-                 WHERE typeof({ty}) <> 'text' OR {ty} = '' LIMIT 1",
-                text(
-                    "apoc.merge.relationship needs a type that is a non-empty string on every row"
-                )
-            ))];
-            let refused = text(&format!("{REFUSAL_PREFIX}{MERGE_REL}"));
-            for (name, why) in &guard.blocked {
-                first.push(check_step(format!(
-                    "SELECT {refused}, {} FROM {HELD_SQL} WHERE {ty} = {} COLLATE BINARY LIMIT 1",
-                    text(&format!(
-                        "apoc.merge.relationship of the type {name}: {why}"
-                    )),
-                    text(name)
-                )));
-            }
-            let mut known = guard.written.clone();
-            known.extend(guard.blocked.iter().map(|(n, _)| n.clone()));
-            // the type is the data's: quoted where it stands in the command to run
-            let quoted = format!("'\"' || replace({ty}, '\"', '\"\"') || '\"'");
-            let other = if guard.open {
-                format!("{ty} IN ({})", list(&only.declared))
-            } else {
-                "1".to_owned()
-            };
-            let not_known = if known.is_empty() {
-                String::new()
-            } else {
-                format!(" AND {ty} NOT IN ({})", list(&known))
-            };
-            let (from, to) = (&guard.ends.0, &guard.ends.1);
-            let after = if guard.open {
-                String::new()
-            } else {
-                format!(", or {}", crate::open_graph::SWITCH_ON)
-            };
-            first.push(check_step(format!(
-                "SELECT {refused}, {} || {quoted} || {} || {quoted} || {} FROM {HELD_SQL} WHERE {other}{not_known} LIMIT 1",
-                text(&format!("the mapping has no relationship from (:{from}) to (:{to}) of the type ")),
-                text("; to create it, run CREATE REL TABLE "),
-                text(&format!("(FROM {from} TO {to}){after}"))
-            )));
-            first.append(checks);
-            *checks = first;
-        }
         Some(format!(
             "SELECT 1 FROM {HELD_SQL} WHERE rowid = ?1 AND {condition}"
         ))
     }
+}
+
+/// What refuses a row of a call of `apoc.merge.relationship` that no clause writes: a type that
+/// is no string, or one that no table and not the open graph takes. `var` is the variable of the
+/// first clause, `entry` whether the type is a key of a map, whose JSON type is held too, and
+/// `dropped` the types that the writes refuse, each with why.
+pub(super) fn guard_steps(
+    var: VarId,
+    only: &Only,
+    guard: &Guard,
+    entry: bool,
+    dropped: &[(String, String)],
+) -> Vec<Step> {
+    let ty = quote(&super::held_type_of(var));
+    let list = |names: &[String]| names.iter().map(|n| text(n)).collect::<Vec<_>>().join(", ");
+    let not_text = if entry {
+        format!(
+            "coalesce({}, '') <> 'text'",
+            quote(&super::held_json_type_of(var))
+        )
+    } else {
+        format!("typeof({ty}) <> 'text'")
+    };
+    let mut out = vec![check_step(format!(
+        "SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', {} FROM {HELD_SQL} \
+         WHERE {not_text} OR {ty} = '' LIMIT 1",
+        text("apoc.merge.relationship needs a type that is a non-empty string on every row")
+    ))];
+    let refused = text(&format!("{REFUSAL_PREFIX}{MERGE_REL}"));
+    let blocked: Vec<&(String, String)> = guard.blocked.iter().chain(dropped).collect();
+    for (name, why) in &blocked {
+        out.push(check_step(format!(
+            "SELECT {refused}, {} FROM {HELD_SQL} WHERE {ty} = {} COLLATE BINARY LIMIT 1",
+            text(&format!(
+                "apoc.merge.relationship of the type {name}: {why}"
+            )),
+            text(name)
+        )));
+    }
+    let mut known = guard.written.clone();
+    known.extend(blocked.iter().map(|(n, _)| n.clone()));
+    // the type is the data's: quoted where it stands in the command to run
+    let quoted = format!("'\"' || replace({ty}, '\"', '\"\"') || '\"'");
+    let other = if guard.open {
+        format!("{ty} IN ({})", list(&only.declared))
+    } else {
+        "1".to_owned()
+    };
+    let not_known = if known.is_empty() {
+        String::new()
+    } else {
+        format!(" AND {ty} NOT IN ({})", list(&known))
+    };
+    let (from, to) = (&guard.ends.0, &guard.ends.1);
+    let after = if guard.open {
+        String::new()
+    } else {
+        format!(", or {}", crate::open_graph::SWITCH_ON)
+    };
+    out.push(check_step(format!(
+        "SELECT {refused}, {} || {quoted} || {} || {quoted} || {} FROM {HELD_SQL} WHERE {other}{not_known} LIMIT 1",
+        text(&format!("the mapping has no relationship from (:{from}) to (:{to}) of the type ")),
+        text("; to create it, run CREATE REL TABLE "),
+        text(&format!("(FROM {from} TO {to}){after}"))
+    )));
+    out
 }

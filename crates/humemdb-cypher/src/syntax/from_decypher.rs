@@ -960,7 +960,19 @@ fn merge_call(c: Call) -> R<Clause> {
     let on_match = match next() {
         None => Vec::new(),
         Some(e) => match e.kind {
-            ExprKind::Map(entries) => entries.into_iter().map(item).collect(),
+            ExprKind::Map(entries) => {
+                let named = |k: &Name| ident_entries.iter().any(|(i, _)| i.text == k.text);
+                if let Some((key, _)) = entries.iter().find(|(k, _)| named(k)) {
+                    return Err(Refusal::Feature(
+                        "write.merge.rel",
+                        key.span,
+                        Some(
+                            "onMatchProps of apoc.merge.relationship names a key of identProps, which would change what the call finds: leave it out of one of them",
+                        ),
+                    ));
+                }
+                entries.into_iter().map(item).collect()
+            }
             _ => vec![SetItem::Map {
                 variable: yielded.clone(),
                 span: e.span,

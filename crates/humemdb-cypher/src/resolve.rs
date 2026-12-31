@@ -1294,6 +1294,27 @@ pub(crate) fn drop_empty_lists<T>(items: &mut Vec<T>, type_of: impl Fn(&T) -> Op
     }
 }
 
+/// The `MERGE` of a call, for the relationships of the type `kind`, which it names `name`.
+fn of_type(c: &ast::Merge, name: &str, kind: &str) -> ast::Merge {
+    let mut arm = c.clone();
+    let (rp, _) = &mut arm.pattern.steps[0];
+    let span = rp.variable.as_ref().map_or(rp.span, |v| v.span);
+    let name = ast::Name {
+        text: name.to_owned(),
+        span,
+    };
+    rp.variable = Some(name.clone());
+    rp.types = vec![ast::Name {
+        text: kind.to_owned(),
+        span: rp.span,
+    }];
+    for item in arm.on_create.iter_mut().chain(&mut arm.on_match) {
+        let (ast::SetItem::Property { variable, .. } | ast::SetItem::Map { variable, .. }) = item;
+        *variable = name.clone();
+    }
+    arm
+}
+
 /// The one type of several values, nulls aside, and `Any` when they differ.
 fn common(mut types: Vec<Type>) -> Option<Type> {
     types.retain(|x| *x != Type::Null);
@@ -2146,9 +2167,10 @@ impl Resolver<'_> {
                 };
                 blocked.push((name.to_owned(), why.to_owned()));
             }
-            if between
-                .iter()
-                .any(|(i, r)| r.rel_type.is_empty() && m.open_kind(*i).is_some())
+            if m.open.as_ref().is_some_and(|o| o.writable)
+                && between
+                    .iter()
+                    .any(|(i, r)| r.rel_type.is_empty() && m.open_kind(*i).is_some())
             {
                 kinds.push(None);
             }
@@ -2178,6 +2200,29 @@ impl Resolver<'_> {
                 None
             }
         };
+        if value.is_some() {
+            let mut failed = None;
+            kinds.retain(|kind| {
+                let Some(name) = kind else {
+                    return true;
+                };
+                let notices = self.notices.len();
+                let trial = self.merge_relationship(&of_type(c, " try", name));
+                self.scope.remove(" try");
+                self.notices.truncate(notices);
+                match trial {
+                    Ok(_) => true,
+                    Err(e) => {
+                        blocked.push((name.clone(), e.to_string()));
+                        failed.get_or_insert(e);
+                        false
+                    }
+                }
+            });
+            if let Some(e) = failed.filter(|_| kinds.is_empty()) {
+                return Err(e);
+            }
+        }
         let guard = Guard {
             written: kinds.iter().flatten().cloned().collect(),
             open: kinds.contains(&None),
@@ -2197,18 +2242,7 @@ impl Resolver<'_> {
                 },
                 span: yielded.span,
             };
-            let mut arm = c.clone();
-            let (rp, _) = &mut arm.pattern.steps[0];
-            rp.variable = Some(name.clone());
-            rp.types = vec![ast::Name {
-                text: kind.clone().unwrap_or_default(),
-                span: rp.span,
-            }];
-            for item in arm.on_create.iter_mut().chain(&mut arm.on_match) {
-                let (ast::SetItem::Property { variable, .. } | ast::SetItem::Map { variable, .. }) =
-                    item;
-                *variable = name.clone();
-            }
+            let arm = of_type(c, &name.text, kind.as_deref().unwrap_or_default());
             let mut clause = self.merge_relationship(&arm)?;
             let create_map = match &call.create_map {
                 None => None,

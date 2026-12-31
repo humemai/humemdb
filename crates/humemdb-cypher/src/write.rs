@@ -886,9 +886,10 @@ pub struct Patch {
 /// Whether the column of the row `w` differs from the held object under one of its keys.
 fn patch_differs(column: &str, held: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM json_each(h.{}) AS e WHERE json_extract(w.{}, '$.\"' || e.key || '\"') IS NOT e.value)",
-        quote(held),
-        quote(column)
+        "EXISTS (SELECT 1 FROM json_each(h.{held}) AS e WHERE json_extract(w.{c}, '$.\"' || e.key || '\"') IS NOT e.value \
+         OR (e.type <> 'null' AND json_type(w.{c}, '$.\"' || e.key || '\"') IS NOT e.type))",
+        held = quote(held),
+        c = quote(column)
     )
 }
 
@@ -2839,6 +2840,11 @@ fn open_certain(
     }
 }
 
+/// The held column with the JSON type of [`held_type_of`], where the type is a key of a map.
+fn held_json_type_of(v: VarId) -> String {
+    format!("tyj{v}")
+}
+
 /// The held column with the type of a row of `apoc.merge.relationship`.
 fn held_type_of(v: VarId) -> String {
     format!("ty{v}")
@@ -4202,6 +4208,19 @@ impl<'a> Part<'a> {
 
 /// The program of a write: the bound statement has one writing clause or more after its reading
 /// clauses, then at most a `RETURN`, or it goes on after a `WITH` ([`chain`]).
+/// One call of `apoc.merge.relationship` whose type is a value, as its clauses are compiled.
+struct TypedCall<'a> {
+    /// Where its first write is among the parts.
+    at: usize,
+    var: VarId,
+    only: &'a resolve::Only,
+    guard: &'a resolve::Guard,
+    written: usize,
+    /// The types that its writes refuse, each with why.
+    dropped: Vec<(String, String)>,
+    failed: Option<Error>,
+}
+
 pub(crate) fn compile(
     text_: &str,
     bound: &Bound,
@@ -4348,6 +4367,8 @@ fn compile_part(
         }
     }
     let mut placed = placed.into_iter();
+    // the calls of `apoc.merge.relationship` whose type is a value
+    let mut calls: Vec<TypedCall<'_>> = Vec::new();
     for (s, clause) in writes.iter().enumerate() {
         if let Some(first) = deletes.first()
             && !matches!(clause, Clause::Delete { .. })
@@ -4464,7 +4485,16 @@ fn compile_part(
                 call,
                 ..
             } => {
-                if set_before && reads_entity(bound, rel.properties.iter().map(|(_, e)| e)) {
+                let only = call.as_ref().and_then(|c| c.only.as_ref());
+                // the clauses of one call read the same values, before any of them writes
+                let first = only.is_none_or(|o| o.guard.is_some());
+                let read = rel
+                    .properties
+                    .iter()
+                    .map(|(_, e)| e)
+                    .chain(rel.open.iter().map(|(_, e)| e))
+                    .chain(only.map(|o| &o.value));
+                if first && set_before && reads_entity(bound, read) {
                     return Err(w.refuse_at(
                         MERGE_REL,
                         rel.span,
@@ -4472,9 +4502,70 @@ fn compile_part(
                     ));
                 }
                 set_before |= !on_match.is_empty();
-                let merge =
-                    w.merge_link(rel, *pattern, on_match, call.as_deref(), s, &new_nodes)?;
-                parts.push(Part::Merge(Box::new(merge)));
+                if let Some(only) = only
+                    && let Some(guard) = &only.guard
+                {
+                    let string = if let Some(entry) = w.typer.entry(&only.value) {
+                        w.map_parameter(
+                            entry.parameter,
+                            entry.list,
+                            vec![(entry.key.to_owned(), OTHER_KEY)],
+                        );
+                        true
+                    } else {
+                        matches!(
+                            w.typer.certain(&only.value),
+                            Some(Certain::Stored | Certain::Is(Type::String | Type::Null))
+                        )
+                    };
+                    if !string {
+                        return Err(w.refuse_at(
+                            MERGE_REL,
+                            rel.span,
+                            "apoc.merge.relationship needs a type that is a string on every row: pass it as a string, a string column, or a key of a row, as row.type after UNWIND $rows AS row".to_owned(),
+                        ));
+                    }
+                    calls.push(TypedCall {
+                        at: parts.len(),
+                        var: rel.var,
+                        only,
+                        guard,
+                        written: 0,
+                        dropped: Vec::new(),
+                        failed: None,
+                    });
+                }
+                // what a clause that fails leaves behind
+                let before = only.filter(|o| o.kind.is_some()).map(|_| {
+                    (
+                        w.keys.clone(),
+                        w.entries.clone(),
+                        w.packs.clone(),
+                        w.bytes.clone(),
+                        w.notices.len(),
+                    )
+                });
+                match w.merge_link(rel, *pattern, on_match, call.as_deref(), s, &new_nodes) {
+                    Ok(merge) => {
+                        if let Some(typed) = calls.last_mut().filter(|_| only.is_some()) {
+                            typed.written += 1;
+                        }
+                        parts.push(Part::Merge(Box::new(merge)));
+                    }
+                    Err(e) => {
+                        // a table that cannot take the call refuses the rows of its type only
+                        let (Some((keys, entries, packs, bytes, notices)), Some(typed)) =
+                            (before, calls.last_mut())
+                        else {
+                            return Err(e);
+                        };
+                        (w.keys, w.entries, w.packs, w.bytes) = (keys, entries, packs, bytes);
+                        w.notices.truncate(notices);
+                        let kind = only.and_then(|o| o.kind.clone()).unwrap_or_default();
+                        typed.dropped.push((kind, e.to_string()));
+                        typed.failed.get_or_insert(e);
+                    }
+                }
             }
             Clause::Delete {
                 detach,
@@ -4486,6 +4577,18 @@ fn compile_part(
                 span: *span,
             }),
             _ => {}
+        }
+    }
+    for typed in calls {
+        if let Some(e) = typed.failed.filter(|_| typed.written == 0) {
+            return Err(e);
+        }
+        if let Some(Part::Merge(merge)) = parts.get_mut(typed.at) {
+            let entry = w.typer.entry(&typed.only.value).is_some();
+            let mut checks =
+                merging::guard_steps(typed.var, typed.only, typed.guard, entry, &typed.dropped);
+            checks.append(&mut merge.checks);
+            merge.checks = checks;
         }
     }
     let creates: Vec<&(&NewNode, Compiled)> = parts.iter().flat_map(Part::nodes).collect();
@@ -4746,6 +4849,12 @@ fn compile_part(
             && let Some(only) = &call.only
         {
             keep.push((Keep::Written(&only.value, false), held_type_of(rel.var)));
+            if let Some(entry) = w.typer.entry(&only.value) {
+                keep.push((
+                    Keep::EntryType(entry.base, vec![entry.key]),
+                    held_json_type_of(rel.var),
+                ));
+            }
         }
     }
     for part in &mut parts {

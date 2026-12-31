@@ -1,0 +1,70 @@
+//! A key read from a map, a list, `CASE`, or `coalesce()` is written once in the SQL, so that
+//! nesting it costs what its text costs (#1287). The answers keep the JSON type of the value.
+
+use humemdb::{Database, Value};
+
+fn one(db: &Database, cypher: &str) -> Value {
+    let rows = db
+        .cypher(cypher, &[])
+        .unwrap_or_else(|e| panic!("{cypher}: {e}"))
+        .to_values();
+    assert_eq!(rows.len(), 1, "{cypher}: {rows:?}");
+    rows[0][0].clone()
+}
+
+#[test]
+fn a_nested_read_gives_the_value_with_its_type() {
+    let db = Database::open_in_memory().unwrap();
+    let text = |s: &str| Value::Text(s.into());
+    let values = [
+        ("null", Value::Null),
+        ("true", Value::Boolean(true)),
+        ("1", Value::Integer(1)),
+        ("1.0", Value::Real(1.0)),
+        ("'null'", text("null")),
+        ("'true'", text("true")),
+        ("'[1]'", text("[1]")),
+        ("[1, 'a']", Value::List(vec![Value::Integer(1), text("a")])),
+    ];
+    // each form gives back the value in the place of `@`
+    let forms = [
+        "{a: {b: @}}.a.b",
+        "{a: {b: @}}['a']['b']",
+        "head([last([@])])",
+        "[[@, 1][0], 'x'][0]",
+        "{a: CASE WHEN true THEN {b: @}.b END}.a",
+        "{a: coalesce({b: @}.b, null)}.a",
+        "coalesce(coalesce(@, null), null)",
+    ];
+    for (literal, value) in &values {
+        for form in forms {
+            let mut e = format!("{{v: {literal}}}.v");
+            for level in 1..=8 {
+                e = form.replace('@', &e);
+                for query in [
+                    format!("RETURN {e} AS r"),
+                    format!("WITH {e} AS v RETURN v AS r"),
+                ] {
+                    assert_eq!(&one(&db, &query), value, "level {level}: {query}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_form_that_multiplies_is_refused_and_a_few_levels_of_it_answer() {
+    let db = Database::open_in_memory().unwrap();
+    let nest = |levels| {
+        (0..levels).fold("{a: null}.a.b".to_owned(), |e, _| {
+            format!("{{a: {{b: {e} = 1}}}}.a.b")
+        })
+    };
+    let few = format!("RETURN {} AS r", nest(3));
+    assert_eq!(one(&db, &few), Value::Null);
+    let error = db
+        .cypher(&format!("RETURN {} AS r", nest(12)), &[])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("read.expression_size"), "{error}");
+}

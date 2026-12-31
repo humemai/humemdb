@@ -2,6 +2,8 @@
 
 - Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
 - Routing: `SELECT x AS a, x ... UNION ALL ... ORDER BY x` stays on SQLite. The DuckDB copy sorted by the other of the two columns, so with a `LIMIT` it could also return other rows.
+- Cypher: a short query that reads keys of nested maps, such as `{a: {a: null}.a.b}.a.b` eight times over, no longer takes gigabytes of memory to compile. Its SQL grows with its text, also through list subscripts, `head()`, `CASE`, and `coalesce()`.
+- Cypher: a statement that nests comparisons, calculations, `IN`, `size()`, or `any()` around such values so deeply that its SQL would take too much memory is refused as `read.expression_size`: compute the inner value in a `WITH` first.
 
 # Changes in 0.10.0
 

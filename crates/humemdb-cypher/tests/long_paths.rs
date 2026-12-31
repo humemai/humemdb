@@ -4,7 +4,7 @@
 
 use humemdb_cypher::graph_ddl::{self, Statement};
 use humemdb_cypher::mapping::*;
-use humemdb_cypher::{Dialect, Error, Options, compile, plan};
+use humemdb_cypher::{Dialect, Error, Options, Step, compile, plan};
 
 fn column(name: &str, declared_type: &str) -> Column {
     Column {
@@ -268,4 +268,91 @@ fn the_type_of_a_json_value_is_looked_at_once_however_far_it_is_carried() {
     };
     assert!(rules(1) > 0);
     assert_eq!(rules(1), rules(20));
+}
+
+/// The bytes of SQL of `query`, or its refusal.
+fn sql_len(m: &Mapping, query: &str) -> Result<usize, Error> {
+    let program = compile(query, m, Dialect::Sqlite, &Options::default())?;
+    Ok(program
+        .steps
+        .iter()
+        .map(|step| match step {
+            Step::Query { sql, .. } => sql.len(),
+            _ => 0,
+        })
+        .sum())
+}
+
+/// `levels` times `form` around `seed`, each time in the place of `@`.
+fn nest(form: &str, seed: &str, levels: usize) -> String {
+    (0..levels).fold(seed.to_owned(), |e, _| form.replace('@', &e))
+}
+
+/// A key read from a map is a JSON value of any kind. SQL that names it once for its type and
+/// again for its value doubled or more at each level of nesting, until it took all memory (#1287).
+#[test]
+fn nested_keys_cost_as_much_as_their_text() {
+    // a debug build takes more stack for sixteen levels than a test thread has
+    let thread = std::thread::Builder::new().stack_size(32 << 20);
+    thread.spawn(nested_keys).unwrap().join().unwrap();
+}
+
+fn nested_keys() {
+    let m = mapping();
+    for form in [
+        "{a: {a: @}.a.b}.a.b",
+        "{a: {a: @}['a']['b']}['a']['b']",
+        "[[@, 1][0], 'x'][0]",
+        "head([last([@])])",
+        "{a: CASE WHEN true THEN @ END}.a.b",
+        "{a: coalesce(@, null)}.a.b",
+        "coalesce(@, null)",
+        "coalesce(@, 1)",
+        "CASE WHEN true THEN @ ELSE 1 END",
+        "{a: {b: toString(@) + 'x'}}.a.b",
+        "{a: {b: size([@])}}.a.b",
+        "{a: @} = {a: 1}",
+    ] {
+        for wrap in ["RETURN @ AS r", "WITH @ AS v RETURN v AS r"] {
+            let len = |levels| {
+                let query = wrap.replace('@', &nest(form, "{a: null}.a.b", levels));
+                sql_len(&m, &query).unwrap_or_else(|e| panic!("{query}: {e}"))
+            };
+            let (four, eight, sixteen) = (len(4), len(8), len(16));
+            // linear: eight more levels add twice what four more add (and some longer aliases)
+            assert!(
+                sixteen - eight <= 2 * (eight - four) + (eight - four) / 4,
+                "{form}: {four}, {eight}, {sixteen}"
+            );
+        }
+    }
+}
+
+/// SQL names a compared or computed operand several times, so these forms multiply at each
+/// level. They are refused before they take much memory, and a few levels still compile.
+#[test]
+fn forms_that_multiply_are_refused_with_a_code() {
+    let m = mapping();
+    for form in [
+        "{a: {b: @ = 1}}.a.b",
+        "{a: {b: @ < 1}}.a.b",
+        "{a: {b: @ + 1}}.a.b",
+        "{a: {b: @ IN [1, 'x']}}.a.b",
+        "{a: {b: size(@)}}.a.b",
+        "{a: {b: any(x IN [@] WHERE x = 1)}}.a.b",
+        "CASE @ WHEN 1 THEN 2 ELSE @ END",
+    ] {
+        let query = |levels| format!("RETURN {} AS r", nest(form, "{a: null}.a.b", levels));
+        sql_len(&m, &query(2)).unwrap_or_else(|e| panic!("{form}: {e}"));
+        let error = sql_len(&m, &query(9)).expect_err(form);
+        assert!(
+            matches!(&error, Error::Unsupported(u) if u.feature == "read.expression_size"),
+            "{form}: {error}"
+        );
+    }
+    // a long query that names each value a few times is not refused
+    let items: Vec<String> = (0..500)
+        .map(|i| format!("{{a: {i}}}.a = {i} AS c{i}"))
+        .collect();
+    sql_len(&m, &format!("RETURN {}", items.join(", "))).unwrap();
 }

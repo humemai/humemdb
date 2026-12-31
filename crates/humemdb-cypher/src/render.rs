@@ -1099,8 +1099,9 @@ impl Renderer {
                 a(1)
             ),
             SqlFn::Contains => format!("(instr({}, {}) > 0)", a(0), a(1)),
+            // the value is named once: a boolean can be nested in a boolean (#1287)
             SqlFn::BoolText => format!(
-                "CASE WHEN {0} THEN 'true' WHEN NOT {0} THEN 'false' END",
+                "CASE NOT {} WHEN FALSE THEN 'true' WHEN TRUE THEN 'false' END",
                 a(0)
             ),
             // The analytical copy has fixed column types. A CASE mixing
@@ -1142,7 +1143,7 @@ impl Renderer {
             SqlFn::JsonObject => named("json_object"),
             SqlFn::Json => named("json"),
             SqlFn::JsonBool => format!(
-                "json(CASE WHEN {0} THEN 'true' WHEN NOT {0} THEN 'false' END)",
+                "json(CASE NOT {} WHEN FALSE THEN 'true' WHEN TRUE THEN 'false' END)",
                 a(0)
             ),
             SqlFn::JsonGet => named("json_extract"),
@@ -1154,6 +1155,7 @@ impl Renderer {
             SqlFn::ProxyKey => format!("(SELECT key FROM humemdb_open_proxy WHERE nid = {})", a(0)),
             SqlFn::JsonQuote => named("json_quote"),
             SqlFn::JsonString => format!("nullif(json_quote({}), 'null')", a(0)),
+            SqlFn::JsonPresent => format!("nullif({}, 'null')", a(0)),
             SqlFn::JsonValid => named("json_valid"),
             SqlFn::JsonSub => format!("({} -> {})", a(0), a(1)),
             SqlFn::JsonType => named("json_type"),
@@ -1253,6 +1255,20 @@ impl Renderer {
                 a(0)
             ),
         }
+    }
+}
+
+/// About how many times the SQL of `e` writes each of its parts, where that is more than once.
+pub(crate) fn copies(e: &SExpr) -> usize {
+    match e {
+        SExpr::Call(SqlFn::Floor, _) => 5,
+        SExpr::Call(SqlFn::Round, _) => 7,
+        SExpr::Call(SqlFn::EndsWith, _) => 4,
+        SExpr::Call(SqlFn::KeyArray, _) => 3,
+        SExpr::Call(SqlFn::StartsWith | SqlFn::Keys | SqlFn::Split | SqlFn::WalkToken(_), _)
+        | SExpr::Comprehension { .. } => 2,
+        SExpr::Quant { .. } => 3,
+        _ => 1,
     }
 }
 

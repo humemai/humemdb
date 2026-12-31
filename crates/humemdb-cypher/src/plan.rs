@@ -1131,9 +1131,11 @@ pub fn plan_with(
     p.node_columns = node_columns;
     let plan = p.statement()?;
     let checks = p.checks();
+    let mut plan = plan;
+    let binds = p.binds_of(&mut plan);
     Ok(Planned {
         plan,
-        binds: p.binds,
+        binds,
         columns: bound.columns(mapping),
         entities: p.entities,
         key_seeded: p.key_seeded,
@@ -1151,9 +1153,11 @@ pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Pla
     p.strict = true;
     let plan = p.statement()?;
     let checks = p.checks();
+    let mut plan = plan;
+    let binds = p.binds_of(&mut plan);
     Ok(Planned {
         plan,
-        binds: p.binds,
+        binds,
         columns: bound.columns(mapping),
         entities: p.entities,
         key_seeded: p.key_seeded,
@@ -1286,7 +1290,7 @@ pub(crate) fn plan_write(
     };
     p.prune(&mut read)?;
     p.restrict_later(&mut read);
-    let reading_binds = std::mem::take(&mut p.binds);
+    let reading_binds = p.binds_of(&mut read);
     let returning = match returning {
         None => None,
         Some((projection, vars)) => {
@@ -1297,7 +1301,8 @@ pub(crate) fn plan_write(
                 p.passed_on(rel, projection)?
             };
             p.prune(&mut plan)?;
-            Some((plan, std::mem::take(&mut p.binds)))
+            let binds = p.binds_of(&mut plan);
+            Some((plan, binds))
         }
     };
     let mut computed = Vec::new();
@@ -1321,7 +1326,8 @@ pub(crate) fn plan_write(
             distinct: false,
         };
         p.prune(&mut plan)?;
-        computed.push((plan, std::mem::take(&mut p.binds)));
+        let binds = p.binds_of(&mut plan);
+        computed.push((plan, binds));
     }
     let checks = p.checks();
     Ok(PlannedWrite {
@@ -1795,6 +1801,29 @@ impl Planner<'_> {
             vector: None,
         });
         SExpr::Param(self.binds.len() - 1)
+    }
+
+    /// The binds of the placeholders that `plan` still reads, numbered from zero. A column that
+    /// nothing reads is dropped with its parameter, and SQLite counts the placeholders from the
+    /// text, so a bind that no placeholder is left for would be one too many.
+    fn binds_of(&mut self, plan: &mut Plan) -> Vec<Bind> {
+        let mut read = BTreeSet::new();
+        crate::prune::each_expr(plan, &mut |e| {
+            if let SExpr::Param(i) = e {
+                read.insert(*i);
+            }
+        });
+        let at: BTreeMap<usize, usize> = read.iter().copied().zip(0..).collect();
+        crate::prune::each_expr(plan, &mut |e| {
+            if let SExpr::Param(i) = e {
+                *i = at[i];
+            }
+        });
+        let mut all = std::mem::take(&mut self.binds)
+            .into_iter()
+            .map(Some)
+            .collect::<Vec<_>>();
+        read.iter().filter_map(|&i| all[i].take()).collect()
     }
 
     fn refuse(&self, feature: &'static str, fix: &'static str) -> Error {
@@ -5773,7 +5802,14 @@ impl Planner<'_> {
         let mut guarded = plain;
         for property in props {
             let column = self.value(property)?;
-            let number = is_number(column);
+            // A null side makes the ordering null by itself. Under `coalesce` or `CASE` a null
+            // column gives another value, so there the guard lets null through.
+            let number = if std::ptr::eq(property, a) || std::ptr::eq(property, b) {
+                is_number(column)
+            } else {
+                let null = SExpr::IsNull(false, Box::new(column.clone()));
+                SExpr::Binary(SqlOp::Or, Box::new(null), Box::new(is_number(column)))
+            };
             guarded = SExpr::NumberGuard(Box::new(number), Box::new(guarded));
         }
         Ok(guarded)
@@ -8967,6 +9003,9 @@ fn unindexed(guard: &SExpr) -> SExpr {
                 Box::new(SExpr::Unindexed(v.clone())),
                 text.clone(),
             )
+        }
+        SExpr::Binary(SqlOp::Or, a, b) => {
+            SExpr::Binary(SqlOp::Or, Box::new(unindexed(a)), Box::new(unindexed(b)))
         }
         guard => guard.clone(),
     }

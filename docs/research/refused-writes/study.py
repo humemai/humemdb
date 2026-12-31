@@ -21,6 +21,7 @@ ENGINE_COMMIT = "0ea9017e457516f4a761bd794917e5529b5f510f"
 MODELS = ["claude-haiku-5-5", "claude-sonnet-5-6"]
 PRICE = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-6": (2.00, 10.00)}  # USD per MTok
 CAP = 2.0
+RESERVE = 0.10  # more than any one call can cost: 8000 output tokens and a short prompt
 MAX_TOKENS = 8000
 SAMPLES = 3
 REPAIRS = 3  # answers after the first one
@@ -176,7 +177,7 @@ def prompt(task):
 
 
 def statements(text):
-    """The statements of an answer: its code blocks (else all of it), split at `;` outside quotes, `//` comments dropped."""
+    """The statements of an answer: its code blocks (else all of it), split at `;` outside quotes, `//` and `/* */` comments dropped."""
     blocks = re.findall(r"```[a-zA-Z]*\n(.*?)```", text, re.S)
     body = "\n".join(blocks) if blocks else text
     out, current, quote, i = [], "", None, 0
@@ -192,6 +193,11 @@ def statements(text):
         elif ch in "'\"`":
             quote = ch
             current += ch
+        elif body.startswith("/*", i):
+            end = body.find("*/", i + 2)
+            i = len(body) if end < 0 else end + 2
+            current += " "
+            continue
         elif body.startswith("//", i):
             end = body.find("\n", i)
             i = len(body) if end < 0 else end
@@ -219,6 +225,9 @@ def execute(db, text):
     return accepted, None, None, len(every)
 
 
+GUARD = r"(?:IF\s+NOT\s+EXISTS\s+)?"
+
+
 def normal(value):
     if isinstance(value, float):
         return round(value, 6)
@@ -231,7 +240,7 @@ def normal(value):
     return value
 
 
-def check(db, task):
+def check(db, task, declared):
     """What is in the database, by query, against the facts: exact multisets of nodes and relationships."""
     nodes, rels = TASKS[task]
     wanted, found, errors = [], [], []
@@ -257,6 +266,21 @@ def check(db, task):
         found += [
             ["rel", kind, *r] for r in rows(f"MATCH (a:`{a}`)-[r:`{kind}`]->(b:`{b}`) RETURN " + ", ".join(columns))
         ]
+    # data in a table that the run declared and the facts do not have (a write lands only in a declared table)
+    for statement in declared:
+        node = re.match(rf"CREATE\s+NODE\s+TABLE\s+{GUARD}`?(\w+)", statement, re.I)
+        rel = re.match(
+            rf"CREATE\s+REL\s+TABLE\s+{GUARD}`?(\w+)`?\s*\(\s*FROM\s+`?(\w+)`?\s+TO\s+`?(\w+)", statement, re.I
+        )
+        if node and node.group(1) not in nodes:
+            query = f"MATCH (n:`{node.group(1)}`) RETURN count(*)"
+        elif rel and rel.groups() not in {(r[0], r[1], r[3]) for r in rels}:
+            query = f"MATCH (:`{rel.group(2)}`)-[r:`{rel.group(1)}`]->(:`{rel.group(3)}`) RETURN count(*)"
+        else:
+            continue
+        total = rows(query)
+        if total and total[0][0]:
+            found.append(["other", query, total[0][0]])
     left = list(found)
     missing = []
     for item in wanted:
@@ -298,6 +322,7 @@ def run():
     engine_check()
     client = anthropic.Anthropic()
     lock = threading.Lock()
+    pending = []  # calls in flight
     RAW.mkdir(exist_ok=True)
 
     def spent():
@@ -313,13 +338,15 @@ def run():
         answers = []
         for turn in range(1 + REPAIRS):
             with lock:
-                if spent() >= CAP:
+                if spent() + RESERVE * (len(pending) + 1) > CAP:
                     raise SystemExit("cost cap reached")
+                pending.append(out)
             response = client.messages.create(model=model, max_tokens=MAX_TOKENS, system=SYSTEM, messages=messages)
             text = "".join(b.text for b in response.content if b.type == "text")
             usage = response.usage
             usd = (usage.input_tokens * PRICE[model][0] + usage.output_tokens * PRICE[model][1]) / 1e6
             with lock, LEDGER.open("a") as ledger:
+                pending.remove(out)
                 ledger.write(
                     json.dumps(
                         {
@@ -357,7 +384,7 @@ def run():
             "system": SYSTEM,
             "prompt": prompt(task),
             "answers": answers,
-            "check": check(db, task),
+            "check": check(db, task, [s for a in answers for s in a["accepted"]]),
         }
         out.write_text(json.dumps(record, indent=1) + "\n")
 
@@ -379,7 +406,7 @@ def replay():
             if (accepted, refused, error) != (answer["accepted"], answer["refused"], answer["error"]):
                 bad += 1
                 print("differs:", file.name, refused, error)
-        if check(db, record["task"]) != record["check"]:
+        if check(db, record["task"], [s for a in record["answers"] for s in a["accepted"]]) != record["check"]:
             bad += 1
             print("check differs:", file.name)
     print(f"replayed {len(files)} runs, {bad} differences")
@@ -405,7 +432,7 @@ def reply_to(answer, after):
     run = offered(answer["error"])
     if run is None:
         return "wrote declarations" if declarations else "wrote no declaration"
-    if all(flat(s) in sent for s in run):
+    if all(flat(s) in [flat(a) for a in after["accepted"]] for s in run):
         return "ran it as given"
     return "wrote its own declarations" if declarations else "wrote no declaration"
 
@@ -420,9 +447,12 @@ def shape(record):
     nodes = TASKS[record["task"]][0]
     keyed = other = dated = text = 0
     for statement in (s for a in record["answers"] for s in a["accepted"]):
-        node = re.match(r"CREATE\s+NODE\s+TABLE\s+`?(\w+)`?\s*\((.*)\)\s*$", statement, re.I | re.S)
-        if node:
-            key = re.search(r"PRIMARY\s+KEY\s*\(\s*`?(\w+)`?\s*\)", node.group(2), re.I)
+        node = re.match(rf"CREATE\s+NODE\s+TABLE\s+{GUARD}`?(\w+)`?\s*\((.*)\)\s*$", statement, re.I | re.S)
+        if node and node.group(1) in nodes:
+            body = node.group(2)
+            key = re.search(r"PRIMARY\s+KEY\s*\(\s*`?(\w+)`?\s*\)", body, re.I) or re.search(
+                r"`?(\w+)`?\s+\w+\s+PRIMARY\s+KEY", body, re.I
+            )
             keyed += 1
             other += not key or key.group(1) != nodes[node.group(1)][0]
         if re.match(r"CREATE\s+(NODE|REL)\s+TABLE", statement, re.I):
@@ -435,8 +465,10 @@ def shape(record):
 def declares_all(record):
     """Whether the answer after the first refusal declared every label and relationship type of the task."""
     nodes, rels = TASKS[record["task"]]
+    if len(record["answers"]) < 2:
+        return False
     sent = statements(record["answers"][1]["text"])
-    made = {m.group(1) for s in sent if (m := re.match(r"CREATE\s+(?:NODE|REL)\s+TABLE\s+`?(\w+)", s, re.I))}
+    made = {m.group(1) for s in sent if (m := re.match(rf"CREATE\s+(?:NODE|REL)\s+TABLE\s+{GUARD}`?(\w+)", s, re.I))}
     return made >= set(nodes) | {r[0] for r in rels}
 
 

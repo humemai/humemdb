@@ -384,6 +384,11 @@ struct Candidates {
     found: Vec<(f32, i64)>,
 }
 
+/// The most rows that a walk for `k` is asked for, one of them the start point.
+fn longest_list(effort: usize, k: usize) -> usize {
+    effort.max(k.saturating_mul(3)).saturating_add(1)
+}
+
 /// `None` where every row is to be compared.
 fn candidates(
     conn: &Connection,
@@ -477,7 +482,7 @@ fn candidates(
     let v = prepare(query.to_vec(), meta.cosine());
     // the farther down a row is in the answer, the easier the graph misses it: three rows are looked at for each asked for. One
     // place more, since the start point takes one and is no answer
-    let list = session.tuning.effort.max(k.saturating_mul(3)).min(len) + 1;
+    let list = longest_list(session.tuning.effort, k).min(len.saturating_add(1));
     // the graph has these as they were, or not at all: it is asked for others
     written.extend(waiting);
     let asked: Vec<i64>;
@@ -586,7 +591,11 @@ fn search(
         }
         Some(0) => near.coded(conn, rows.found)?,
         Some(n) => {
-            near.read_first(conn, rows.found, n.saturating_mul(k))?;
+            // rows that tie for the last place of a comparison of codes are all found, more than the list is long
+            let most = n
+                .saturating_mul(k)
+                .min(longest_list(session.tuning.effort, k));
+            near.read_first(conn, rows.found, most)?;
             near.found()
         }
     };

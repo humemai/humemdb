@@ -3,7 +3,7 @@
 #   build                          untimed: the two programs, route-calibration and route-cost, from src/
 #   smoke                          untimed: 2,000 rows, every group, one repetition, and route-cost on 20,000 rows. Never a result
 #   data-<size>                    untimed: the fixture and its DuckDB copy, kept in data/<size>/. size: 10k, 100k, 1m, 10m
-#   cells-<size>-t<1|2|4>-<group>  timed: every read of the group, 3 processes, DuckDB on that many threads. group: point, agg, joinwin, held
+#   cells-<size>-t<1|2|4>-<group>  timed: every read of the group, 3 processes, DuckDB on that many threads. group: point, agg, joinwin, held, all (the small sizes, whose groups take seconds)
 #   choice                         timed: what the choice costs on a large read (route-cost, sections large and choice, 1,000,000 rows)
 # Output: <label>/. Exit: 0 done, 2 usage or setup, 3 throttled (not valid), 4 a run failed.
 set -euo pipefail
@@ -15,7 +15,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 # set in config.env
 : "${K_REPS:?}" "${K_GROUPS:?}" "${K_READS_point:?}" "${K_READS_agg:?}" "${K_READS_joinwin:?}" "${K_READS_held:?}"
 OUT="${OUT:?OUT names the claim}"
-[[ "$OUT" =~ ^(build|smoke|choice|data-(10k|100k|1m|10m)|cells-(10k|100k|1m|10m)-t(1|2|4)-(point|agg|joinwin|held))$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
+[[ "$OUT" =~ ^(build|smoke|choice|data-(10k|100k|1m|10m)|cells-(10k|100k|1m|10m)-t(1|2|4)-(point|agg|joinwin|held|all))$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
 sha256sum --quiet -c SHA256SUMS || { echo "the kit differs from SHA256SUMS" >&2; exit 2; }
 O="$HERE/$OUT"
 mkdir -p "$O"
@@ -98,8 +98,12 @@ else
     for rep in $(seq 1 "$K_REPS"); do
         "$BIN" run "$WORK/m.db" "$(rows_of "$size")" "$group" "${t#t}" "$rep" "$O/cells.jsonl" >>"$O/run.log" 2>&1 || { tail -n 20 "$O/run.log" >&2; exit 4; }
     done
-    reads="K_READS_$group"
-    want=$((${!reads} * K_REPS))
+    if [ "$group" = all ]; then
+        want=$(((K_READS_point + K_READS_agg + K_READS_joinwin + K_READS_held) * K_REPS))
+    else
+        reads="K_READS_$group"
+        want=$((${!reads} * K_REPS))
+    fi
     [ "$(wc -l <"$O/cells.jsonl")" = "$want" ] || { echo "not $want scored lines" >&2; exit 4; }
     echo "SCORE lines=$want"
 fi

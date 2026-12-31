@@ -31,7 +31,7 @@ Questions: how often does the rule pick the faster engine, per kind of read; how
 
 | file | what it is |
 |---|---|
-| `src/main.rs` | `route-calibration make <db> <rows>` writes the fixture and its copy; `run <db> <rows> <point\|agg\|joinwin\|held> <threads> <rep> <out.jsonl>` measures the reads of a group |
+| `src/main.rs` | `route-calibration make <db> <rows>` writes the fixture and its copy; `run <db> <rows> <point\|agg\|joinwin\|held\|all> <threads> <rep> <out.jsonl>` measures the reads of a group |
 | `summarize.py` | `<host>=<folder>...`: the fitted constants, the rule against the faster engine (measured, replayed with today's constants, replayed with the candidate), small reads, and the verdict |
 | `cells/`, `make-cells-kit.sh` | the kit folder for the Tower: `make-cells-kit.sh <commit> <dest>`, then `run_ab.sh` with `OUT=build`, `smoke`, `data-<size>`, `cells-<size>-t<threads>-<group>`, `choice` |
 | `src/bin/catchup_large.rs`, `kit/`, `make-catchup-kit.sh`, `summarize_catchup.py` | the large catch-up study (humemdb#688): only the catch-up of the copy at 100 to 1,000,000 pending inserts and updates, in 1M and 10M rows, next to the full rebuild, with the writer's waits, the cost of the log to a writer (plain against logged inserts) and the router's overhead on a lookup; a kit folder for the Tower (`make-catchup-kit.sh <commit> <dest>`, then `run_ab.sh` with `OUT=build`, `smoke`, `catchup-<1m\|10m>-<insert\|update>`). It writes numbers and changes no constant of `worth.rs` |

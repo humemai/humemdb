@@ -213,7 +213,7 @@ fn run(path: &str, n: i64, wanted: &str, threads: u32, rep: u32, out: &str) -> R
     let mut different = Vec::new();
     let chosen: Vec<Read> = reads(n)
         .into_iter()
-        .filter(|r| group(r) == wanted)
+        .filter(|r| wanted == "all" || group(r) == wanted)
         .collect();
     if chosen.is_empty() {
         return Err(format!("no read in group {wanted}").into());

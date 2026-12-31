@@ -8800,9 +8800,9 @@ fn index_bound(then: &SExpr) -> Option<SExpr> {
     Some(SExpr::Binary(op, row.clone(), Box::new(bound)))
 }
 
-/// Follow a WITH alias back to a single parameter (#974). Keep the projected column in
-/// the comparison so join planning, grouping, and sorting still see the original expression.
-fn projected_parameter(input: &Plan, e: &SExpr) -> bool {
+/// Whether a column of `input` is what a `WITH` computed from literals and parameters alone
+/// (#974): a date that was named there.
+fn given_by_with(input: &Plan, e: &SExpr) -> bool {
     let SExpr::Column { alias, name } = e else {
         return false;
     };
@@ -8818,10 +8818,9 @@ fn projected_parameter(input: &Plan, e: &SExpr) -> bool {
             let Plan::Project { input, items, .. } = p else {
                 return false;
             };
-            items.iter().any(|(value, key)| {
-                key == name
-                    && (matches!(value, SExpr::Param(_)) || projected_parameter(input, value))
-            })
+            items
+                .iter()
+                .any(|(value, key)| key == name && given(value, &|x| given_by_with(input, x)))
         }
         _ => false,
     }
@@ -8856,7 +8855,9 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
         }
         _ => return Vec::new(),
     };
-    if !given(day) {
+    // a column is not given by itself: a row of the MATCH gives it
+    let fixed = |x: &SExpr| given(x, &|_| false);
+    if !fixed(day) {
         // Only add a join bound for a direct, single-table MATCH after WITH.
         // Through a UNION ALL or DISTINCT SQLite may test the range before
         // date(), hiding a type error in a dynamic property.
@@ -8874,7 +8875,7 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
         };
         if !matches!(&column, SExpr::Column { alias: a, .. } if a == alias)
             || !matches!(input.as_ref(), Plan::Project { input, .. } if matches!(**input, Plan::Scan { .. }))
-            || !projected_parameter(left, day)
+            || !given(day, &|x| given_by_with(left, x))
         {
             return Vec::new();
         }
@@ -8897,10 +8898,12 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
 }
 
 /// Whether a date reads no row: a literal or a parameter, moved by a duration or not, or the
-/// date of one. A unit of the duration may be arithmetic on these.
-fn given(e: &SExpr) -> bool {
+/// date of one. A unit of the duration may be arithmetic on these. `column` says it of a column.
+fn given(e: &SExpr, column: &dyn Fn(&SExpr) -> bool) -> bool {
+    let given = |x: &SExpr| given(x, column);
     match e {
         SExpr::Null | SExpr::Int(_) | SExpr::Str(_) | SExpr::Param(_) => true,
+        SExpr::Column { .. } => column(e),
         SExpr::Neg(x) => given(x),
         SExpr::Binary(SqlOp::Add | SqlOp::Sub | SqlOp::Mul | SqlOp::Div | SqlOp::Mod, a, b) => {
             given(a) && given(b)

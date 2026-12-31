@@ -1,5 +1,6 @@
 # Changes in 0.11.0
 
+- Cypher: `date(e.at)` compared with a date that `WITH` computed, as in `WITH date() - duration('P1D') AS d`, or with one moved after it (`d - duration('P7D')`), searches the index of the column. It read the whole table ([#974](https://github.com/humemai/humemdb/issues/974)).
 - Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
 
 # Changes in 0.10.0

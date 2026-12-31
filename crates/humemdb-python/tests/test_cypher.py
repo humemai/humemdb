@@ -720,3 +720,11 @@ def test_unwind_mixed_calendar_days(mem):
         assert mem.cypher(query, days=values).data() == [{"day": day} for day in want]
     with pytest.raises(humemdb.NotSupportedError):
         mem.cypher(query, days=[days[0], "2026-01-02"])
+    projected = "UNWIND $days AS d WITH date(d) AS day WHERE day.year = 2026 RETURN day"
+    assert mem.cypher(projected, days=days).data() == [{"day": day} for day in expected[:2]]
+    mem.executescript(
+        "CREATE TABLE event(id INTEGER PRIMARY KEY, day TEXT);"
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (event LABEL Event PROPERTIES (id, CAST(day AS DATE) AS day));"
+    )
+    write = "UNWIND $days AS d WITH date(d) AS day CREATE (:Event {day: day}) RETURN day"
+    assert mem.cypher(write, days=days).data() == [{"day": day} for day in expected]

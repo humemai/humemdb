@@ -385,6 +385,8 @@ The rows of `UNWIND $rows`, another list or map parameter, or a node passed back
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. `Result.counters` in Python and `Rows::counters` in Rust count what a write changed as Neo4j does: nodes and relationships created and deleted, and properties set. It is `None` for a statement that is not a write.
 
+A known limit: a `CREATE` costs more for each table that refers to the node's table. It asks each of them whether a row already names the new key, because another program can write such a row with foreign keys off, and the new node would start with a relationship that nobody created. SQLite ran 97 instructions for one `CREATE` with 1 such table, 258 with 10, 1,878 with 100, and 24,443 with 1,000, and 13 for the same SQL `INSERT` at any number. Instead of a table for each agent or topic, use one table with a column for it. An SQL `INSERT` does not make this check ([#950](https://github.com/humemai/humemdb/issues/950)).
+
 Not built yet: reading or changing what the same statement creates, unless a [`WITH` comes between](#going-on-after-a-write).
 
 ## Creating relationships

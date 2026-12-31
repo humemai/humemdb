@@ -1,12 +1,14 @@
 //! Every call into the engine. The safe read (#997), the limits of one call (#998), and the codes
 //! of errors (#999) are the engine's; this module is the one place that asks for them.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use humemdb::{
-    Database, Durability, Error, LimitsScope, Options, Progress, Rows, Transaction, Value,
+    Database, Durability, Error, LimitsScope, Options, OwnedTransaction, Progress, Rows,
+    Transaction, Value,
 };
 
 /// The limits of one request. A request may only lower the operator's.
@@ -63,13 +65,43 @@ pub fn options(durability: Durability, stop: Arc<AtomicBool>) -> Options {
     options.readers = 16;
     options.progress = Some(Progress {
         every: 1_000,
-        check: Arc::new(move || stop.load(Ordering::Relaxed)),
+        check: Arc::new(move || {
+            stop.load(Ordering::Relaxed)
+                || CANCEL
+                    .with_borrow(|flag| flag.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)))
+        }),
     });
     options
 }
 
 /// Run one statement in a transaction.
 pub fn run(tx: &Transaction<'_>, query: &Query) -> Result<Rows, Error> {
+    match query {
+        Query::Sql(text, params) => tx.query(text, params),
+        Query::Cypher(text, params) => tx.cypher(text, &by_name(params)),
+    }
+}
+
+thread_local! {
+    // The engine calls Progress on the thread running the read. A concurrent rollback
+    // signals just this statement, leaving unrelated calls and cleanup alone.
+    static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// One statement on a snapshot that survives the HTTP request.
+pub fn run_owned(
+    tx: &OwnedTransaction,
+    query: &Query,
+    cancel: Arc<AtomicBool>,
+) -> Result<Rows, Error> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CANCEL.replace(None);
+        }
+    }
+    CANCEL.replace(Some(cancel));
+    let _reset = Reset;
     match query {
         Query::Sql(text, params) => tx.query(text, params),
         Query::Cypher(text, params) => tx.cypher(text, &by_name(params)),

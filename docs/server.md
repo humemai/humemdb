@@ -134,7 +134,8 @@ What differs on a server:
 
 | On a file | On a server |
 |---|---|
-| `transaction()`, `with conn:`, `BEGIN`, `commit()`, `rollback()` | raise, since a transaction does not stay open across requests: use `batch()`. To close at the end of a block, use `contextlib.closing(conn)` |
+| `transaction(read_only=True)` | [a short read snapshot](#read-only-transactions) |
+| `transaction()`, `with conn:`, `BEGIN`, `commit()`, `rollback()` | raise. Use `batch()` for writes. To close at the end of a block, use `contextlib.closing(conn)` |
 | `limits()` | not used: [the limits of the server](#limits) hold |
 | `explain()`, `advise()`, `enable_checksums()`, `executescript()` | raise: run them on the file while no server has it |
 | `engine` of a cursor or result | None |
@@ -154,6 +155,7 @@ What differs on a server:
 | `POST /v1/sql/arrow` | one [read-only SQL statement](#read-sql-as-arrow) with an Arrow IPC answer |
 | `POST /v1/cypher` | one Cypher statement: `{"query": ..., "params": {...}}` |
 | `POST /v1/batch` | several statements as one transaction |
+| `POST /v1/transaction/{begin,sql,cypher,commit,rollback}` | [a read-only transaction](#read-only-transactions) |
 | `POST /v1/import` | [a file](#import-a-file) or [Arrow data](#import-arrow-data) as one transaction |
 | `GET /v1/schema` | tables, labels, relationship types, and indexes |
 | `POST /mcp` | [tools for agents](#agents-mcp) |
@@ -180,7 +182,23 @@ POST /v1/batch
 {"results":[{"changes":1,"columns":["id"],"last_insert_rowid":1,"rows":[[1]],"truncated":false},{"changes":1,"columns":[],"last_insert_rowid":1,"rows":[],"truncated":false}]}
 ```
 
-`BEGIN`, `COMMIT`, and `ROLLBACK` cannot be sent: a transaction does not stay open across requests. Use a batch.
+`BEGIN`, `COMMIT`, and `ROLLBACK` cannot be sent as SQL. Use a batch for writes.
+
+## Read-only transactions
+
+Use `with conn.transaction(read_only=True):` or `async with conn.transaction(read_only=True):` to read one state of the database while others write. Inside the block, use `execute`, `read`, `cypher`, or `read_cypher`. Each thread or async task has its own scope. The client ends the snapshot on exit and never retries a request.
+
+Keep the entire block in the thread or task that opened it. Never yield from a generator inside the block or move it to another thread or task. Calls in an independent context run outside the snapshot and can write. If the task ends with a snapshot still open, the client rolls it back.
+
+Await calls directly inside the block. A child task that inherits the block's context must open its own read-only block to use the connection. Calls outside a block in that task raise `ProgrammingError` while the parent's block is open. This also applies to `asyncio.wait_for` with a timeout on Python 3.11, which runs the call in another task. Use `asyncio.timeout` around a direct await. Independent tasks can share the connection, including tasks started before the block or with `asyncio.create_task(..., context=contextvars.Context())`.
+
+Over HTTP, post `{"read_only":true}` to `/v1/transaction/begin`. The answer gives an opaque ID in `transaction`. Use the same bearer token throughout. Post the ID and a normal statement to `/v1/transaction/sql` or `/v1/transaction/cypher`, for example `{"transaction":"ID","statement":{"query":"SELECT count(*) FROM person"}}`. The usual result and request limits apply. Post `{"transaction":"ID"}` to `/v1/transaction/commit` or `/v1/transaction/rollback` to release the snapshot. Both return `{"ended":true}`.
+
+The request size and JSON nesting limits apply to the entire body, including the transaction ID and the outer object around the statement. A statement at either limit may fit on `/v1/sql` or `/v1/cypher` and exceed it inside a snapshot.
+
+An async task cancelled during a snapshot stops waiting. If a request has already started, cleanup continues in the background and `await conn.close()` waits for it. A normal exit still reports an expired snapshot, even after successful reads.
+
+A snapshot can delay WAL checkpoints. The server allows eight open snapshots and expires each after 10 seconds idle or 30 seconds total. The server measures both limits. The idle clock restarts when a statement finishes, so network delays and time waiting on the client between requests count toward it. A command in progress uses at most the remaining lifetime as its time limit. A missing, expired, ended, or differently owned ID gives `not_found` (404). A ninth snapshot or a concurrent statement or commit on one ID gives `busy` (503). A rollback during a read revokes the ID immediately and asks the engine to stop the read. The reader returns to the pool when that call finishes. If a reply is lost, the client cannot confirm the outcome. An abandoned snapshot expires on the server.
 
 ## Read SQL as Arrow
 

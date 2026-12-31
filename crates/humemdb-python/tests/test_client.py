@@ -2,7 +2,9 @@
 the embedded connection, and what only a server connection does."""
 
 import asyncio
+import concurrent.futures
 import contextlib
+import contextvars
 import datetime
 import enum
 import http.server
@@ -13,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import weakref
 
 import httpx2
 import pytest
@@ -723,7 +726,754 @@ def test_tasks_wait_for_each_others_transaction(path):
     asyncio.run(run())
 
 
-def test_a_server_has_no_async_transaction(running):
+def test_read_only_server_transaction(remote):
+    remote.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+    with remote.transaction(read_only=True) as snapshot:
+        assert snapshot is remote and remote.in_transaction
+        writer = threading.Thread(target=remote.execute, args=("INSERT INTO person(name) VALUES ('Ada')",))
+        writer.start()
+        writer.join()
+        assert remote.execute("SELECT count(*) FROM person").fetchone() == (0,)
+        assert remote.cypher("MATCH (p:person) RETURN count(*) AS n").single()["n"] == 0
+        for operation in (
+            lambda: remote.execute("DELETE FROM person"),
+            lambda: remote.batch([{"sql": "DELETE FROM person"}]),
+            lambda: remote.executemany("DELETE FROM person WHERE id=?", [(1,)]),
+            lambda: remote.import_file("not-opened.csv", table="person"),
+            lambda: remote.close(),
+        ):
+            with pytest.raises(humemdb.ProgrammingError):
+                operation()
+        with pytest.raises(humemdb.ProgrammingError):
+            with remote.transaction(read_only=True):
+                pass
+    assert not remote.in_transaction
+    assert remote.read("SELECT name FROM person").fetchall() == [("Ada",)]
+    with pytest.raises(ValueError):
+        with remote.transaction(read_only=True):
+            raise ValueError
+    assert not remote.in_transaction
+
+
+def test_async_server_snapshot_is_local_to_the_task(running):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            await conn.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+            ready = asyncio.Event()
+
+            async def write():
+                await ready.wait()
+                await conn.execute("INSERT INTO t VALUES (1)")
+
+            independent = asyncio.create_task(write())
+            async with conn.transaction(read_only=True):
+                with pytest.raises(humemdb.ProgrammingError):
+                    await asyncio.create_task(conn.execute("DELETE FROM t"))
+                ready.set()
+                await independent
+                await asyncio.create_task(conn.execute("INSERT INTO t VALUES (2)"), context=contextvars.Context())
+
+                async def another_snapshot():
+                    async with conn.transaction(read_only=True):
+                        return (await conn.read("SELECT id FROM t")).fetchall()
+
+                assert await asyncio.create_task(another_snapshot()) == [(1,), (2,)]
+                assert (await conn.read("SELECT id FROM t")).fetchall() == []
+                with pytest.raises(humemdb.ProgrammingError):
+                    await conn.execute("DELETE FROM t")
+                with pytest.raises(humemdb.ProgrammingError):
+                    await asyncio.wait_for(conn.execute("DELETE FROM t"), 5)
+                with pytest.raises(humemdb.ProgrammingError):
+                    await asyncio.wait_for(asyncio.gather(conn.close()), 5)
+            assert (await conn.read("SELECT id FROM t")).fetchall() == [(1,), (2,)]
+
+    asyncio.run(run())
+
+
+def test_snapshot_tasks_sharing_one_context_keep_their_own_views(running):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            await conn.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+            first = asyncio.Event()
+            second = asyncio.Event()
+            finished = asyncio.Event()
+
+            async def earlier():
+                async with conn.transaction(read_only=True):
+                    assert (await conn.read("SELECT id FROM t")).fetchall() == []
+                    first.set()
+                    await second.wait()
+                    assert (await conn.read("SELECT id FROM t")).fetchall() == []
+                    with pytest.raises(humemdb.ProgrammingError):
+                        async with conn.transaction(read_only=True):
+                            pytest.fail("nested snapshot")
+                finished.set()
+
+            async def later():
+                async with conn.transaction(read_only=True):
+                    second.set()
+                    await finished.wait()
+                    assert (await conn.read("SELECT id FROM t")).fetchall() == [(1,)]
+                    # The older scope ended out of order. Do not retain it behind
+                    # the live scope when these tasks keep taking turns.
+                    assert conn._snapshot.get().previous is None
+
+            shared = contextvars.Context()
+            async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                tasks.create_task(earlier(), context=shared)
+                await first.wait()
+                await conn.execute("INSERT INTO t VALUES (1)")
+                tasks.create_task(later(), context=shared)
+
+    asyncio.run(run())
+
+
+def test_close_can_retry_after_cancelling_all_tasks():
+    async def run():
+        conn = await humemdb.connect_async(":memory:")
+        async with conn._lock:
+            closing = asyncio.create_task(conn.close())
+            await asyncio.sleep(0)
+            assert conn._closing is not None
+            conn._closing.cancel()
+        # Retry before the cancelled task has had a chance to unwind.
+        await conn.close()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert conn._closed
+
+    asyncio.run(run())
+
+
+def test_close_rejoins_queued_shutdown_after_task_cancellation():
+    async def run():
+        conn = await humemdb.connect_async(":memory:")
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(1))
+        release = threading.Event()
+        busy = loop.run_in_executor(None, release.wait, 5)
+        try:
+            closing = asyncio.create_task(conn.close())
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert conn._closed
+            conn._closing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+            retry = asyncio.create_task(conn.close())
+            await asyncio.sleep(0)
+            assert not retry.done()
+        finally:
+            release.set()
+            await busy
+        await retry
+        with pytest.raises(humemdb.ProgrammingError):
+            conn._connection.execute("SELECT 1")
+
+    asyncio.run(run())
+
+
+def test_snapshot_normal_exit_rejects_an_abandoned_block(running):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            block = conn.transaction(read_only=True)
+            await asyncio.create_task(block.__aenter__())
+            await asyncio.sleep(0)
+            with pytest.raises(humemdb.ProgrammingError, match="task that opened"):
+                await block.__aexit__(None, None, None)
+
+    asyncio.run(run())
+
+
+def test_snapshot_teardown_can_move_between_threads(remote):
+    block = remote.transaction(read_only=True)
+    block.__enter__()
+    assert remote.in_transaction
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        with pytest.raises(humemdb.ProgrammingError, match="close"):
+            pool.submit(remote.close).result()
+        assert not pool.submit(block.__exit__, None, None, None).result()
+    assert not remote.in_transaction
+    assert remote.execute("SELECT 1").fetchone() == (1,)
+
+
+def test_snapshot_context_does_not_grow_per_connection(running):
+    async def run():
+        before = len(contextvars.copy_context())
+        for _ in range(3):
+            async with humemdb.connect_async(running.url, token=running.token) as conn:
+                async with conn.transaction(read_only=True):
+                    assert conn._snapshot in contextvars.copy_context()
+                    assert (await conn.read("SELECT 1")).fetchone() == (1,)
+                assert conn._snapshot not in contextvars.copy_context()
+            assert len(contextvars.copy_context()) == before
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fresh_context", [True, False])
+def test_snapshot_teardown_can_move_between_tasks(running, fresh_context):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            await conn.execute("CREATE TABLE t(id)")
+            await conn.execute("INSERT INTO t VALUES (1)")
+
+            async def rows():
+                async with conn.transaction(read_only=True):
+                    yield 1
+
+            generator = rows()
+            assert await anext(generator) == 1
+
+            async def close_inside_another_snapshot():
+                async with conn.transaction(read_only=True):
+                    await generator.aclose()
+                    with pytest.raises(humemdb.ProgrammingError):
+                        await conn.execute("DELETE FROM t")
+                    assert (await conn.read("SELECT id FROM t")).fetchall() == [(1,)]
+
+            context = contextvars.Context() if fresh_context else None
+            await asyncio.create_task(close_inside_another_snapshot(), context=context)
+            assert (await conn.execute("SELECT id FROM t")).fetchall() == [(1,)]
+            async with conn.transaction(read_only=True):
+                assert (await conn.execute("SELECT 1")).fetchone() == (1,)
+
+    asyncio.run(run())
+
+
+def test_child_snapshot_teardown_restores_the_inherited_guard(running):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            await conn.execute("CREATE TABLE t(id)")
+
+            async def rows():
+                async with conn.transaction(read_only=True):
+                    yield 1
+
+            async def child():
+                generator = rows()
+                assert await anext(generator) == 1
+                await asyncio.create_task(generator.aclose())
+                with pytest.raises(humemdb.ProgrammingError):
+                    await conn.execute("INSERT INTO t VALUES (1)")
+                with pytest.raises(humemdb.ProgrammingError):
+                    await asyncio.wait_for(conn.close(), 5)
+
+            async with conn.transaction(read_only=True):
+                await asyncio.create_task(child())
+            assert (await conn.read("SELECT id FROM t")).fetchall() == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("finalize_first", [False, True])
+def test_snapshot_owner_finished_with_a_retained_generator(running, monkeypatch, finalize_first):
+    async def run():
+        conn = await humemdb.connect_async(running.url, token=running.token)
+        end = conn._connection._end_read
+        endings = []
+
+        def record(transaction, commit):
+            endings.append(commit)
+            end(transaction, commit)
+
+        monkeypatch.setattr(conn._connection, "_end_read", record)
+
+        async def rows():
+            async with conn.transaction(read_only=True):
+                yield 1
+
+        generator = rows()
+        try:
+            owner = asyncio.create_task(anext(generator))
+            assert await owner == 1
+            finished_owner = weakref.ref(owner)
+            del owner
+            if finalize_first:
+                await generator.aclose()
+            await asyncio.wait_for(conn.close(), 2)
+            assert endings == [False]
+            assert finished_owner() is None
+        finally:
+            await generator.aclose()
+            await conn.close()
+        assert endings == [False]
+
+    asyncio.run(run())
+
+
+def test_failed_snapshot_rollback_preserves_the_original_exception(remote, running, monkeypatch):
+    def failed(*args):
+        raise humemdb.InterfaceError("snapshot expired")
+
+    monkeypatch.setattr(remote, "_end_read", failed)
+    with pytest.raises(ValueError, match="original") as exc:
+        with remote.transaction(read_only=True):
+            raise ValueError("original")
+    assert "snapshot expired" in exc.value.__notes__[0]
+    original = ValueError("refuses notes")
+    original.__notes__ = ()
+    with pytest.raises(ValueError) as caught, remote.transaction(read_only=True):
+        raise original
+    assert caught.value is original
+    assert not remote.in_transaction
+
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            monkeypatch.setattr(conn._connection, "_end_read", failed)
+            with pytest.raises(asyncio.CancelledError) as cancelled:
+                async with conn.transaction(read_only=True):
+                    raise asyncio.CancelledError
+        # A cancelled caller returns before cleanup. Closing waits for its result.
+        assert "snapshot expired" in cancelled.value.__notes__[0]
+
+        async with asyncio.timeout(5), humemdb.connect_async(running.url, token=running.token) as conn:
+            monkeypatch.setattr(conn._connection, "_end_read", failed)
+            with pytest.raises(ValueError) as caught:
+                async with conn.transaction(read_only=True):
+                    raise original
+            assert caught.value is original
+
+    asyncio.run(run())
+
+
+def test_async_close_waits_for_the_snapshot_of_another_task(running):
+    async def run():
+        conn = await humemdb.connect_async(running.url, token=running.token)
+        active = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold():
+            async with conn.transaction(read_only=True):
+                active.set()
+                await release.wait()
+                assert (await conn.read("SELECT 1")).fetchone() == (1,)
+                with pytest.raises(humemdb.ProgrammingError):
+                    await conn.close()
+
+        task = asyncio.create_task(hold())
+        await active.wait()
+        closing = asyncio.create_task(conn.close())
+        await asyncio.sleep(0)
+        try:
+            assert not closing.done()
+            with pytest.raises(humemdb.ProgrammingError):
+                async with conn.transaction(read_only=True):
+                    pass
+            closing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+            with pytest.raises(humemdb.ProgrammingError):
+                await conn.execute("SELECT 1")
+        finally:
+            release.set()
+            await task
+            await conn.close()
+        assert conn._connection._closed
+
+    asyncio.run(run())
+
+
+def test_cancelled_snapshot_begin_is_removed_from_the_worker_queue(running, monkeypatch):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            release = threading.Event()
+            started = asyncio.Event()
+            loop = asyncio.get_running_loop()
+            waiting = threading.Barrier(8, action=lambda: loop.call_soon_threadsafe(started.set), timeout=10)
+            attempted = []
+
+            def blocked_read(*args):
+                waiting.wait()
+                assert release.wait(10)
+
+            monkeypatch.setattr(conn._connection, "read", blocked_read)
+            monkeypatch.setattr(conn._connection, "_begin_read", lambda: attempted.append(True))
+            readers = [asyncio.create_task(conn.read("SELECT 1")) for _ in range(8)]
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                opening = asyncio.create_task(conn.transaction(read_only=True).__aenter__())
+                await asyncio.sleep(0)
+                opening.cancel()
+                done, _ = await asyncio.wait([opening], timeout=5)
+                assert done and opening.cancelled()
+            finally:
+                release.set()
+                await asyncio.gather(*readers, return_exceptions=True)
+        assert not attempted
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stage", ["begin", "rollback"])
+def test_cancelled_snapshot_cleanup_continues_until_close(running, monkeypatch, stage):
+    async def run():
+        conn = await humemdb.connect_async(running.url, token=running.token)
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        send = conn._connection._http.send
+        requests = []
+
+        def delayed(request):
+            route = request.url.path.rsplit("/", 1)[-1]
+            requests.append(route)
+            if route == stage:
+                loop.call_soon_threadsafe(started.set)
+                if stage == "begin":
+                    loop.call_soon_threadsafe(timer.reschedule, loop.time())
+                assert release.wait(10)
+            return send(request)
+
+        monkeypatch.setattr(conn._connection._http, "send", delayed)
+        timer = asyncio.timeout(None)
+
+        async def hold():
+            async with timer:
+                async with conn.transaction(read_only=True):
+                    timer.reschedule(loop.time())
+                    await asyncio.Event().wait()
+
+        task = asyncio.create_task(hold())
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            done, _ = await asyncio.wait([task], timeout=5)
+            assert done
+            with pytest.raises(TimeoutError):
+                await task
+            closing = asyncio.create_task(conn.close())
+            await asyncio.sleep(0)
+            assert not closing.done()
+        finally:
+            release.set()
+            await conn.close()
+            await asyncio.gather(task, return_exceptions=True)
+        assert requests == ["begin", "rollback"]
+
+    asyncio.run(run())
+
+
+def test_close_after_loop_ends_during_snapshot_rollback(running, monkeypatch):
+    release = threading.Event()
+    started = threading.Event()
+    finished = threading.Event()
+
+    async def work():
+        conn = await humemdb.connect_async(running.url, token=running.token)
+        end = conn._connection._end_read
+
+        def delayed(transaction, success):
+            started.set()
+            assert release.wait(5)
+            end(transaction, success)
+            finished.set()
+
+        monkeypatch.setattr(conn._connection, "_end_read", delayed)
+        with pytest.raises(asyncio.CancelledError):
+            async with conn.transaction(read_only=True):
+                raise asyncio.CancelledError
+        assert await asyncio.to_thread(started.wait, 3)
+        return conn
+
+    try:
+        conn = asyncio.run(work())
+    finally:
+        release.set()
+    asyncio.run(conn.close())
+    assert finished.is_set()
+
+
+def test_cancelled_snapshot_begin_rolls_back_off_the_loop(running, monkeypatch):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            begin = conn._connection._begin_read
+            end = conn._connection._end_read
+            loop = asyncio.get_running_loop()
+            called = []
+
+            def cancel_after_begin():
+                transaction = begin()
+                loop.call_soon_threadsafe(task.cancel)
+                return transaction
+
+            def rollback(transaction, commit):
+                called.append((threading.current_thread(), commit))
+                end(transaction, commit)
+
+            monkeypatch.setattr(conn._connection, "_begin_read", cancel_after_begin)
+            monkeypatch.setattr(conn._connection, "_end_read", rollback)
+
+            async def hold():
+                async with conn.transaction(read_only=True):
+                    await asyncio.sleep(60)
+
+            task = asyncio.create_task(hold())
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert len(called) == 1 and called[0][0] != threading.current_thread() and not called[0][1]
+
+    asyncio.run(run())
+
+
+def test_snapshot_read_timeout_preserves_the_original_error(running):
+    with contextlib.closing(humemdb.connect(running.url, token=running.token, timeout=0.25)) as conn:
+        with pytest.raises(humemdb.OperationalError) as error:
+            with conn.transaction(read_only=True):
+                conn.read(
+                    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000000000) SELECT sum(i) FROM n"
+                )
+        assert error.value.code == "timeout"
+        assert not getattr(error.value, "__notes__", [])
+        assert not conn.in_transaction
+
+
+def test_cancelled_snapshot_read_releases_its_reader(running):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            query = (
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000000000) SELECT sum(i) FROM n"
+            )
+            for _ in range(8):
+                with pytest.raises(TimeoutError):
+                    async with asyncio.timeout(None) as timer:
+                        async with conn.transaction(read_only=True):
+                            timer.reschedule(asyncio.get_running_loop().time() + 0.1)
+                            await conn.read(query)
+            async with conn.transaction(read_only=True):
+                assert (await conn.read("SELECT 1")).fetchone() == (1,)
+
+    asyncio.run(run())
+
+
+def test_snapshot_read_can_run_with_all_ordinary_workers_busy(running, monkeypatch):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            loop = asyncio.get_running_loop()
+            started = asyncio.Event()
+            release = threading.Event()
+            waiting = threading.Barrier(8, action=lambda: loop.call_soon_threadsafe(started.set), timeout=10)
+            send = conn._connection._http.send
+
+            def blocked(request):
+                if request.url.path == "/v1/sql":
+                    waiting.wait()
+                    assert release.wait(10)
+                return send(request)
+
+            monkeypatch.setattr(conn._connection._http, "send", blocked)
+
+            async def ordinary():
+                await started_reading.wait()
+                await conn.read("SELECT 1")
+
+            started_reading = asyncio.Event()
+            tasks = [asyncio.create_task(ordinary()) for _ in range(8)]
+            try:
+                async with conn.transaction(read_only=True):
+                    started_reading.set()
+                    await asyncio.wait_for(started.wait(), 5)
+                    async with asyncio.timeout(5):
+                        assert (await conn.read("SELECT 2")).fetchone() == (2,)
+            finally:
+                release.set()
+                await asyncio.gather(*tasks)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("commit", [True, False])
+def test_one_stalled_snapshot_end_does_not_block_another(running, monkeypatch, commit):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            loop = asyncio.get_running_loop()
+            started = asyncio.Event()
+            release = threading.Event()
+            end = conn._connection._end_read
+            finished = threading.Event()
+
+            def delayed(transaction, success):
+                if success == commit:
+                    loop.call_soon_threadsafe(started.set)
+                    assert release.wait(10)
+                end(transaction, success)
+                if success != commit:
+                    finished.set()
+
+            monkeypatch.setattr(conn._connection, "_end_read", delayed)
+
+            async def block(success):
+                async with conn.transaction(read_only=True):
+                    if not success:
+                        raise ValueError("rollback")
+
+            first = asyncio.create_task(block(commit))
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                async with asyncio.timeout(5):
+                    if commit:
+                        with pytest.raises(ValueError, match="rollback"):
+                            await block(False)
+                    else:
+                        await block(True)
+                assert finished.is_set()
+            finally:
+                release.set()
+                if commit:
+                    await first
+                else:
+                    with pytest.raises(ValueError, match="rollback"):
+                        await first
+
+    asyncio.run(run())
+
+
+def test_snapshot_cleanup_can_run_with_all_read_workers_busy(running, monkeypatch):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            loop = asyncio.get_running_loop()
+            started = asyncio.Event()
+            release = threading.Event()
+            waiting = threading.Barrier(8, action=lambda: loop.call_soon_threadsafe(started.set), timeout=10)
+            send = conn._connection._http.send
+
+            def blocked(request):
+                if request.url.path.endswith("/transaction/sql"):
+                    waiting.wait()
+                    assert release.wait(10)
+                response = send(request)
+                if request.url.path.endswith("/rollback"):
+                    release.set()
+                return response
+
+            monkeypatch.setattr(conn._connection._http, "send", blocked)
+
+            async def read():
+                async with conn.transaction(read_only=True):
+                    await conn.read("SELECT 1")
+
+            tasks = [asyncio.create_task(read()) for _ in range(8)]
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                for task in tasks:
+                    task.cancel()
+                done, pending = await asyncio.wait(tasks, timeout=5)
+                assert not pending and all(task.cancelled() for task in done)
+                await asyncio.wait_for(asyncio.to_thread(release.wait, 5), 6)
+                assert release.is_set()
+            finally:
+                release.set()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("commit", [True, False])
+def test_cancel_during_snapshot_end_clears_the_scope_before_the_reply(running, monkeypatch, commit):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            loop = asyncio.get_running_loop()
+            entered = asyncio.Event()
+            release = threading.Event()
+            end = conn._connection._end_read
+
+            def delayed(transaction, success):
+                assert success == commit
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(10)
+                end(transaction, success)
+
+            monkeypatch.setattr(conn._connection, "_end_read", delayed)
+
+            async def block():
+                try:
+                    async with conn.transaction(read_only=True):
+                        if not commit:
+                            raise ValueError("original")
+                except (ValueError, asyncio.CancelledError):
+                    assert not conn._in_transaction()
+                    assert (await conn.execute("SELECT 1")).fetchone() == (1,)
+                    raise
+
+            task = asyncio.create_task(block())
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 5)
+            finally:
+                release.set()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_handled_snapshot_timeout_rolls_back_only_on_busy_commit(remote, running, monkeypatch):
+    def intercept(connection):
+        requests = []
+        send = connection._http.send
+
+        def delayed(request):
+            route = request.url.path.rsplit("/", 1)[-1]
+            requests.append(route)
+            if route == "sql":
+                raise httpx2.ReadTimeout("statement still running")
+            if route == "commit":
+                return httpx2.Response(503, json={"error": {"code": "busy", "message": "still running"}})
+            return send(request)
+
+        monkeypatch.setattr(connection._http, "send", delayed)
+        return requests
+
+    calls = intercept(remote)
+    with remote.transaction(read_only=True):
+        with pytest.raises(humemdb.OperationalError, match="did not answer"):
+            remote.read("SELECT 1")
+    assert calls == ["begin", "sql", "commit", "rollback"]
+
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            calls = intercept(conn._connection)
+            async with conn.transaction(read_only=True):
+                with pytest.raises(humemdb.OperationalError, match="did not answer"):
+                    await conn.read("SELECT 1")
+            assert calls == ["begin", "sql", "commit", "rollback"]
+
+    asyncio.run(run())
+
+
+def test_snapshot_commit_reports_a_missing_id_after_a_successful_read(running):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            with pytest.raises(humemdb.InterfaceError) as error:
+                async with conn.transaction(read_only=True):
+                    assert (await conn.read("SELECT 1")).fetchone() == (1,)
+                    # Invalidate the ID without waiting for the server's idle deadline.
+                    await asyncio.to_thread(conn._connection._end_read, conn._snapshot_id(), False)
+            assert error.value.code == "not_found"
+
+    asyncio.run(run())
+
+
+def test_lost_snapshot_end_is_never_replayed(remote, monkeypatch):
+    send = remote._http.send
+    calls = []
+
+    def lose_reply(request):
+        response = send(request)
+        if request.url.path.endswith("/commit"):
+            calls.append(request.url.path)
+            raise httpx2.ReadError("lost reply")
+        return response
+
+    monkeypatch.setattr(remote._http, "send", lose_reply)
+    with pytest.raises(humemdb.OperationalError):
+        with remote.transaction(read_only=True):
+            assert remote.execute("SELECT 1").fetchone() == (1,)
+    assert calls == ["/v1/transaction/commit"]
+    assert not remote.in_transaction
+
+
+def test_a_server_has_no_async_write_transaction(running):
     async def run():
         async with humemdb.connect_async(running.url, token=running.token) as conn:
             with pytest.raises(humemdb.NotSupportedError, match="batch"):
@@ -799,6 +1549,17 @@ def test_cypher_parameters_of_any_name(tmp_path):
             assert result.data() == [{"a": "GET", "b": "f"}]
 
     asyncio.run(main())
+
+
+def test_snapshot_cypher_parameters_of_any_name(running):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            async with conn.transaction(read_only=True):
+                for query in (conn.cypher, conn.read_cypher):
+                    result = await query("RETURN $method AS a, $transaction AS b", method="GET", transaction="tx")
+                    assert result.data() == [{"a": "GET", "b": "tx"}]
+
+    asyncio.run(run())
 
 
 def test_close_waits_for_the_transaction_of_another_task(tmp_path):

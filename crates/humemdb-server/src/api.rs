@@ -46,6 +46,7 @@ pub struct Server {
     /// Held shared by every call into the engine, so that a stop can wait for them.
     pub jobs: Arc<RwLock<()>>,
     pub stopping: AtomicBool,
+    pub(crate) transactions: crate::transactions::Transactions,
     probe: Arc<Semaphore>,
 }
 
@@ -68,6 +69,7 @@ impl Server {
             writing: Mutex::new(None),
             jobs: Arc::new(RwLock::new(())),
             stopping: AtomicBool::new(false),
+            transactions: Default::default(),
             probe: Arc::new(Semaphore::new(1)),
         }
     }
@@ -82,6 +84,9 @@ impl Server {
             return Err(Failure::stopping());
         }
         let running = self.jobs.clone().read_owned().await;
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(Failure::stopping());
+        }
         let server = self.clone();
         tokio::task::spawn_blocking(move || {
             let _running = running;
@@ -312,6 +317,11 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/v1/sql", post(sql))
         .route("/v1/sql/arrow", post(sql_arrow))
         .route("/v1/cypher", post(cypher))
+        .route("/v1/transaction/begin", post(begin))
+        .route("/v1/transaction/sql", post(transaction_sql))
+        .route("/v1/transaction/cypher", post(transaction_cypher))
+        .route("/v1/transaction/commit", post(end))
+        .route("/v1/transaction/rollback", post(rollback))
         .route("/v1/batch", post(batch))
         .route("/v1/import", post(crate::import::import))
         .route("/v1/schema", get(schema_of))
@@ -519,15 +529,101 @@ async fn statement(
     cypher: bool,
 ) -> Result<(Query, Limits, bool), Failure> {
     let one: One = body(s, request).await?;
-    let limits = Lower {
-        timeout_s: one.timeout_s,
-        max_rows: one.max_rows,
-        max_bytes: one.max_bytes,
+    one.parse(s, cypher)
+}
+
+impl One {
+    fn parse(self, s: &Server, cypher: bool) -> Result<(Query, Limits, bool), Failure> {
+        let one = self;
+        let limits = Lower {
+            timeout_s: one.timeout_s,
+            max_rows: one.max_rows,
+            max_bytes: one.max_bytes,
+        }
+        .of(s.limits)?;
+        let only_read = one.read;
+        let query = params_of(cypher, one.query, one.params, None)?;
+        Ok((query, limits, only_read))
     }
-    .of(s.limits)?;
-    let only_read = one.read;
-    let query = params_of(cypher, one.query, one.params, None)?;
-    Ok((query, limits, only_read))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Begin {
+    read_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InTransaction {
+    transaction: String,
+    statement: One,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndTransaction {
+    transaction: String,
+}
+
+async fn begin(State(s): State<Arc<Server>>, request: Request) -> Result<Response, Failure> {
+    let owner = access(&request)?;
+    let start: Begin = body(&s, request).await?;
+    if !start.read_only {
+        return Err(Failure::new(
+            "read_only",
+            "interactive transactions only read",
+        ));
+    }
+    let id = s.job(move |s| s.transactions.begin(s, owner)).await?;
+    Ok(json_response(StatusCode::OK, &json!({"transaction": id})))
+}
+
+async fn transaction_sql(
+    State(s): State<Arc<Server>>,
+    request: Request,
+) -> Result<Response, Failure> {
+    in_transaction(s, request, false).await
+}
+
+async fn transaction_cypher(
+    State(s): State<Arc<Server>>,
+    request: Request,
+) -> Result<Response, Failure> {
+    in_transaction(s, request, true).await
+}
+
+async fn in_transaction(
+    s: Arc<Server>,
+    request: Request,
+    cypher: bool,
+) -> Result<Response, Failure> {
+    let owner = access(&request)?;
+    let call: InTransaction = body(&s, request).await?;
+    let (query, limits, _) = call.statement.parse(&s, cypher)?;
+    let out = s
+        .job(move |s| {
+            s.transactions
+                .query(s, owner, &call.transaction, query, limits)
+        })
+        .await?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+async fn end(State(s): State<Arc<Server>>, request: Request) -> Result<Response, Failure> {
+    finish(s, request, false).await
+}
+
+async fn rollback(State(s): State<Arc<Server>>, request: Request) -> Result<Response, Failure> {
+    finish(s, request, true).await
+}
+
+async fn finish(s: Arc<Server>, request: Request, rollback: bool) -> Result<Response, Failure> {
+    let owner = access(&request)?;
+    let end: EndTransaction = body(&s, request).await?;
+    s.job(move |s| s.transactions.end(owner, &end.transaction, rollback))
+        .await?;
+    Ok(json_response(StatusCode::OK, &json!({"ended": true})))
 }
 
 /// A statement is run as a read first. One that would write then waits in the line.

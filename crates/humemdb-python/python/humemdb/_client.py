@@ -15,8 +15,10 @@ import math
 import os
 import re
 import stat
+import threading
 import warnings
 from collections.abc import Iterator, Mapping
+from types import SimpleNamespace
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
@@ -40,7 +42,7 @@ def _unsupported(what: str, fix: str):
 
 
 def no_transaction(what: str):
-    return _unsupported(what, f"a transaction does not stay open across requests: {_USE_BATCH}")
+    return _unsupported(what, f"for writes, {_USE_BATCH}; for reads, use conn.transaction(read_only=True)")
 
 
 # values
@@ -662,8 +664,6 @@ class Cursor:
 class RemoteConnection:
     """``humemdb.connect("http://...")``: the methods of ``Connection``, asked of a server."""
 
-    in_transaction = False
-
     def __init__(self, url: str, token: str | None = None, timeout: float | None = None):
         token = token or os.environ.get("HUMEMDB_TOKEN")
         if not token:
@@ -687,6 +687,10 @@ class RemoteConnection:
             trust_env=not local,
         )
         self._urls: dict[str, httpx2.URL] = {}
+        self._scope = threading.local()
+        # A suspended block can be finalized on this thread during collection.
+        self._snapshot_lock = threading.RLock()
+        self._open_blocks = 0
         self._closed = False
         try:
             # a wrong URL or token is told now, not at the first statement
@@ -699,8 +703,20 @@ class RemoteConnection:
         if self._closed:
             raise refusal(embedded.ProgrammingError, "cannot operate on a closed connection", "misuse")
 
+    @property
+    def in_transaction(self) -> bool:
+        current = getattr(self._scope, "current", None)
+        return current is not None and current.transaction is not None
+
     def _post(self, route: str, body: dict) -> dict:
+        if self.in_transaction and route in ("v1/sql", "v1/cypher"):
+            route = route.replace("v1/", "v1/transaction/")
+            body = {"transaction": self._scope.current.transaction, "statement": body}
         return self._request("POST", route, body)
+
+    def _outside_snapshot(self) -> None:
+        if self.in_transaction:
+            raise refusal(embedded.ProgrammingError, "only SQL and Cypher reads work in this block", "read_only")
 
     def _request(
         self,
@@ -712,6 +728,8 @@ class RemoteConnection:
         params: dict | None = None,
     ) -> dict | bytes:
         self._check_open()
+        if not route.startswith("v1/transaction/"):
+            self._outside_snapshot()
         content = upload
         headers = {"Content-Type": "application/octet-stream"} if upload is not None else None
         if body is not None:
@@ -766,6 +784,14 @@ class RemoteConnection:
                 if upload is not None:
                     answer["columns"] = [tuple(c) for c in answer["columns"]]
                     return embedded.ImportResult._from_server(**answer)
+                if route == "v1/transaction/begin":
+                    if not isinstance(answer["transaction"], str) or not answer["transaction"]:
+                        raise ValueError
+                    return answer
+                if route in ("v1/transaction/commit", "v1/transaction/rollback"):
+                    if answer["ended"] is not True:
+                        raise ValueError
+                    return answer
                 # another service may answer 200 as well
                 for one in answer["results"] if route == "v1/batch" else [answer]:
                     _ = one["tables"] if route == "v1/schema" else (one["columns"], one["rows"], one["truncated"])
@@ -877,6 +903,7 @@ class RemoteConnection:
 
     def import_file(self, path, *, format=None, **kwargs):
         self._check_open()
+        self._outside_snapshot()
         path = os.fspath(path)
         if format == "arrow":
             raise refusal(embedded.ProgrammingError, "format= is 'csv', 'jsonl', or 'json', not 'arrow'", "misuse")
@@ -900,6 +927,7 @@ class RemoteConnection:
 
     def import_arrow(self, data, **kwargs):
         self._check_open()
+        self._outside_snapshot()
         params = _import_params("arrow", **kwargs)
         if not hasattr(data, "__arrow_c_stream__"):
             raise refusal(embedded.ProgrammingError, "import_arrow takes an object with __arrow_c_stream__", "misuse")
@@ -931,7 +959,67 @@ class RemoteConnection:
         raise _unsupported("enable_checksums()", _USE_EMBEDDED)
 
     def transaction(self, *, read_only: bool = False):
-        raise no_transaction("transaction()")
+        if read_only is not True:
+            raise no_transaction("a write transaction")
+        return self._snapshot()
+
+    def _begin_read(self) -> str:
+        if self.in_transaction:
+            raise refusal(embedded.ProgrammingError, "a transaction is already open", "misuse")
+        return self._post("v1/transaction/begin", {"read_only": True})["transaction"]
+
+    def _end_read(self, transaction: str, commit: bool) -> None:
+        body = {"transaction": transaction}
+        if commit:
+            try:
+                self._post("v1/transaction/commit", body)
+                return
+            except embedded.OperationalError as error:
+                if error.code != "busy":
+                    raise
+                # A read whose timeout the caller handled may still be running.
+                # The server refused the commit, and rollback can stop the read.
+        self._post("v1/transaction/rollback", body)
+
+    @contextlib.contextmanager
+    def _using(self, transaction: str):
+        # A context manager can be entered on one thread and exited on another.
+        # Invalidate the original thread's scope even if cleanup moves threads.
+        scope = SimpleNamespace(transaction=transaction)
+        self._scope.current = scope
+        try:
+            yield self
+        finally:
+            scope.transaction = None
+
+    @contextlib.contextmanager
+    def _snapshot(self):
+        # close() in any thread must leave the transport open until the end reply.
+        with self._snapshot_lock:
+            self._check_open()
+            self._open_blocks += 1
+        try:
+            transaction = self._begin_read()
+            try:
+                with self._using(transaction):
+                    yield self
+            except BaseException as original:
+                try:
+                    self._end_read(transaction, False)
+                except Exception as error:
+                    with contextlib.suppress(Exception):
+                        original.add_note(f"Could not confirm snapshot rollback: {error}")
+                raise
+            else:
+                self._end_read(transaction, True)
+        finally:
+            with self._snapshot_lock:
+                self._open_blocks -= 1
+
+    def _in_snapshot(self, transaction, method, /, *args, **kwargs):
+        # An async worker can serve a different task on its next call.
+        with self._using(transaction):
+            return method(*args, **kwargs)
 
     def commit(self):
         raise no_transaction("commit()")
@@ -949,5 +1037,10 @@ class RemoteConnection:
         return False
 
     def close(self) -> None:
-        self._closed = True
+        with self._snapshot_lock:
+            active = self._open_blocks
+            if not active:
+                self._closed = True
+        if active:
+            raise refusal(embedded.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
         self._http.close()

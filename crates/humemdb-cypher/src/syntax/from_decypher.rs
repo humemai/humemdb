@@ -886,8 +886,10 @@ fn updating(u: &dq::UpdatingClause) -> Refusal {
     Refusal::Feature(id, sp(span), WRITE_FIX)
 }
 
-/// The search procedures, by Neo4j's names. Every other procedure is refused.
-const SEARCH_PROCEDURES: [&str; 4] = [
+/// The procedures that are built, by Neo4j's names: the search procedures and one of APOC.
+/// Every other procedure is refused.
+const PROCEDURES: [&str; 5] = [
+    "apoc.algo.dijkstra",
     "db.index.fulltext.queryNodes",
     "db.index.vector.queryNodes",
     "db.index.fulltext.queryRelationships",
@@ -905,12 +907,12 @@ fn call(p: &dpr::ProcedureInvocation, items: Option<&dpr::YieldItems>, span: Spa
             .join("."),
         span: sp(f.span),
     };
-    if !SEARCH_PROCEDURES.contains(&procedure.text.as_str()) {
+    if !PROCEDURES.contains(&procedure.text.as_str()) {
         return Err(Refusal::Feature(
             "read.call",
             span,
             Some(
-                "only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL",
+                "only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships, and apoc.algo.dijkstra for a minimum total cost, are built: no other APOC or GDS procedure is; read the SQLite catalog or run the procedure's work in SQL",
             ),
         ));
     }

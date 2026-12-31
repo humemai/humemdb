@@ -183,7 +183,7 @@ The rows follow Neo4j:
 - Rows that are equal run the subquery each, and a null variable matches no pattern.
 - A returned name must differ from every variable outside the braces.
 
-`CALL (*)` imports every variable, and the older `CALL { WITH p ... }` imports what its first `WITH` names, in each part of a `UNION`. Without either, the subquery sees none.
+`CALL (*)` imports every variable, and the older `CALL { WITH p ... }` imports what its first `WITH` names, in each part of a `UNION`. Without either, the subquery sees none. As in Neo4j, that first `WITH` only names variables, as in `WITH p` or `WITH *`: `DISTINCT`, `WHERE`, `ORDER BY`, `SKIP`, `LIMIT`, and new names go in a second `WITH`.
 
 A lookup before the `CALL`, as in `MATCH (p:person {name: $name})`, keeps the work to the rows it finds, through the same indexes as a `MATCH` there.
 

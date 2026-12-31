@@ -4880,15 +4880,6 @@ impl Planner<'_> {
                 }
             }
         }
-        // The collect/UNWIND rewrite emits each entity directly. All rows
-        // from the original group still share one precision, even when the
-        // collected entities are distinct.
-        for i in partition_flags {
-            let args = std::iter::once(items[i].0.clone())
-                .chain(group_by.iter().cloned())
-                .collect();
-            items[i].0 = SExpr::Call(SqlFn::PartitionPrecision, args);
-        }
         // inside a CALL, the number of the outer row and its variables go along
         let mut carried_row = None;
         let mut carried = Vec::new();
@@ -4908,6 +4899,15 @@ impl Planner<'_> {
             items.push((row, rid.clone()));
             carried = self.pass_outer(&layouts, &mut items)?;
             carried_row = Some(rid);
+        }
+        // The collect/UNWIND rewrite emits each entity directly. All rows
+        // from the original group still share one precision, even when the
+        // collected entities are distinct. Inside a CALL a group is of one outer row.
+        for i in partition_flags {
+            let args = std::iter::once(items[i].0.clone())
+                .chain(group_by.iter().cloned())
+                .collect();
+            items[i].0 = SExpr::Call(SqlFn::PartitionPrecision, args);
         }
         let saved = self.cols.clone();
         for (v, l) in &outs {

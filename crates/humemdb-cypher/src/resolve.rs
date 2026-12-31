@@ -3728,7 +3728,7 @@ impl Resolver<'_> {
             // `CALL { WITH a, b ...`: the outer variables that this part reads
             if let ast::Clause::With(p) = c
                 && (i == 0 || matches!(input[i - 1], ast::Clause::Union { .. }))
-                && let Some(imported) = self.importing_with(p)
+                && let Some(imported) = self.importing_with(p, p.span)?
             {
                 self.scope = imported;
                 continue;
@@ -3981,31 +3981,58 @@ impl Resolver<'_> {
     }
 
     /// The scope that a leading `WITH a, b` or `WITH *` of a `CALL { }` part imports: it names
-    /// outer variables and does nothing else.
-    fn importing_with(&self, p: &ast::Projection) -> Option<BTreeMap<String, VarId>> {
-        let outer = self.enclosing.as_ref()?;
-        if p.distinct
-            || p.where_clause.is_some()
-            || !p.order_by.is_empty()
-            || p.skip.is_some()
-            || p.limit.is_some()
-        {
-            return None;
-        }
-        if p.star {
-            return (p.items.is_empty() && outer.values().all(|v| !self.vars[*v].path))
-                .then(|| outer.clone());
-        }
-        p.items
+    /// outer variables and does nothing else. `None` for a `WITH` that imports nothing. A
+    /// `WITH *` that does more is an error, as in Neo4j: as an ordinary `WITH` it would pass on
+    /// no variable, and the patterns after it would match anything.
+    fn importing_with(
+        &self,
+        p: &ast::Projection,
+        span: Span,
+    ) -> Result<Option<BTreeMap<String, VarId>>, Error> {
+        let Some(outer) = self.enclosing.as_ref().filter(|o| !o.is_empty()) else {
+            return Ok(None);
+        };
+        let plain = !p.distinct
+            && p.where_clause.is_none()
+            && p.order_by.is_empty()
+            && p.skip.is_none()
+            && p.limit.is_none();
+        let imported: Option<BTreeMap<String, VarId>> = if p.star {
+            if !plain || !p.items.is_empty() {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    "an importing WITH only names variables, as in WITH *: put DISTINCT, WHERE, ORDER BY, SKIP, LIMIT, and new names in a second WITH",
+                    span,
+                ));
+            }
+            Some(outer.clone())
+        } else if plain {
+            p.items
+                .iter()
+                .map(|it| match &it.expression.kind {
+                    ast::ExprKind::Variable(n)
+                        if it.alias.as_ref().is_none_or(|a| &a.text == n) =>
+                    {
+                        Some((n.clone(), *outer.get(n)?))
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            None
+        };
+        if imported
             .iter()
-            .map(|it| match &it.expression.kind {
-                ast::ExprKind::Variable(n) if it.alias.as_ref().is_none_or(|a| &a.text == n) => {
-                    let v = *outer.get(n)?;
-                    (!self.vars[v].path).then(|| (n.clone(), v))
-                }
-                _ => None,
-            })
-            .collect()
+            .flat_map(BTreeMap::values)
+            .any(|&v| self.vars[v].path)
+        {
+            return Err(self.refuse(
+                "ext.call_subquery",
+                span,
+                "import the nodes of the path, not the path itself",
+            ));
+        }
+        Ok(imported)
     }
 
     /// Every part of a `UNION` ends with a `RETURN` of the same column names, in any order

@@ -892,6 +892,13 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
     // a map under another repeated key is still followed
     let q = "MATCH (e:E {n: 1}) RETURN {d: coalesce(e.day, e.at), x: 1, x: 2}.d.day";
     assert_eq!(column(&db, q, &[]), "28", "{q}");
+    // of a repeated key nothing is told, so the value that SQL reads is read as it is
+    let q = "MATCH (e:E {n: 1}) WITH {d: {year: 7}, d: coalesce(e.day, e.at)} AS m RETURN m.d.year";
+    assert_eq!(column(&db, q, &[]), "7", "{q}");
+    // a list of dates is no date
+    let q = "RETURN coalesce([date('2026-01-01')], {year: 1}).year";
+    let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("every row"), "{err}");
     // a repeated key, whose first value SQL would read, is not read this way
     let q = "MATCH (e:E) RETURN coalesce(e.day, {year: 1, year: 2}).year";
     let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();

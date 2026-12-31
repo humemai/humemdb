@@ -5465,15 +5465,21 @@ impl Resolver<'_> {
             }
         };
         match e {
-            Expr::Map(entries) => Entry {
-                dated: (false, true),
-                map: Some(Rc::new(
-                    entries
-                        .iter()
-                        .map(|(key, x)| (key.clone(), self.entry(x)))
-                        .collect(),
-                )),
-            },
+            Expr::Map(entries) => {
+                let mut known = BTreeMap::new();
+                for (key, x) in entries {
+                    let entry = self.entry(x);
+                    // of a repeated key SQL reads the first value and Cypher means the last, so
+                    // nothing is told of it: it is read as it is
+                    if known.insert(key.clone(), entry).is_some() {
+                        known.insert(key.clone(), plain((false, true)));
+                    }
+                }
+                Entry {
+                    dated: (false, true),
+                    map: Some(Rc::new(known)),
+                }
+            }
             Expr::Var(v) => Entry {
                 dated: self.dated_here(e),
                 map: self.shapes.get(v).cloned(),
@@ -5547,7 +5553,10 @@ impl Resolver<'_> {
     /// Whether `e` is a date or a datetime wherever it is not null. A dynamic property under a
     /// name that a table declares as a date may hold anything.
     fn only_dates(&self, e: &Expr) -> bool {
-        self.dated(e) == (true, false) && !self.carries_dynamic(e)
+        // (`dated` speaks of the elements of a list too)
+        self.dated(e) == (true, false)
+            && !matches!(type_of(self.m, &self.vars, e), Type::List(_))
+            && !self.carries_dynamic(e)
     }
 
     fn carries_dynamic(&self, value: &Expr) -> bool {

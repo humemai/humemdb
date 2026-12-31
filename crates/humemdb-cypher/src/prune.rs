@@ -188,13 +188,20 @@ fn exists_each(e: &mut SExpr, f: &mut dyn FnMut(&mut Plan)) {
 
 /// The columns the plan reads, by alias. Aliases are unique in a plan, so this is per table.
 pub(crate) fn refs(p: &mut Plan) -> Refs {
+    refs_and_exists(p).0
+}
+
+fn refs_and_exists(p: &mut Plan) -> (Refs, bool) {
     let mut r = Refs::new();
-    each_expr(p, &mut |e| {
-        if let SExpr::Column { alias, name } = e {
+    let mut exists = false;
+    each_expr(p, &mut |e| match e {
+        SExpr::Column { alias, name } => {
             r.entry(alias.clone()).or_default().insert(name.clone());
         }
+        SExpr::Exists(_) => exists = true,
+        _ => {}
     });
-    r
+    (r, exists)
 }
 
 /// The output columns of the same projection that a sort key reads.
@@ -381,13 +388,14 @@ fn last(plan: &mut Plan) -> bool {
 }
 
 /// Drops the columns of derived tables that nothing reads, until none is left to drop (a
-/// column dropped outside may leave one inside unread).
-pub(crate) fn columns(plan: &mut Plan) {
+/// column dropped outside may leave one inside unread). Returns whether the remaining
+/// plan contains an `EXISTS` that might need the same-row rewrite.
+pub(crate) fn columns(plan: &mut Plan) -> bool {
     // Drop an exact pass-through before collecting references to all its columns.
     // Otherwise an unused precision flag may hide the match until pruning finishes.
     let collapsed = last(plan);
-    loop {
-        let r = refs(plan);
+    let has_exists = loop {
+        let (r, exists) = refs_and_exists(plan);
         let mut changed = false;
         each_plan(plan, &mut |p| {
             if let Plan::Derived { input, alias } = p {
@@ -395,12 +403,13 @@ pub(crate) fn columns(plan: &mut Plan) {
             }
         });
         if !changed {
-            break;
+            break exists;
         }
-    }
+    };
     if !collapsed {
         last(plan);
     }
+    has_exists
 }
 
 #[cfg(test)]
@@ -432,9 +441,18 @@ fn drop_the_last_projection_before_or_after_pruning_a_precision_flag() {
             distinct: false,
         };
         assert_eq!(last(&mut plan.clone()), inner == result);
-        columns(&mut plan);
+        assert!(!columns(&mut plan));
         assert_eq!(plan, result);
     }
+}
+
+#[test]
+fn find_exists_in_a_nested_expression_during_pruning() {
+    let mut plan = Plan::Filter {
+        input: Box::new(Plan::Unit),
+        predicate: SExpr::IsNull(false, Box::new(SExpr::Exists(Box::new(Plan::Unit)))),
+    };
+    assert!(columns(&mut plan));
 }
 
 /// Takes the tables in `gone` out of chains of tables joined without conditions of their own

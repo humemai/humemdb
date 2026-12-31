@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cc",
  "fallible-iterator",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "decypher",
  "humemdb-vector-form",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-graph-scale"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "humemdb",
  "rusqlite",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-vector"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "diskann",
  "diskann-quantization",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-vector-form"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "half",
 ]

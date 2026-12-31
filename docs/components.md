@@ -70,7 +70,7 @@ Set by the build script of `libsqlite3-sys` 0.41.0 for every bundled build (more
 
 ## Every package in Cargo.lock
 
-Workspace members: `humemdb` 0.10.0, `humemdb-conformance` 0.10.0, `humemdb-crash` 0.10.0, `humemdb-cypher` 0.10.0, `humemdb-fuzz` 0.10.0, `humemdb-overhead` 0.10.0, `humemdb-python` 0.10.0, `humemdb-server` 0.10.0, `humemdb-vector` 0.10.0, `humemdb-vector-form` 0.10.0, `humemdb-vector-index-bench` 0.10.0. The other packages, each pinned by its version and checksum in Cargo.lock. The licence texts and copyright notices of those compiled into the Python package ship in it, in [`rust-crates.txt`](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/rust-crates.txt):
+Workspace members: `humemdb` 0.11.0, `humemdb-conformance` 0.11.0, `humemdb-crash` 0.11.0, `humemdb-cypher` 0.11.0, `humemdb-fuzz` 0.11.0, `humemdb-overhead` 0.11.0, `humemdb-python` 0.11.0, `humemdb-server` 0.11.0, `humemdb-vector` 0.11.0, `humemdb-vector-form` 0.11.0, `humemdb-vector-index-bench` 0.11.0. The other packages, each pinned by its version and checksum in Cargo.lock. The licence texts and copyright notices of those compiled into the Python package ship in it, in [`rust-crates.txt`](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/rust-crates.txt):
 
 | package | version | licence | checksum | used by |
 |---|---|---|---|---|

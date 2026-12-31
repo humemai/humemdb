@@ -310,6 +310,45 @@ fn a_label_that_differs_from_another_only_by_case() {
     );
 }
 
+#[test]
+fn a_rel_table_cannot_reference_a_key_that_is_not_unique() {
+    said(
+        &[
+            "CREATE NODE TABLE P(id INT64, code INT64, PRIMARY KEY (id))",
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (P KEY (code))",
+        ],
+        "MATCH (a:P), (b:P) CREATE (a)-[:R]->(b)",
+        "CREATE REL TABLE",
+    );
+}
+
+#[test]
+fn an_end_whose_label_differs_from_another_only_by_case() {
+    said(
+        &[
+            "CREATE NODE TABLE P(id INT64, PRIMARY KEY (id))",
+            "CREATE TABLE u(id INTEGER PRIMARY KEY)",
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (u LABEL p, P)",
+        ],
+        "MATCH (a:P), (b:P) CREATE (a)-[:R]->(b)",
+        "CREATE REL TABLE",
+    );
+}
+
+#[test]
+fn a_merge_that_is_refused_whatever_is_declared() {
+    said(
+        &[P, Q, ROWS],
+        "MATCH (a:P), (b:Q) MERGE (a)-[:T {w: null}]->(b)",
+        "CREATE REL TABLE",
+    );
+    said(
+        &[],
+        "MERGE (n:Thing {x: 1}) ON CREATE SET n.x = 2",
+        "no node table has the label (:Thing)",
+    );
+}
+
 const ROWS_P: &str = "CREATE (:P {id: 1})";
 
 #[test]

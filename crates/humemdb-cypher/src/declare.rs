@@ -107,6 +107,17 @@ impl<'a> Walk<'a> {
 
     fn write(&mut self, path: &'a ast::PathPattern, merge: bool) -> Result<(), No> {
         let nodes = || std::iter::once(&path.start).chain(path.steps.iter().map(|(_, n)| n));
+        // a `MERGE` pattern with a null is refused whatever is declared
+        let properties = nodes()
+            .map(|n| &n.properties)
+            .chain(path.steps.iter().map(|(r, _)| &r.properties));
+        if merge
+            && properties.flatten().any(|p| {
+                matches!(p, ast::Properties::Map(e) if e.iter().any(|(_, v)| v.kind == ast::ExprKind::Null))
+            })
+        {
+            return Err(None);
+        }
         // the nodes of a `MERGE` of a relationship are bound before it
         let bound = merge && !path.steps.is_empty();
         for n in nodes() {
@@ -126,9 +137,6 @@ impl<'a> Walk<'a> {
                 Some(ast::Properties::Map(entries)) => entries.as_slice(),
                 Some(ast::Properties::Parameter(_)) => return Err(None),
             };
-            if merge && entries.iter().any(|(_, v)| v.kind == ast::ExprKind::Null) {
-                return Err(None);
-            }
             let w = self.entry(&label.text, false);
             w.nodes += 1;
             if merge {
@@ -224,6 +232,9 @@ impl<'a> Walk<'a> {
             }
             ast::Clause::Merge(m) => {
                 self.write(&m.pattern, true)?;
+                if rewrites(m) {
+                    return Err(None);
+                }
                 for item in m.on_create.iter().chain(&m.on_match) {
                     self.set(item)?;
                 }
@@ -243,6 +254,43 @@ impl<'a> Walk<'a> {
         }
         Ok(())
     }
+}
+
+/// The variable and the key that a `SET` item writes, where it writes one property.
+fn target(item: &ast::SetItem) -> Option<(&String, &String)> {
+    match item {
+        ast::SetItem::Property { variable, key, .. } => Some((&variable.text, &key.text)),
+        ast::SetItem::Map { .. } => None,
+    }
+}
+
+/// Whether `ON CREATE SET` or `ON MATCH SET` writes a property of the pattern again, or
+/// `ON CREATE SET` writes one twice.
+fn rewrites(m: &ast::Merge) -> bool {
+    let nodes = std::iter::once(&m.pattern.start).chain(m.pattern.steps.iter().map(|(_, n)| n));
+    let pattern = nodes.map(|n| (&n.variable, &n.properties)).chain(
+        m.pattern
+            .steps
+            .iter()
+            .map(|(r, _)| (&r.variable, &r.properties)),
+    );
+    let mut own = Vec::new();
+    for (variable, properties) in pattern {
+        if let (Some(v), Some(ast::Properties::Map(entries))) = (variable, properties) {
+            own.extend(entries.iter().map(|(k, _)| (&v.text, &k.text)));
+        }
+    }
+    let matched = m
+        .on_match
+        .iter()
+        .filter_map(target)
+        .any(|t| own.contains(&t));
+    matched
+        || m.on_create.iter().filter_map(target).any(|t| {
+            let again = own.contains(&t);
+            own.push(t);
+            again
+        })
 }
 
 /// The column type of a literal; `None` for a null, which writes no property.
@@ -311,6 +359,18 @@ fn plain(name: &str) -> bool {
 /// lists its properties.
 fn ours(m: &Mapping, table: &str) -> bool {
     m.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) && !m.listed.contains(table)
+}
+
+/// Whether `key` is the primary key or a unique index of `table`.
+fn unique(m: &Mapping, table: &str, key: &[String]) -> bool {
+    m.tables.get(table).is_some_and(|f| {
+        f.unique.iter().any(|u| {
+            u.len() == key.len()
+                && key
+                    .iter()
+                    .all(|k| u.iter().any(|c| c.eq_ignore_ascii_case(k)))
+        })
+    })
 }
 
 /// The label or type of the mapping that is `name`, or else one that is `name` in another case.
@@ -422,9 +482,16 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                 [] => {
                     let (from, to) = w.ends.ok_or(None)?;
                     for label in [from, to] {
-                        let declared = match m.sources_reading(label).collect::<Vec<_>>()[..] {
-                            [i] => {
-                                known(m, label, false) == Some(label) && ours(m, &m.nodes[i].table)
+                        let same: Vec<_> = m
+                            .nodes
+                            .iter()
+                            .filter(|n| n.labels.iter().any(|l| l.eq_ignore_ascii_case(label)))
+                            .collect();
+                        let declared = match same[..] {
+                            [n] => {
+                                known(m, label, false) == Some(label)
+                                    && ours(m, &n.table)
+                                    && unique(m, &n.table, &n.key)
                             }
                             [] => all
                                 .iter()
@@ -565,8 +632,12 @@ pub(crate) fn fix(m: &Mapping, tree: &ast::Query, refused: &str, first: &str) ->
 /// parameter.
 pub(crate) fn add_a_property(m: &Mapping, table: &str) -> String {
     let add = if m.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) {
-        let tick = if plain(table) { "" } else { "`" };
-        format!("ALTER TABLE {tick}{table}{tick} ADD <property> <type>")
+        let name = if plain(table) {
+            table.to_owned()
+        } else {
+            format!("`{}`", table.replace('`', "``"))
+        };
+        format!("ALTER TABLE {name} ADD <property> <type>")
     } else {
         format!(
             "ALTER TABLE {} ADD COLUMN <property> <type> with conn.execute",

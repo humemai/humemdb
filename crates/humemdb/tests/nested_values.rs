@@ -94,3 +94,43 @@ fn an_entry_compares_by_its_value() {
         ),
     );
 }
+
+/// SQLite reads `TRUE` and `FALSE` as columns where a table has columns of those names, and
+/// writes a membership test twice beside a `NOCASE` column.
+#[test]
+fn a_boolean_and_a_collated_column() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, \"true\" BOOLEAN, \
+                             \"false\" BOOLEAN); \
+         INSERT INTO person VALUES (1, 'True', 0, 1); \
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person)",
+    )
+    .unwrap();
+    assert_eq!(
+        one(
+            &db,
+            "MATCH (p:person) RETURN {a: p.id = 1, b: p.id = 2} AS r"
+        ),
+        one(&db, "RETURN {a: true, b: false} AS r"),
+    );
+    assert_eq!(
+        one(
+            &db,
+            "MATCH p = (:person)-[*0..1]-() RETURN nodes(p)[0].`true` AS r"
+        ),
+        Value::Boolean(false),
+    );
+    let nest = |levels| {
+        (0..levels).fold("true".to_owned(), |e, _| {
+            format!("p.name IN [toString({e})]")
+        })
+    };
+    let few = format!("MATCH (p:person) RETURN {} AS r", nest(2));
+    one(&db, &few);
+    let error = db
+        .cypher(&format!("MATCH (p:person) RETURN {} AS r", nest(20)), &[])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("read.expression_size"), "{error}");
+}

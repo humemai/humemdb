@@ -378,3 +378,32 @@ fn forms_that_multiply_are_refused_with_a_code() {
         .collect();
     sql_len(&m, &format!("RETURN {}", items.join(", "))).unwrap();
 }
+
+/// `coalesce()` of a key and a whole column of JSON, nested: the type of the inner one is
+/// picked from its arguments, not written from its value and its type again.
+#[test]
+fn nested_coalesce_with_a_column_of_json_grows_linearly() {
+    let column = |name: &str, declared_type: &str| Column {
+        name: name.into(),
+        declared_type: declared_type.into(),
+    };
+    let doc = Table {
+        name: "doc".into(),
+        columns: vec![column("id", "INTEGER"), column("meta", "JSON")],
+        primary_key: vec!["id".into()],
+        unique: vec![],
+        foreign_keys: vec![],
+    };
+    let m = Mapping::infer(&Catalog { tables: vec![doc] })
+        .unwrap()
+        .mapping;
+    let len = |levels| {
+        let e = nest("coalesce(@, d.meta)", "properties(d).meta", levels);
+        sql_len(&m, &format!("MATCH (d:doc) RETURN {e} AS r")).unwrap()
+    };
+    let (four, eight, sixteen) = (len(4), len(8), len(16));
+    assert!(
+        sixteen - eight <= 2 * (eight - four) + (eight - four) / 4,
+        "{four}, {eight}, {sixteen}"
+    );
+}

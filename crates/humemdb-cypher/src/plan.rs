@@ -6856,14 +6856,9 @@ impl Planner<'_> {
                 let mut bs = Vec::new();
                 // coalesce() in coalesce() picks the same value from all of them in one row, and
                 // names each once: the kind and value of an inner one would name it twice
-                // (one that reads a whole column of JSON picks by its stored text, not by its
-                // value, and stays as it is)
-                let open = |c: &Expr, inner: &[Expr]| {
-                    self.b.is_open_key(self.m, c)
-                        && inner.iter().all(|x| {
-                            self.b.is_open_key(self.m, x) || self.b.type_of(self.m, x) != Type::Json
-                        })
-                };
+                // (one of whole columns of JSON only picks by their stored text, not by their
+                // values, and stays as it is)
+                let open = |c: &Expr| self.b.is_open_key(self.m, c);
                 let args = coalesced(args, &open);
                 for a in args {
                     let k = self.branch_kind(a)?;
@@ -9192,11 +9187,11 @@ fn end_path(f: Func) -> &'static str {
 
 /// The arguments of `coalesce()`, with those of each `coalesce()` among them that `splice`
 /// takes in its place.
-fn coalesced<'e>(args: &'e [Expr], splice: &dyn Fn(&Expr, &[Expr]) -> bool) -> Vec<&'e Expr> {
+fn coalesced<'e>(args: &'e [Expr], splice: &dyn Fn(&Expr) -> bool) -> Vec<&'e Expr> {
     let mut out = Vec::new();
     for a in args {
         match a {
-            Expr::Call(Func::Coalesce, inner) if splice(a, inner) => {
+            Expr::Call(Func::Coalesce, inner) if splice(a) => {
                 out.extend(coalesced(inner, splice));
             }
             a => out.push(a),

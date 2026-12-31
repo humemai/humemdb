@@ -43,6 +43,9 @@ pub enum Type {
     Map,
     Node,
     Relationship,
+    /// A whole path result column, stored as a JSON map of ordered nodes and relationships.
+    /// As with Vector, this type describes the result, not an expression inside the query.
+    Path,
     /// A result column that is a vector property (`RETURN d.embedding`), read as the list of its
     /// numbers, as a [`Type::Json`] column is; only a result column has this type, so that a
     /// binding can hand the column over as a typed vector (#539).
@@ -73,7 +76,13 @@ impl Type {
     pub fn is_json(&self) -> bool {
         matches!(
             self,
-            Type::Json | Type::List(_) | Type::Map | Type::Node | Type::Relationship | Type::Vector
+            Type::Json
+                | Type::List(_)
+                | Type::Map
+                | Type::Node
+                | Type::Relationship
+                | Type::Path
+                | Type::Vector
         )
     }
 
@@ -574,7 +583,9 @@ impl Bound {
                 .items
                 .iter()
                 .map(|i| {
-                    let ty = if self.vector_of(m, &i.expr).is_some() {
+                    let ty = if matches!(self.vars[i.var].kind, VarKind::Value(Type::Path)) {
+                        Type::Path
+                    } else if self.vector_of(m, &i.expr).is_some() {
                         Type::Vector
                     } else if self.is_open_key(m, &i.expr) {
                         // read as JSON text, so that a stored true comes back as one
@@ -1275,7 +1286,7 @@ fn resolve_clauses(
                 let unwound = (i < unwound && !clauses.iter().any(writes_graph))
                     .then(|| r.unwound_collect(p, &query.clauses[i + 1..]))
                     .flatten();
-                let (projection, took) = r.projection(p, false, unwound)?;
+                let (projection, took) = r.projection(p, false, unwound, false)?;
                 taken = took;
                 Clause::Project(projection)
             }
@@ -1283,7 +1294,8 @@ fn resolve_clauses(
                 // the last clause of the statement, or of a part of a UNION
                 let last = i + 1 == n
                     || matches!(query.clauses.get(i + 1), Some(ast::Clause::Union { .. }));
-                Clause::Project(r.projection(p, last, None)?.0)
+                let read = !clauses.iter().any(writes_graph);
+                Clause::Project(r.projection(p, last, None, read)?.0)
             }
         };
         clauses.push(clause);
@@ -1606,7 +1618,7 @@ fn reads_variable(e: &ast::Expr) -> bool {
 const ROUND_FIX: &str =
     "round to a whole number with round(x), or round to a precision in the host";
 const NUMBER_FIX: &str = "pass a number: a numeric property, a literal, or toFloat() of the value";
-/// The fix of a named path that is returned or carried: only its length is built.
+/// The fix for path uses that cannot return the ordered lists.
 const PATH_FIX: &str = "read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables";
 
 const SUBSTRING_FIX: &str = "pass a string, and the start and length as literal integers of 0 or more, as in substring(n.text, 0, 100); convert other values with toString()";
@@ -3813,17 +3825,19 @@ impl Resolver<'_> {
         p: &ast::Projection,
         last: bool,
         unwound: Option<(usize, &ast::Name)>,
+        read: bool,
     ) -> Result<(Projection, bool), Error> {
         let old = self.scope.clone();
         // the variables of the clauses before have lower ids than any that this one makes
         let first = self.vars.len();
         let mut written: Vec<(Expr, String)> = Vec::new();
+        let mut paths = BTreeMap::new();
         if p.star {
             for (name, &v) in &old {
                 if self.vars[v].path {
-                    return Err(self.refuse("read.named_path", p.span, PATH_FIX));
-                }
-                if !self.vars[v].hidden {
+                    paths.insert(name.clone(), v);
+                    written.push((self.return_path(v, p.span, last && read)?, name.clone()));
+                } else if !self.vars[v].hidden {
                     written.push((Expr::Var(v), name.clone()));
                 }
             }
@@ -3831,11 +3845,19 @@ impl Resolver<'_> {
         let mut unknown = Vec::new();
         for it in &p.items {
             self.unknown.clear();
-            let e = self.expr(&it.expression, true)?;
             let name = it
                 .alias
                 .as_ref()
                 .map_or_else(|| it.text.clone(), |a| a.text.clone());
+            let e = if let ast::ExprKind::Variable(n) = &it.expression.kind
+                && let Some(&v) = old.get(n)
+                && self.vars[v].path
+            {
+                paths.insert(name.clone(), v);
+                self.return_path(v, it.expression.span, last && read)?
+            } else {
+                self.expr(&it.expression, true)?
+            };
             unknown.push(std::mem::take(&mut self.unknown));
             written.push((e, name));
         }
@@ -3890,7 +3912,13 @@ impl Resolver<'_> {
             {
                 return Err(self.refuse("read.with", p.span, CHOICE_FIX));
             }
-            let kind = self.carry(&expr);
+            // Only a named path projected as a whole column has this type. A map
+            // with the same keys is still a map, even if it holds the same lists.
+            let kind = if paths.contains_key(&name) {
+                VarKind::Value(Type::Path)
+            } else {
+                self.carry(&expr)
+            };
             let var = self.push(&name, kind, false);
             self.vars[var].vector = vector(&self.vars, self.m, &expr);
             self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
@@ -3926,6 +3954,13 @@ impl Resolver<'_> {
             });
         }
         let aggregating = items.iter().any(|i| i.aggregate);
+        if !paths.is_empty() && (distinct || aggregating) {
+            return Err(self.refuse(
+                "read.named_path",
+                p.span,
+                "return the path without DISTINCT or aggregation, or group by the keys of its nodes and relationships instead",
+            ));
+        }
         // Neo4j's AmbiguousAggregationExpression: next to an aggregation, an item reads only
         // grouping keys that are a variable or a property of one
         let simple = |i: &&Item| !i.aggregate && matches!(i.expr, Expr::Var(_) | Expr::Prop(..));
@@ -3953,6 +3988,8 @@ impl Resolver<'_> {
         let new: BTreeSet<VarId> = items.iter().map(|i| i.var).collect();
         let mut sort_scope = old.clone();
         sort_scope.extend(scope.clone());
+        // A path alias still names the path for ORDER BY length(alias).
+        sort_scope.extend(paths);
         self.scope = sort_scope;
         // all that a sort key can read from outside its own braces
         let mut outer: BTreeSet<VarId> = (0..first).collect();
@@ -3996,7 +4033,7 @@ impl Resolver<'_> {
             }
             if matches!(
                 type_of(self.m, &self.vars, &e),
-                Type::List(_) | Type::Map | Type::Json
+                Type::List(_) | Type::Map | Type::Json | Type::Path
             ) {
                 return Err(self.refuse(
                     "read.order",
@@ -5303,6 +5340,49 @@ impl Resolver<'_> {
         self.fixed_paths.is_empty() && self.bounded_paths.is_empty()
     }
 
+    /// Return the two ordered lists as one map. A missing optional path is
+    /// null, whereas a zero-hop path has a start node and no relationships.
+    fn return_path(&mut self, v: VarId, span: Span, read: bool) -> Result<Expr, Error> {
+        if !read {
+            return Err(self.refuse("read.named_path", span, PATH_FIX));
+        }
+        let path = Expr::Map(vec![
+            ("nodes".into(), self.require_path_list(v, true, span)?),
+            (
+                "relationships".into(),
+                self.require_path_list(v, false, span)?,
+            ),
+        ]);
+        let present = Expr::IsNull(true, Box::new(Expr::Var(v)));
+        Ok(Expr::Case(None, vec![(present, path)], None))
+    }
+
+    fn require_path_list(&mut self, v: VarId, nodes: bool, span: Span) -> Result<Expr, Error> {
+        if let Some(lists) = self.bounded_paths.get(&v)
+            && (if nodes {
+                lists.nodes
+            } else {
+                lists.relationships
+            })
+            .is_none()
+        {
+            let element = if nodes {
+                Type::Node
+            } else {
+                Type::Relationship
+            };
+            let column = self.push("", VarKind::Value(Type::List(Box::new(element))), true);
+            let lists = self.bounded_paths.get_mut(&v).unwrap();
+            if nodes {
+                lists.nodes = Some(column);
+            } else {
+                lists.relationships = Some(column);
+            }
+        }
+        self.path_list(v, nodes)
+            .ok_or_else(|| self.refuse("read.named_path", span, PATH_FIX))
+    }
+
     fn path_list(&self, v: VarId, nodes: bool) -> Option<Expr> {
         let list = if let Some((ns, rs)) = self.fixed_paths.get(&v) {
             let ids = if nodes { ns } else { rs };
@@ -5384,31 +5464,8 @@ impl Resolver<'_> {
                 let Some(v) = named(self, arg) else {
                     return Ok(None);
                 };
-                let nodes = lower == "nodes";
-                if let Some(lists) = self.bounded_paths.get(&v)
-                    && (if nodes {
-                        lists.nodes
-                    } else {
-                        lists.relationships
-                    })
-                    .is_none()
-                {
-                    let element = if nodes {
-                        Type::Node
-                    } else {
-                        Type::Relationship
-                    };
-                    let column = self.push("", VarKind::Value(Type::List(Box::new(element))), true);
-                    let lists = self.bounded_paths.get_mut(&v).unwrap();
-                    if nodes {
-                        lists.nodes = Some(column);
-                    } else {
-                        lists.relationships = Some(column);
-                    }
-                }
-                self.path_list(v, nodes)
+                self.require_path_list(v, lower == "nodes", arg.span)
                     .map(Some)
-                    .ok_or_else(|| self.refuse("read.named_path", arg.span, PATH_FIX))
             }
             _ => Ok(None),
         }

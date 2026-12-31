@@ -14,6 +14,7 @@ from pathlib import Path
 
 from neo4j import GraphDatabase
 from neo4j.exceptions import Neo4jError
+from neo4j.graph import Path as GraphPath
 from neo4j.graph import Relationship
 
 OUT = Path(__file__).resolve().parent.parent / "fixtures" / "paths"
@@ -613,7 +614,7 @@ case(
     "cyc",
     "MATCH shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person {id: 3})) RETURN a.id AS a",
 )
-case("len.returns_path", "refused", "cyc", "MATCH path = (a:Person {id: 1})-[:KNOWS*1..2]->(b:Person) RETURN path")
+case("len.returns_path", "length", "cyc", "MATCH path = (a:Person {id: 1})-[:KNOWS*1..2]->(b:Person) RETURN path")
 case(
     "len.nodes",
     "refused",
@@ -790,6 +791,13 @@ def tag(v):
         return v
     if isinstance(v, list):
         return [tag(x) for x in v]
+    if isinstance(v, GraphPath):
+        return {
+            "$path": {
+                "nodes": [{"$node": {"labels": sorted(n.labels), "properties": dict(n)}} for n in v.nodes],
+                "relationships": [tag(r) for r in v.relationships],
+            }
+        }
     if isinstance(v, Relationship):
         return {"$relationship": {"type": v.type, "properties": dict(v)}}
     return {"$other": type(v).__name__}

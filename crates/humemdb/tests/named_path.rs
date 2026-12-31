@@ -35,6 +35,17 @@ fn refusal(db: &Database, q: &str) -> String {
 }
 
 #[test]
+fn whole_path_sort_cannot_bypass_the_json_order_guard() {
+    let db = graph();
+    let q = "MATCH p = (a:Person)-[:KNOWS*1..2]->(b)
+             RETURN p
+             ORDER BY CASE WHEN p IS NOT NULL
+                      THEN {nodes: nodes(p), relationships: relationships(p)} END
+             LIMIT 1";
+    assert!(refusal(&db, q).contains("read.order"));
+}
+
+#[test]
 fn explicit_case_is_not_a_path_list_and_properties_are_still_comparable() {
     let db = graph();
     let q = "MATCH (a:Person) OPTIONAL MATCH p = (a)-[:KNOWS]->(b)
@@ -46,6 +57,101 @@ fn explicit_case_is_not_a_path_list_and_properties_are_still_comparable() {
              WHERE relationships(p)[0].w = last(relationships(p)).w
              RETURN count(*)";
     assert_eq!(ints(&db, q), vec![vec![3]]);
+}
+
+#[test]
+fn returned_paths_match_the_ordered_lists() {
+    let db = graph();
+    db.execute("UPDATE KNOWS SET w = 10*src + dst", &[])
+        .unwrap();
+    db.execute("INSERT INTO KNOWS(src, dst, w) VALUES (2,1,21)", &[])
+        .unwrap();
+    for pattern in [
+        "(a:Person {id: 4})<-[:KNOWS]-()<-[:KNOWS]-(b)",
+        "(a:Person {id: 4})<-[:KNOWS*0..2]-(b)",
+        "(a:Person {id: 1})-[:KNOWS*2]->(a)",
+        "(a:Person {id: 1})",
+    ] {
+        let q =
+            format!("MATCH p = {pattern} RETURN p, nodes(p), relationships(p) ORDER BY length(p)");
+        let rows = db.cypher(&q, &[]).unwrap().to_values();
+        assert!(!rows.is_empty(), "{q}");
+        for row in rows {
+            let Value::Map(path) = &row[0] else {
+                panic!("{q}: {:?}", row[0]);
+            };
+            assert_eq!(path.len(), 2);
+            assert_eq!(path["nodes"], row[1]);
+            assert_eq!(path["relationships"], row[2]);
+        }
+    }
+}
+
+#[test]
+fn whole_paths_distinguish_zero_hops_from_a_missing_optional_match() {
+    let db = graph();
+    for steps in ["-[:KNOWS]->", "-[:KNOWS*1..2]->"] {
+        let q = format!(
+            "MATCH (a:Person {{id: 4}}) OPTIONAL MATCH p = (a){steps}(b) RETURN p AS route"
+        );
+        assert_eq!(
+            db.cypher(&q, &[]).unwrap().to_values(),
+            vec![vec![Value::Null]]
+        );
+    }
+    let q = "MATCH p = (a:Person {id: 4})-[:KNOWS*0..2]->(b)
+             RETURN p AS route, [a] ORDER BY length(route)";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 1);
+    let Value::Map(path) = &rows[0][0] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(path["nodes"], rows[0][1]);
+    assert_eq!(path["relationships"], Value::List(vec![]));
+}
+
+#[test]
+fn star_and_union_all_keep_whole_paths_without_collapsing_duplicates() {
+    let db = graph();
+    let q = "MATCH p = (:Person {id: 1})-[:KNOWS*1..2]->(:Person) RETURN * ORDER BY length(p)";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 4);
+    for (row, hops) in rows.iter().zip([1, 1, 2, 2]) {
+        let [Value::Map(path)] = row.as_slice() else {
+            panic!("{row:?}");
+        };
+        assert!(matches!(&path["relationships"], Value::List(rs) if rs.len() == hops));
+    }
+    let branch = "MATCH p = (:Person {id: 1})-[:KNOWS]->(:Person {id: 2}) RETURN p";
+    let q = format!("{branch} UNION ALL {branch}");
+    let rows = db.cypher(&q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1]);
+    let q = format!("{branch} UNION {branch}");
+    assert!(refusal(&db, &q).contains("read.union"));
+    let q = format!("{branch} UNION ALL RETURN null AS p");
+    let rows = db.cypher(&q, &[]).unwrap();
+    assert_eq!(rows.types(), [humemdb_cypher::resolve::Type::Path]);
+    assert_eq!(rows.to_values()[1], vec![Value::Null]);
+    let q = format!("{branch} UNION ALL RETURN {{nodes: [], relationships: []}} AS p");
+    assert!(refusal(&db, &q).contains("read.union"));
+}
+
+#[test]
+fn whole_path_projection_does_not_compare_or_carry_entities() {
+    let db = graph();
+    for suffix in [
+        "RETURN DISTINCT p",
+        "RETURN p, count(*)",
+        "RETURN p = p",
+        "RETURN collect(p)",
+        "WITH p RETURN p",
+        "SET a.name = 'x' RETURN p",
+    ] {
+        let q = format!("MATCH p = (a:Person)-[:KNOWS]->(b) {suffix}");
+        let error = refusal(&db, &q);
+        assert!(error.contains("read.named_path"), "{q}: {error}");
+    }
 }
 
 #[test]
@@ -761,7 +867,11 @@ fn what_is_not_built_is_refused_with_the_fix() {
     let db = graph();
     for (q, feature) in [
         (
-            "MATCH path = (a:Person)-[:KNOWS*..3]->(b:Person) RETURN path",
+            "MATCH path = (a:Person)-[:KNOWS*]->(b:Person) RETURN path",
+            "read.named_path",
+        ),
+        (
+            "MATCH path = shortestPath((a:Person)-[:KNOWS*..3]->(b:Person)) RETURN path",
             "read.named_path",
         ),
         (

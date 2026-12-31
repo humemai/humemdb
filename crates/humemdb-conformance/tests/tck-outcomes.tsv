@@ -240,21 +240,21 @@ clauses/match/Match5.feature::[27] Handling mixed relationship patterns and dire
 clauses/match/Match5.feature::[28] Handling mixed relationship patterns 1	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match5.feature::[29] Handling mixed relationship patterns 2	passed	16 rows
 clauses/match/Match6.feature::[1] Zero-length named path	not representable	a node without a label in the setup
-clauses/match/Match6.feature::[2] Return a simple path	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
-clauses/match/Match6.feature::[3] Return a three node path	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+clauses/match/Match6.feature::[2] Return a simple path	passed	1 rows
+clauses/match/Match6.feature::[3] Return a three node path	passed	1 rows
 clauses/match/Match6.feature::[4] Respecting direction when matching non-existent path	not representable	a node without a label in the setup
-clauses/match/Match6.feature::[5] Path query should return results in written order	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
-clauses/match/Match6.feature::[6] Handling direction of named paths	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+clauses/match/Match6.feature::[5] Path query should return results in written order	passed	1 rows
+clauses/match/Match6.feature::[6] Handling direction of named paths	passed	1 rows
 clauses/match/Match6.feature::[7] Respecting direction when matching existing path	not representable	a node without a label in the setup
 clauses/match/Match6.feature::[8] Respecting direction when matching non-existent path with multiple directions	not representable	a node without a label in the setup
-clauses/match/Match6.feature::[9] Longer path query should return results in written order	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
-clauses/match/Match6.feature::[10] Named path with alternating directed/undirected relationships	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
-clauses/match/Match6.feature::[11] Named path with multiple alternating directed/undirected relationships	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
-clauses/match/Match6.feature::[12] Matching path with multiple bidirectional relationships	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
-clauses/match/Match6.feature::[13] Matching path with both directions should respect other directions	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+clauses/match/Match6.feature::[9] Longer path query should return results in written order	passed	1 rows
+clauses/match/Match6.feature::[10] Named path with alternating directed/undirected relationships	passed	1 rows
+clauses/match/Match6.feature::[11] Named path with multiple alternating directed/undirected relationships	passed	1 rows
+clauses/match/Match6.feature::[12] Matching path with multiple bidirectional relationships	passed	4 rows
+clauses/match/Match6.feature::[13] Matching path with both directions should respect other directions	passed	2 rows
 clauses/match/Match6.feature::[14] Named path with undirected fixed variable length pattern	not representable	a node without a label in the setup
 clauses/match/Match6.feature::[15] Variable-length named path	not representable	a node without a label in the setup
-clauses/match/Match6.feature::[16] Return a var length path	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+clauses/match/Match6.feature::[16] Return a var length path	passed	2 rows
 clauses/match/Match6.feature::[17] Return a named var length path of length zero	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match6.feature::[18] Undirected named path	not representable	a node without a label in the setup
 clauses/match/Match6.feature::[19] Variable length relationship without lower bound	not representable	a node without a label in the setup
@@ -351,9 +351,9 @@ clauses/match/Match7.feature::[12] Variable length optional relationships	passed
 clauses/match/Match7.feature::[13] Variable length optional relationships with bound nodes	passed	1 rows
 clauses/match/Match7.feature::[14] Variable length optional relationships with length predicates	passed	1 rows
 clauses/match/Match7.feature::[15] Variable length patterns and nulls	passed	1 rows
-clauses/match/Match7.feature::[16] Optionally matching named paths - null result	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+clauses/match/Match7.feature::[16] Optionally matching named paths - null result	passed	1 rows
 clauses/match/Match7.feature::[17] Optionally matching named paths - existing result	not representable	a node without a label in the setup
-clauses/match/Match7.feature::[18] Named paths inside optional matches with node predicates	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+clauses/match/Match7.feature::[18] Named paths inside optional matches with node predicates	passed	1 rows
 clauses/match/Match7.feature::[19] Optionally matching named paths with single and variable length patterns	not representable	a node without a label in the setup
 clauses/match/Match7.feature::[20] Variable length optional relationships with bound nodes, no matches	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 clauses/match/Match7.feature::[21] Handling optional matches between nulls	passed	1 rows

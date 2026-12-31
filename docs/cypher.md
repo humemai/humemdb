@@ -233,7 +233,9 @@ print(result.data())
 
 ## Path length and shortestPath
 
-On the development branch, `nodes(p)` and `relationships(p)` return ordered lists for fixed paths and bounded reads such as `MATCH p = (a:Person)-[:KNOWS*0..2]->(b) RETURN nodes(p), relationships(p)`. A zero-hop path contains the start node and no relationships. Elements follow the pattern from left to right, even for an arrow pointing left. A repeated node appears at each visit. Both lists are null when an `OPTIONAL MATCH` finds no path.
+On the development branch, `MATCH p = (a:Person)-[:KNOWS*0..2]->(b) RETURN p` returns the whole path as a map with two entries. `nodes` and `relationships` hold the same ordered lists as `nodes(p)` and `relationships(p)`. This works for fixed paths and bounded reads. A zero-hop path contains the start node and no relationships. Elements follow the pattern from left to right, even for an arrow pointing left. A repeated node appears at each visit. The path and both lists are null when an `OPTIONAL MATCH` finds no path.
+
+Return the path as its own column, optionally with an alias. To sort, use its length, as in `RETURN p AS route ORDER BY length(route)`. HumemDB refuses whole paths in writes, comparisons, aggregates, grouping, and `RETURN DISTINCT`. Two distinct paths can have the same visible properties.
 
 You can carry the lists through `WITH`. For a variable-length path, supply an upper bound, bind the path in a top-level `MATCH` or `OPTIONAL MATCH`, and read the lists separately from graph writes. For unbounded walks and `shortestPath()`, return the endpoints and length.
 
@@ -284,7 +286,7 @@ print(result.data())
 - **Which search runs.** `shortestPath()`, and `min(length(path))` over a directed path with a lower bound of 0 or 1 and ends that no earlier clause matched, run as a breadth-first search: a node is expanded once, never once for each path to it, so the work grows with the relationships, also on a graph with many cycles, and it ends when there is no path. With a start and an end that are each named by the whole key, the search stops at the first arrival. Any other use of `length(path)` lists the paths, as a variable-length path always did, and costs what its paths cost. [The numbers](research/cypher-dialects-and-paths.md#length-and-shortestpath-built-2026-12-18).
 - **The ends.** Write both nodes inside `shortestPath()`, each with its label and its filter, as in the example. Or give it nodes that an earlier clause matched, as above, or that the same `MATCH` matches, as in `MATCH (a:person {id: 1}), (b:person {id: 3}), path = shortestPath((a)-[:knows*]-(b))`. An `OPTIONAL MATCH` takes two nodes that are both new or both matched earlier, and no other pattern. A start that is also an end raises Neo4j's error (`ExecutionFailed`) unless the bound starts at 0, as in `*0..8`, which gives a path of length 0. No path gives no row, and `OPTIONAL MATCH` gives a null.
 - **The bounds.** `shortestPath()` takes a lower bound of 0 or 1, and any upper bound or none. It is not held to the 64 branches of a listed path, since the search does not list paths. It follows relationships that hold the whole key of both node tables under an enforced reference, which `CREATE REL TABLE` and foreign keys give. Each reference column must be declared with the type of the key it references: SQLite compares an integer with a text that looks like it by the column's affinity, which a search does not have, so over a column of another type `min(length(path))` lists the trails and `shortestPath()` is refused with this fix. A test on the relationship is not applied before the shortest path is chosen, so `shortestPath()` refuses it, and so it does a test on a variable of an earlier clause or on both ends when the ends are new. With both ends matched earlier, such a test only keeps or drops the pair, and runs.
-- Returning a path directly, carrying the path itself through `WITH`, and `allShortestPaths()` are still refused.
+- Carrying the path itself through `WITH` and `allShortestPaths()` are still refused.
 
 ## Paths without an upper bound
 
@@ -716,7 +718,7 @@ Each of these statements is refused, with the id shown:
 for query in [
     "MATCH (a:person), (b:person) MERGE (a)-[:knows]-(b)",
     "MATCH (p:person) SET p:Admin",
-    "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
+    "MATCH p = (a:person)-[:knows*]->(b:person) RETURN p",
     "RETURN any(x IN [1, 2]) AS found",
     "RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total",
     "MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }",
@@ -736,7 +738,7 @@ for query in [
 ```text
 write.merge.rel | MATCH (a:person), (b:person) MERGE (a)-[:knows]-(b)
 write.set.label | MATCH (p:person) SET p:Admin
-read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
+read.named_path | MATCH p = (a:person)-[:knows*]->(b:person) RETURN p
 read.quantifier | RETURN any(x IN [1, 2]) AS found
 read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
 ext.count_subquery | MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }
@@ -749,7 +751,7 @@ schema.show | SHOW INDEXES
 Not supported today:
 
 - **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE`](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a longer pattern, or an undirected one. Write with SQL, in the [same transaction](transactions.md) if you like.
-- A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), `allShortestPaths`, returning a path directly (`RETURN path`), and listing the nodes or relationships of a variable-length or shortest path
+- A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), `allShortestPaths`, and returning a whole path or its lists for an unbounded walk or shortest path
 - Pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
 - `CALL { }` and `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`

@@ -18,7 +18,7 @@ The command comes with the `humemdb` package and runs as a process of its own. O
 | `--allow-host NAME` | a `Host` name to accept besides `localhost`, `127.0.0.1`, and `[::1]`; repeat it for more, or set `HUMEMDB_ALLOW_HOST` (separated by commas) | none |
 | `--token-file PATH`, `--read-token-file PATH` | read a token from a file | |
 | `--durability relaxed` or `strict` | [what a commit promises](transactions.md#durability) | `relaxed` |
-| `--search-list-size N` | the candidates that a vector search takes from its index: fewer reads less and can find fewer of the right rows ([search list](cypher.md#search-list)); added in 0.12.0 | 200, or `3 * k` if that is more |
+| `--search-list-size N` | the candidates that a vector search takes from its index: fewer reads less and can find fewer of the right rows ([search list](cypher.md#search-list)), 1 to 10,000; added in 0.12.0 | 200, or `3 * k` if that is more |
 | `--write-wait SECONDS` | how long a write waits for the writes before it | 5 |
 | `--transaction-idle-limit SECONDS`, `--transaction-time-limit SECONDS` | how long [a transaction that writes](#transactions-that-write) may wait for its next request, and stay open | 5, 30 |
 | `--time-limit SECONDS`, `--row-limit ROWS`, `--answer-limit BYTES`, `--request-limit BYTES` | [the limits of one request](#limits) | 30, 10,000, 32 MiB, 10 MiB |

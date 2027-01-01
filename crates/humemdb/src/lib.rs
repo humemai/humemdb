@@ -157,6 +157,10 @@ pub const SQLITE_FLOOR: i32 = 3_051_003;
 /// while one transaction block holds it before it fails with [`Error::Busy`].
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The largest [`Options::search_list_size`]. A walk takes memory for about 46 rows for each place
+/// of its list, up to the rows of the index, before it starts.
+pub const MAX_SEARCH_LIST_SIZE: u32 = 10_000;
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What a call that the caller's [`Progress`] check stopped fails with: SQLite's `SQLITE_INTERRUPT`.
@@ -274,7 +278,8 @@ pub struct Options {
     /// less and can find fewer of the right rows. `None` (the default): 200, or `3 * k` where that
     /// is more. `Some(n)`: `n`, and never fewer than `k`, nor than the rows that
     /// [`Options::search_oversampling`] rescores. It applies to this handle only and changes
-    /// nothing in the file. `Some(0)` is refused. Added in 0.12.0.
+    /// nothing in the file. `Some(0)` and a length above
+    /// [`MAX_SEARCH_LIST_SIZE`] are refused. Added in 0.12.0.
     pub search_list_size: Option<u32>,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
@@ -402,13 +407,15 @@ impl Options {
     }
 
     fn check_search_list_size(&self) -> Result<()> {
-        if self.search_list_size == Some(0) {
-            return Err(Error::Misuse(Message::with_fix(
-                "search_list_size is 0: ",
-                "leave it out for the default (200, or 3 * k where that is more), or give a number of at least 1",
-            )));
+        match self.search_list_size {
+            Some(n) if !(1..=MAX_SEARCH_LIST_SIZE).contains(&n) => {
+                Err(Error::Misuse(Message::with_fix(
+                    format!("search_list_size is {n}: "),
+                    "leave it out for the default (200, or 3 * k where that is more), or give a number from 1 to 10000",
+                )))
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// These options, with page checksums on or off for a file that HumemDB creates.

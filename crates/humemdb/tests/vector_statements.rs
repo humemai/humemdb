@@ -947,14 +947,19 @@ fn each_handle_searches_with_its_own_list_size() {
 }
 
 #[test]
-fn a_search_list_of_no_length_is_refused() {
+fn a_search_list_of_no_length_or_too_long_is_refused() {
     let dir = Dir::new("list-0");
-    let none = Options::default().with_search_list_size(Some(0));
-    for opened in [
-        Database::open_with(dir.file(), none.clone()),
-        Database::open_in_memory_with(none),
-    ] {
-        let message = opened.err().unwrap().to_string();
-        assert!(message.contains("search_list_size is 0"), "{message}");
+    for length in [0, humemdb::MAX_SEARCH_LIST_SIZE + 1, u32::MAX] {
+        let options = Options::default().with_search_list_size(Some(length));
+        for opened in [
+            Database::open_with(dir.file(), options.clone()),
+            Database::open_in_memory_with(options),
+        ] {
+            let message = opened.err().unwrap().to_string();
+            let said = format!("search_list_size is {length}");
+            assert!(message.contains(&said), "{message}");
+        }
     }
+    let longest = Options::default().with_search_list_size(Some(humemdb::MAX_SEARCH_LIST_SIZE));
+    Database::open_with(dir.file(), longest).unwrap();
 }

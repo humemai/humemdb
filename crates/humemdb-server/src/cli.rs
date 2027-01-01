@@ -20,7 +20,8 @@ one stops that write too, which is then rolled back.
   --read-token-file PATH  read the read-only token from a file (else HUMEMDB_READ_TOKEN, else none)
   --durability MODE       relaxed (default) or strict
   --search-list-size N    the candidates a vector search takes from its index; fewer reads less and
-                          can find fewer of the right rows (default 200, or 3 * k if that is more)
+                          can find fewer of the right rows; at most 10000 (default 200, or 3 * k if
+                          that is more)
   --time-limit SECONDS    the longest one request may run (default 30)
   --row-limit ROWS        the most rows of an answer (default 10000)
   --request-limit BYTES   the largest request (default 10485760)
@@ -114,7 +115,14 @@ pub fn parse(args: Vec<String>) -> Result<Option<Config>, String> {
                     }
                 }
             }
-            "--search-list-size" => c.search_list_size = Some(number(value()?)?),
+            "--search-list-size" => {
+                let n = number(value()?)?;
+                if n > humemdb::MAX_SEARCH_LIST_SIZE {
+                    let max = humemdb::MAX_SEARCH_LIST_SIZE;
+                    return Err(format!("{name} {n}: write at most {max}"));
+                }
+                c.search_list_size = Some(n);
+            }
             "--time-limit" => c.limits.time = Duration::from_secs(number(value()?)?.into()),
             "--row-limit" => c.limits.rows = number(value()?)? as usize,
             "--request-limit" => c.request_limit = number(value()?)? as usize,

@@ -120,7 +120,7 @@ def connect(
     a vector search are ranked again by their vectors: unset, the search decides when to stop; 0,
     none; N, N for each row asked for (docs/cypher.md, "Rescoring"). `search_list_size` (from 0.12.0) is
     the number of candidates a vector search takes from the index, as `ef_search` of HNSW: unset, 200,
-    or 3 * k if that is more; N, N, and never fewer than k; 0 is refused (docs/cypher.md, "Search list").
+    or 3 * k if that is more; N, N (1 to 10,000), and never fewer than k (docs/cypher.md, "Search list").
 
     The graph mapping is inferred from the tables (docs, "Tables as a graph"). A "date", "datetime", or
     "localdatetime" column holds one standard text form; a statement that compares it is refused

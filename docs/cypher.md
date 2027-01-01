@@ -1153,7 +1153,7 @@ From 0.12.0. A vector search walks the graph of the index and keeps a list of th
 | unset (default) | 200, or `3 * k` if that is more |
 | `N` | `N`, or `k` if that is more |
 
-`0` is refused. Set, it also applies below `3 * k`, so `search_list_size=200` with `k = 100` is a shorter list than the default of 300. Rescoring can lengthen the list and never shortens it: with `search_oversampling=R` the list is at least `R * k` ([rescoring](#rescoring)).
+`N` is from 1 to 10,000: a walk takes memory for about 46 rows for each place of the list, up to the rows of the index, before it starts, so `0` and longer lists are refused. Set, it also applies below `3 * k`, so `search_list_size=200` with `k = 100` is a shorter list than the default of 300. Rescoring can lengthen the list and never shortens it: with `search_oversampling=R` the list is at least `R * k` ([rescoring](#rescoring)).
 
 - Where a filter leaves no more rows than the list is long (or than `4 * R * k`, if that is more), their vectors are compared and the hits are exact, so a shorter list also lowers that number. Above it, the list is the number of candidates whose vectors can be read: taken by comparing the codes of all the allowed rows while those are few ([`search_scan_up_to`](#a-filter-inside-a-vector-search)), and by walking the graph otherwise. A walk with a filter that selects a small share of the rows is longer than the list, in proportion to it.
 - A search that compares every row is not affected: in a small index that has no graph yet, and in a database in memory. Nor is the build of the index.

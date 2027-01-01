@@ -187,29 +187,58 @@ fn a_request_that_says_read_never_writes() {
     assert_eq!(read["rows"], json!([[3]]));
 }
 
+/// With 1-bit codes a short list misses rows that a long one finds, so the answers of two servers of
+/// one file tell whether the option reached the search.
 #[test]
 fn the_search_list_size_is_an_option_of_the_server() {
     let folder = Folder::new("search-list");
-    let server = started(&folder, &["--search-list-size", "40"]);
-    server.ok(
-        "/v1/sql",
-        json!({"query": "CREATE TABLE note(id INTEGER PRIMARY KEY, embedding VECTOR(2))"}),
-    );
-    server.ok(
-        "/v1/sql",
-        json!({"query": "INSERT INTO note VALUES (1, vector_from_json('[0.0, 1.0]'))"}),
-    );
-    let found = server.ok(
-        "/v1/sql",
-        json!({"query": "SELECT id FROM note ORDER BY embedding <=> '[0, 1]' LIMIT 1"}),
-    );
-    assert_eq!(found["rows"], json!([[1]]));
+    let vector = |seed: u64| -> String {
+        let mut x = (seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let numbers: Vec<f64> = (0..16)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x % 2_000) as f64 / 1_000.0 - 1.0
+            })
+            .collect();
+        json!(numbers).to_string()
+    };
+    {
+        let server = Server::start(&folder.file(), &[]);
+        let mut statements = vec![json!({
+            "sql": "CREATE TABLE note(id INTEGER PRIMARY KEY, embedding VECTOR(16))"
+        })];
+        statements.extend((0..600).map(|i| {
+            json!({"sql": format!("INSERT INTO note VALUES ({i}, vector_from_json('{}'))", vector(i))})
+        }));
+        statements.push(json!({
+            "sql": "CREATE VECTOR INDEX note_v ON note(embedding) WITH (metric = 'cosine', quantization_bits = 1)"
+        }));
+        server.ok("/v1/batch", json!({"statements": statements}));
+    }
+    let answers = |length: &str| -> Vec<Json> {
+        let server = Server::start(&folder.file(), &["--search-list-size", length]);
+        (600..640)
+            .map(|q| {
+                let query = format!(
+                    "SELECT id FROM note ORDER BY embedding <=> '{}' LIMIT 10",
+                    vector(q)
+                );
+                server.ok("/v1/sql", json!({"query": query}))["rows"].clone()
+            })
+            .collect()
+    };
+    assert_ne!(answers("10"), answers("600"));
 
-    let none = common::program(&["serve", "x.db", "--search-list-size", "0"])
-        .current_dir(&folder.0)
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&none.stderr);
-    assert_eq!(none.status.code(), Some(2), "{said}");
-    assert!(said.contains("--search-list-size 0"), "{said}");
+    for refused in ["0", "10001"] {
+        let out = common::program(&["serve", "x.db", "--search-list-size", refused])
+            .current_dir(&folder.0)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{said}");
+        let named = format!("--search-list-size {refused}");
+        assert!(said.contains(&named), "{said}");
+    }
 }

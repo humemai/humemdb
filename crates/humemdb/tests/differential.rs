@@ -1880,11 +1880,24 @@ fn statements_by_grammar_answer_as_sqlite_does() {
         });
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-    // the fixed seeds hold no statement too slow for SQLite: one that is would go unchecked
-    assert_eq!(st.timed_out, 0, "statements skipped as too slow for SQLite");
+    // the default seeds hold no statement too slow for SQLite, so one that is would go unchecked for good;
+    // a run over other or more seeds (the scheduled soak) only reports what it skipped
+    if ["HUMEMDB_DIFF_SEEDS", "HUMEMDB_DIFF_STATEMENTS"]
+        .iter()
+        .all(|name| std::env::var_os(name).is_none())
+    {
+        assert_eq!(st.timed_out, 0, "statements skipped as too slow for SQLite");
+    }
     println!(
-        "grammar: {} statements, {} routed, {} kept ({} after the copy raised), {} refused by both; routed with WITH {}, compound {}",
-        st.cases, st.routed, st.kept, st.copy_errors, st.refused, st.with, st.compound
+        "grammar: {} statements, {} routed, {} kept ({} after the copy raised), {} refused by both, {} skipped as too slow; routed with WITH {}, compound {}",
+        st.cases,
+        st.routed,
+        st.kept,
+        st.copy_errors,
+        st.refused,
+        st.timed_out,
+        st.with,
+        st.compound
     );
     // the newer forms are among what reaches the copy
     assert!(

@@ -2144,7 +2144,13 @@ pub fn batch(
                     st.copy_errors += usize::from(error);
                 }
                 Outcome::Refused => st.refused += 1,
-                Outcome::TimedOut => st.timed_out += 1,
+                Outcome::TimedOut => {
+                    st.timed_out += 1;
+                    println!(
+                        "SKIPPED seed={seed} statement={} too slow for SQLite",
+                        at + n
+                    );
+                }
                 Outcome::Differs(why) => {
                     st.mismatches += 1;
                     report(&db, &schema, q, why, seed, at + n, st, found);

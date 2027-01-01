@@ -1949,7 +1949,13 @@ fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program
                 .iter()
                 .filter(|r| !r.node && at_node(r))
                 .map(|r| match pair_type(r) {
-                    Some(t) if pairs_of(w, &t).into_iter().all(at_node) => t,
+                    // not where a table of SQL has the type's name, which `DROP TABLE` means
+                    Some(t)
+                        if table_of(w, &t).is_none()
+                            && pairs_of(w, &t).into_iter().all(at_node) =>
+                    {
+                        t
+                    }
                     _ => r.table.clone(),
                 })
                 .collect();
@@ -2001,10 +2007,11 @@ fn name_free(
     if_not_exists: bool,
 ) -> Result<bool, Error> {
     check_names(q, "table", &[name])?;
+    // whatever else has the name by now
+    if !node && if_not_exists && joins_several(w.declared, name) {
+        return Ok(true);
+    }
     if !pairs_of(w, name).is_empty() {
-        if !node && if_not_exists {
-            return Ok(true);
-        }
         return Err(fail(
             q,
             format!(
@@ -2325,6 +2332,19 @@ fn create_rel(
             ));
         }
         tables.push(table);
+    }
+    // such a table is read in place of the pragma of the name, as `rename_table` says
+    if let Some(table) = tables
+        .iter()
+        .find(|t| t.to_ascii_lowercase().starts_with("pragma_"))
+    {
+        return Err(fail(
+            q,
+            format!(
+                "the table name {table} is not allowed: a table that starts with pragma_ hides \
+                 the SQLite pragma of that name: use another name"
+            ),
+        ));
     }
     let mut steps = Vec::new();
     // queries read a table without `main.`, so a temp table of the name would take its place

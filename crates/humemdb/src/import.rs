@@ -2054,6 +2054,15 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             c.as_str()
         };
         if !table_cols.iter().any(|t| t.name == d) {
+            // `ALTER TABLE` of the type's name would change a table that SQL made under it
+            if pair.is_some() && find_table(h, relationship_type)?.is_some() {
+                return Err(Error::Misuse(crate::Message::with_fix(
+                    format!("the relationship type {relationship_type} has no property {d}: "),
+                    format!(
+                        "a table made in SQL is also named {relationship_type}: rename it, then add the property with ALTER TABLE {relationship_type} ADD {d} <type>, or leave the column out of the {input}"
+                    ),
+                )));
+            }
             // the table of a pair is changed by the name of its type
             let changed = if pair.is_some() {
                 relationship_type

@@ -4236,13 +4236,14 @@ impl Connection {
                 {
                     return false;
                 }
-                // a table or a view: SQLite answers for its own object of the name
+                // a table or a view, of an attached database too unless the statement says
+                // `main`: SQLite answers for its own object of the name
                 let table_exists = self
                     .conn
                     .query_row(
-                        "SELECT count(*) FROM main.sqlite_schema \
-                         WHERE type IN ('table', 'view') AND name = ?1 COLLATE NOCASE",
-                        [&table],
+                        "SELECT count(*) FROM pragma_table_list \
+                         WHERE name = ?1 COLLATE NOCASE AND (NOT ?2 OR schema = 'main')",
+                        rusqlite::params![table, humemdb_cypher::graph_schema::names_main(sql)],
                         |r| r.get::<_, i64>(0),
                     )
                     .map_or(true, |n| n > 0);

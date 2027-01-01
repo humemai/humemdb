@@ -523,9 +523,6 @@ fn another_object_of_a_name_is_not_taken_for_a_type_or_a_pair() {
         ),
         "temp.R_Person_Post exists",
     );
-    // an import of the type goes to the pair, also where SQL has made a table of its name
-    db.execute("CREATE TABLE LIKES(src INTEGER, dst INTEGER)", &[])
-        .unwrap();
     let csv = std::env::temp_dir().join(format!("humemdb-multipair-{}.csv", std::process::id()));
     let options = ImportOptions {
         kind: ImportKind::Relationship {
@@ -540,6 +537,17 @@ fn another_object_of_a_name_is_not_taken_for_a_type_or_a_pair() {
     };
     std::fs::write(&csv, "src,dst,stars\n1,1,5\n").unwrap();
     refused(db.import_file(&csv, &options), "ALTER TABLE \"LIKES\" ADD");
+    // an import of the type goes to the pair, also where SQL has made a table of its name
+    db.execute("CREATE TABLE LIKES(src INTEGER, dst INTEGER)", &[])
+        .unwrap();
+    std::fs::write(&csv, "src,dst,stars\n1,1,5\n").unwrap();
+    refused(db.import_file(&csv, &options), "rename it");
+    db.cypher(
+        "CREATE REL TABLE IF NOT EXISTS LIKES(FROM Person TO Post, FROM Person TO Comment)",
+        &[],
+    )
+    .unwrap();
+    refused(db.cypher("DROP TABLE Post", &[]), "LIKES_Person_Post");
     std::fs::write(&csv, "src,dst\n1,1\n").unwrap();
     db.import_file(&csv, &options).unwrap();
     assert_eq!(
@@ -548,4 +556,25 @@ fn another_object_of_a_name_is_not_taken_for_a_type_or_a_pair() {
     );
     assert_eq!(sql(&db, "SELECT count(*) FROM main.LIKES"), [[int(0)]]);
     std::fs::remove_file(csv).unwrap();
+}
+
+#[test]
+fn a_drop_of_an_attached_table_and_a_pragma_name_leave_the_graph_alone() {
+    let db = db();
+    db.execute("ATTACH ':memory:' AS aux", &[]).unwrap();
+    db.execute("CREATE TABLE aux.LIKES(x)", &[]).unwrap();
+    db.execute("DROP TABLE LIKES", &[]).unwrap();
+    assert_eq!(count(&db, "MATCH ()-[l:LIKES]->() RETURN count(l)"), 2);
+    db.execute_batch(
+        "CREATE NODE TABLE `table`(id INT64, PRIMARY KEY (id));
+         CREATE NODE TABLE list(id INT64, PRIMARY KEY (id));",
+    )
+    .unwrap();
+    refused(
+        db.cypher(
+            "CREATE REL TABLE pragma(FROM `table` TO list, FROM list TO `table`)",
+            &[],
+        ),
+        "hides the SQLite pragma",
+    );
 }

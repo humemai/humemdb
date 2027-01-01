@@ -81,6 +81,31 @@ impl Ids {
         std::iter::once(self.first).chain(self.more.iter().flat_map(|m| m.iter().copied()))
     }
 
+    /// The smallest id of the node that is `from` or more.
+    fn at_least(&self, from: i64) -> Option<i64> {
+        if from <= self.first {
+            return Some(self.first);
+        }
+        self.more.as_ref()?.range(from..).next().copied()
+    }
+
+    /// The ids that `others`, which is in order, has too, from the smallest on. Each of the two skips ahead to where the other
+    /// is, so that many ids of one that the other lacks are not looked at one by one.
+    pub(crate) fn among<'a>(&'a self, mut others: &'a [i64]) -> impl Iterator<Item = i64> + 'a {
+        let mut from = self.first;
+        std::iter::from_fn(move || {
+            loop {
+                others = &others[others.partition_point(|&other| other < from)..];
+                let (&other, rest) = others.split_first()?;
+                from = self.at_least(other)?;
+                if from == other {
+                    others = rest;
+                    return Some(other);
+                }
+            }
+        })
+    }
+
     /// Adds a row that is not there.
     pub(crate) fn add(&mut self, mut id: i64) {
         if id < self.first {
@@ -799,6 +824,20 @@ mod id_tests {
             assert_eq!(store.len(), CHUNK + 1);
             assert_eq!((store.mapped.capacity(), store.others.capacity()), (0, 0));
         }
+    }
+
+    #[test]
+    fn the_rows_of_a_node_that_a_list_has_too() {
+        let mut ids = Ids::one(i64::MIN);
+        for id in [-3, 4, 5, 9, i64::MAX] {
+            ids.add(id);
+        }
+        let among = |others: &[i64]| ids.among(others).collect::<Vec<_>>();
+        assert_eq!(among(&[]), [0i64; 0]);
+        assert_eq!(among(&[-4, 0, 6, 10]), [0i64; 0]);
+        assert_eq!(among(&[-3, 0, 1, 5, 9, 11]), [-3, 5, 9]);
+        assert_eq!(among(&[i64::MIN, 4, i64::MAX]), [i64::MIN, 4, i64::MAX]);
+        assert_eq!(Ids::one(7).among(&[1, 7, 8]).collect::<Vec<_>>(), [7]);
     }
 
     /// The rows of a node are found from each id, and the smallest is kept apart, whatever comes and goes.

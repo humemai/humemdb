@@ -492,7 +492,25 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
         "SELECT c.id, c.code, l.links FROM main.{p}_code AS c LEFT JOIN main.{p}_link AS l USING (slot) WHERE c.slot = ?1"
     ))?;
     let mut same = conn.prepare_cached(&format!("SELECT id FROM main.{p}_same WHERE slot = ?1"))?;
+    let mut links_of =
+        conn.prepare_cached(&format!("SELECT links FROM main.{p}_link WHERE slot = ?1"))?;
     for slot in slots {
+        // only its links changed: its rows, which may be very many, stay as they are
+        let view = View {
+            store,
+            changes: &changes,
+        };
+        if !written.contains(&slot) && view.code(slot).is_some() {
+            let links = links_of
+                .query_row([slot], |r| {
+                    Ok(words(r.get_ref(0)?.as_blob()?).collect::<Vec<_>>())
+                })
+                .optional()?;
+            if let Some(links) = links {
+                changes.set_links(slot, links);
+                continue;
+            }
+        }
         let row = q
             .query_row([slot], |r| {
                 let node = Node {

@@ -142,7 +142,7 @@ fn other_tables_with_two_references_stay_nodes() {
 #[test]
 fn a_key_that_sqlite_does_not_fill_is_not_left_null() {
     let db = open(
-        "CREATE TABLE lives(id TEXT PRIMARY KEY, person_id INTEGER NOT NULL REFERENCES person(id), \
+        "CREATE TABLE lives(id TEXT NOT NULL PRIMARY KEY, person_id INTEGER NOT NULL REFERENCES person(id), \
          city_id INTEGER NOT NULL REFERENCES city(id), UNIQUE (person_id, city_id))",
     );
     let create = "MATCH (p:person {id: 1}), (c:city {id: 10}) CREATE (p)-[:lives]->(c)";

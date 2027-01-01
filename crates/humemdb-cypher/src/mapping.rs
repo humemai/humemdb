@@ -616,7 +616,23 @@ fn pair_of(t: &Table) -> Option<&Vec<String>> {
         .iter()
         .chain(&t.unique_indexes)
         // a generated column is not among the columns, and nothing may join over it
-        .find(|u| u.len() == ends.len() && set(u) == ends && u.iter().all(read))
+        // two keys that share a column could not be written apart
+        .find(|u| {
+            ends.len() == a.columns.len() + b.columns.len()
+                && u.len() == ends.len()
+                && set(u) == ends
+                && u.iter().all(read)
+        })
+}
+
+/// Whether no row can hold a null in the primary key: SQLite fills an `INTEGER PRIMARY KEY`, and
+/// lets any other key column of a rowid table be null unless it says `NOT NULL`.
+fn never_null(t: &Table) -> bool {
+    let rowid = matches!(t.primary_key.as_slice(), [k] if t
+        .columns
+        .iter()
+        .any(|c| c.name == *k && c.declared_type.eq_ignore_ascii_case("INTEGER")));
+    rowid || t.primary_key.iter().all(|k| t.not_null.contains(k))
 }
 
 pub(crate) fn key_of(t: &Table) -> Option<Vec<String>> {
@@ -927,10 +943,9 @@ impl Mapping {
                     .and_then(key_of)
                     .is_some()
             };
-            let ends_are_nodes = t
-                .foreign_keys
-                .iter()
-                .all(|f| f.table != t.name && has_key(&f.table));
+            let ends_are_nodes = t.foreign_keys.iter().all(|f| {
+                f.table != t.name && !f.table.starts_with("humemdb_") && has_key(&f.table)
+            });
             // the columns that say which end is which: the key itself, or the unique pair beside
             // a key of the table's own, which then tells the relationships apart (#1328)
             let pair = if set(&key) == fk_cols {
@@ -940,6 +955,7 @@ impl Mapping {
                     .filter(|p| {
                         // only a primary key: a unique column may be null in many rows
                         !t.primary_key.is_empty()
+                            && never_null(t)
                             && !key.iter().any(|c| fk_cols.contains(c.as_str()))
                             && p.iter().all(|c| t.not_null.contains(c))
                     })

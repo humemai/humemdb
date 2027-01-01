@@ -73,6 +73,9 @@ struct Walk<'c> {
     nested: usize,
     /// Some `HAVING` that DuckDB may decide without the groups.
     decided_having: bool,
+    /// Some value of the answer may be one of several equal REALs, which the engines need not pick alike: `min`,
+    /// `max`, a grouping, a duplicate removal, or a sort over a REAL. `0.0` and `-0.0` are such values (#1407).
+    zero_choice: bool,
     /// The expression being walked is an operand of a chain of `+ - *`, which is wrapped as a whole.
     chain: bool,
     /// The columns named so far that no aggregate has taken: the address of the scope that has the column,
@@ -109,8 +112,8 @@ struct CteDef {
     read: bool,
 }
 
-/// The text DuckDB gets for one `SELECT`, or why it stays on SQLite.
-pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<String> {
+/// The text DuckDB gets for one `SELECT` and [`Walk::zero_choice`], or why it stays on SQLite.
+pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(String, bool)> {
     let mut walk = Walk {
         catalog,
         params,
@@ -119,6 +122,7 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<Strin
         seen: Seen::default(),
         nested: 0,
         decided_having: false,
+        zero_choice: false,
         chain: false,
         loose: Vec::new(),
         grouping: Vec::new(),
@@ -132,7 +136,7 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<Strin
     if walk.seen.int_sum && walk.decided_having {
         return Err("a sum of integers beside a HAVING that DuckDB may decide without the groups, where SQLite adds the sum".into());
     }
-    Ok(sql)
+    Ok((sql, walk.zero_choice))
 }
 
 /// A term of `ORDER BY` with its direction.
@@ -861,6 +865,8 @@ impl Walk<'_> {
             sql.push_str(&self.count(&limit.expr)?);
         }
         self.seen.compound = true;
+        // `UNION`, `INTERSECT`, `EXCEPT`, and `ORDER BY` of the whole (#1407)
+        self.zero_choice |= cols.iter().any(|c| c.ex.t == T::Real);
         Ok((cols, sql))
     }
 
@@ -1077,13 +1083,22 @@ impl Walk<'_> {
                 terms.push(match alias {
                     Some(a) => {
                         self.seen.add(a.seen);
+                        self.zero_choice |= a.ex.t == T::Real;
                         a.position.to_string()
                     }
-                    None => self.expr(e, &scope, depth)?.sql,
+                    None => {
+                        let node = self.expr(e, &scope, depth)?;
+                        self.zero_choice |= node.ex.t == T::Real;
+                        node.sql
+                    }
                 });
                 let term = terms.last().cloned().unwrap_or_default();
                 // a column number stands for the result column
                 by_number.extend(number);
+                self.zero_choice |= number
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|at| cols.get(at))
+                    .is_some_and(|c| c.ex.t == T::Real);
                 let text = number
                     .and_then(|n| named.iter().find(|(at, ..)| at + 1 == n))
                     .map_or(term.as_str(), |(_, text, _)| text);
@@ -1123,10 +1138,20 @@ impl Walk<'_> {
                     let term = match alias {
                         Some(a) => {
                             w.seen.add(a.seen);
+                            w.zero_choice |= a.ex.t == T::Real;
                             a.position.to_string()
                         }
                         None => {
                             let (node, seen) = w.part(|w| w.expr(&t.expr, &scope, depth))?;
+                            let numbered = match &t.expr {
+                                Expr::Literal(Literal::Numeric(n)) => n.parse::<usize>().ok(),
+                                _ => None,
+                            };
+                            w.zero_choice |= numbered
+                                .and_then(|n| n.checked_sub(1))
+                                .and_then(|at| cols.get(at))
+                                .map_or(node.ex.t, |c| c.ex.t)
+                                == T::Real;
                             // DuckDB drops a sort key that cannot change the order, and its sum with it
                             if seen.int_sum && named.iter().all(|(_, text, _)| *text != node.sql) {
                                 return Err("a sum of integers only in `ORDER BY`, which DuckDB may never add".into());
@@ -1168,6 +1193,8 @@ impl Walk<'_> {
         }
         outward.extend(loose.into_iter().filter(|(of, _)| *of != own));
         self.loose.extend(outward);
+        self.zero_choice |= matches!(distinctness, Some(Distinctness::Distinct))
+            && cols.iter().any(|c| c.ex.t == T::Real);
         // SQLite runs an `EXISTS` without its `OFFSET`, and DuckDB 2.0.1 can skip the wrong rows of a sorted read
         // (duckdb/duckdb#29016, fixed in 2.0.2.dev: that half can be looked at again with 2.0.2)
         if limit.is_some_and(|l| l.offset.is_some()) {
@@ -1758,6 +1785,7 @@ impl Walk<'_> {
         }
         let filtered = self.filter(filter, scope, depth)?;
         self.seen.extreme |= matches!(name.as_str(), "min" | "max");
+        self.zero_choice |= matches!(name.as_str(), "min" | "max") && ex.t == T::Real;
 
         // the terms of `PARTITION BY` and `ORDER BY`, which the check for ties writes a second time
         let (inside, seen) = self.part(|this| {
@@ -1950,6 +1978,7 @@ impl Walk<'_> {
         scope: &Scope<'_>,
         depth: usize,
     ) -> R<Node> {
+        let written = matches!(unbracketed(x), Expr::Literal(Literal::Numeric(_)));
         let x = self.expr(x, scope, depth)?;
         let sign = match op {
             UnaryOperator::Not => "NOT",
@@ -1957,10 +1986,15 @@ impl Walk<'_> {
             UnaryOperator::Positive => "+",
             UnaryOperator::BitwiseNot => return Err("the operator `~`".into()),
         };
-        Ok(Node {
-            ex: rules::unary(op, x.ex)?,
-            sql: format!("({sign} {})", x.sql),
-        })
+        let ex = rules::unary(op, x.ex)?;
+        // SQLite negates what is not a written number as `0 - x`, which is `0.0` for a zero of either sign,
+        // where DuckDB flips the sign (#1407)
+        let sql = if op == UnaryOperator::Negative && ex.t == T::Real && !written {
+            format!("(0 - {})", x.sql)
+        } else {
+            format!("({sign} {})", x.sql)
+        };
+        Ok(Node { ex, sql })
     }
 
     fn between(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
@@ -2164,6 +2198,7 @@ impl Walk<'_> {
         }
         let distinct = *distinctness == Some(Distinctness::Distinct);
         let ex = rules::aggregate(f, &types, distinct)?;
+        self.zero_choice |= matches!(f, "min" | "max") && ex.t == T::Real;
         let call = match (f, types.first().map(|a| a.t)) {
             ("sum", Some(T::Integer)) => {
                 self.seen.int_sum = true;

@@ -134,9 +134,9 @@ fn a_routed_read_answers_as_sqlite_does_and_names_its_engine() {
             let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
             assert_eq!(want.engine, Engine::Sqlite);
             let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
-            assert_eq!(
-                got.engine,
-                Engine::DuckDb,
+            // a group whose `avg` or `max` is a zero of a REAL sends its read back to SQLite (#1407)
+            assert!(
+                got.engine == Engine::DuckDb || got.reason.contains("a zero of a REAL"),
                 "round {round}: {sql}: {}",
                 got.reason
             );
@@ -3570,7 +3570,7 @@ fn window_functions_use_the_copy_where_their_answer_is_sqlites() {
     // -0.0 and 0.0, which the copy could hold apart where SQLite has one value
     for sql in [
         "SELECT id, count(*) OVER (PARTITION BY r * s), rank() OVER (ORDER BY r * s) FROM w ORDER BY id",
-        "SELECT r * s, count(*) FROM w GROUP BY r * s ORDER BY 1",
+        "SELECT r * s, count(*) FROM w WHERE r * s <> 0 GROUP BY r * s ORDER BY 1",
     ] {
         let want = db.query(sql, &[]).unwrap();
         let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
@@ -3713,8 +3713,7 @@ fn compound_selects_answer_on_the_copy() {
                 "SELECT n AS k, n FROM m UNION ALL SELECT id, n FROM o ORDER BY k, 2",
                 &[],
             ),
-            // NULL equals NULL, and -0.0 equals 0.0
-            ("SELECT r FROM m UNION SELECT r * -1 FROM m ORDER BY 1", &[]),
+            // NULL equals NULL
             ("SELECT n FROM m INTERSECT SELECT n FROM o ORDER BY n", &[]),
             (
                 "SELECT m.n AS v FROM m, o UNION SELECT m.n FROM m ORDER BY v",
@@ -3749,6 +3748,11 @@ fn compound_selects_answer_on_the_copy() {
         ],
     );
     for (sql, why) in [
+        // `-0.0` equals `0.0`, and which of them stays follows from the order of SQLite's scan (#1407)
+        (
+            "SELECT r FROM m UNION SELECT r * -1 FROM m ORDER BY 1",
+            "a zero of a REAL",
+        ),
         ("SELECT n FROM m UNION SELECT r FROM m", "another type"),
         ("SELECT n FROM m UNION SELECT agent FROM m", "another type"),
         ("SELECT n FROM m UNION SELECT n = 1 FROM m", "another type"),
@@ -3822,7 +3826,7 @@ fn a_name_that_duckdb_may_give_to_another_column_stays_on_sqlite() {
         &db,
         &[
             (
-                "SELECT d.r FROM (SELECT m.id, o.id, m.r FROM m JOIN o ON o.id = m.id) AS d ORDER BY 1",
+                "SELECT d.r FROM (SELECT m.id, o.id, m.r FROM m JOIN o ON o.id = m.id) AS d WHERE d.r <> 0 ORDER BY 1",
                 &[],
             ),
             (

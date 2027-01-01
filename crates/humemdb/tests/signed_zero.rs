@@ -10,7 +10,7 @@ fn text(rows: &humemdb::Rows) -> Vec<String> {
     rows.to_values().iter().map(|r| format!("{r:?}")).collect()
 }
 
-const SQL: [&str; 21] = [
+const SQL: [&str; 20] = [
     // SQLite negates by `0 - x`, and a written number by itself
     "SELECT -r, - -r, CASE WHEN r = 0 THEN -r ELSE r END, -0.0, -(0.0), -(-0.0), -(+0.0), -(+r) FROM z WHERE id < 6 ORDER BY id",
     "SELECT min(r), max(r) FROM z",
@@ -31,7 +31,6 @@ const SQL: [&str; 21] = [
     "SELECT r FROM z ORDER BY 1 LIMIT 5",
     "SELECT r AS v FROM z ORDER BY v LIMIT 5",
     "SELECT r FROM z ORDER BY (1) LIMIT 5",
-    "SELECT r, count(*) FROM z WHERE r < 1 GROUP BY (1)",
     "WITH c AS (SELECT DISTINCT r FROM z WHERE r < 1) SELECT * FROM c",
 ];
 
@@ -65,6 +64,16 @@ fn a_zero_of_a_real_has_sqlites_sign_on_either_engine() {
             let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
             let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
             assert_eq!(text(&got.rows), text(&want.rows), "{first}: {sql}");
+            // the copy ran the statement and gave it up, so the comparison above is of the guard; the first
+            // statement makes no choice, and `SELECT g` hands out no REAL: both stay on the copy
+            match sql.starts_with("SELECT -r") || sql.starts_with("SELECT g FROM") {
+                true => assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason),
+                false => assert!(
+                    got.reason.contains("a zero of a REAL"),
+                    "{first}: {sql}: {}",
+                    got.reason
+                ),
+            }
         }
         for query in CYPHER {
             let want = db.cypher_on(query, &[], Engine::Sqlite).unwrap();

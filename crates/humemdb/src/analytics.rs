@@ -76,7 +76,7 @@ use humemdb_cypher::mapping::ANALYTICS_PREFIX;
 use rusqlite::types::ValueRef;
 
 use crate::exact_sum::{Duck, duck_beside};
-use crate::{CellRef, Connection, Database, Error, Result, Rows, Value, lock};
+use crate::{Connection, Database, Error, Result, Rows, Value, lock};
 
 /// The background starts of the copy that no read repaid, in a row, after which the next one drops the capture instead
 /// (#783). Three refreshes that nothing used have backed the next start off to eight prices of missed savings, and
@@ -1193,16 +1193,7 @@ impl Database {
             return Ok(Gated::Refused(why));
         }
         let side = slot.as_mut().expect("sync leaves a copy");
-        match self.run_duck_stoppable(&mut side.duck, sql, params) {
-            // which of `0.0` and `-0.0` SQLite gives follows from the order of its scan (#1407)
-            Ok(rows) if zero_choice && has_real_zero(&rows) => Ok(Gated::GaveUp(
-                analytics_error(format!(
-                    "{}a zero of a REAL, whose sign SQLite takes from the order of its scan",
-                    crate::exact_sum::GAVE_UP
-                )),
-                side.watermark,
-                side.schema_version,
-            )),
+        match self.run_duck_stoppable(&mut side.duck, sql, params, zero_choice) {
             Ok(rows) => {
                 // a routed read used the copy: it is kept current for a while (#941)
                 if gate.is_some() {
@@ -1266,9 +1257,15 @@ impl Database {
     /// the check belongs to the calling thread (a Python signal is seen on the main thread only): so the statement
     /// runs on a thread of its own, and this one asks every [`STOP_TICK`] and interrupts it. With no check, or in a
     /// read shorter than one tick, the check is not called.
-    fn run_duck_stoppable(&self, duck: &mut Duck, sql: &str, params: &[Value]) -> Result<Rows> {
+    fn run_duck_stoppable(
+        &self,
+        duck: &mut Duck,
+        sql: &str,
+        params: &[Value],
+        zero_choice: bool,
+    ) -> Result<Rows> {
         if !self.stoppable() {
-            return run_duck(duck, sql, params);
+            return run_duck(duck, sql, params, zero_choice);
         }
         let handle = duck.interrupt_handle();
         let (done, ended) = crate::fork_safe::done();
@@ -1280,7 +1277,7 @@ impl Database {
                 // dropped when the statement has ended, whatever way: it wakes the caller
                 let _done = done;
                 crate::limits::cut_as(limits);
-                run_duck(conn, sql, params)
+                run_duck(conn, sql, params, zero_choice)
             });
             while !ended.wait(STOP_TICK) {
                 stopped = stopped || self.stop_asked();
@@ -3650,14 +3647,14 @@ fn rebuild(
     Ok(())
 }
 
-fn has_real_zero(rows: &Rows) -> bool {
-    rows.iter().any(|row| {
-        row.iter()
-            .any(|c| matches!(c, CellRef::Real(z) if z == 0.0))
-    })
-}
-
-fn run_duck(duck: &duckdb::Connection, sql: &str, params: &[Value]) -> Result<Rows> {
+/// `zero_choice`: give up on a zero of a REAL, as an exact aggregate that cannot prove SQLite's bits does: which of
+/// `0.0` and `-0.0` SQLite hands out follows from the order of its scan (#1407).
+fn run_duck(
+    duck: &duckdb::Connection,
+    sql: &str,
+    params: &[Value],
+    zero_choice: bool,
+) -> Result<Rows> {
     let bound = params
         .iter()
         .map(|p| {
@@ -3691,7 +3688,17 @@ fn run_duck(duck: &duckdb::Connection, sql: &str, params: &[Value]) -> Result<Ro
         while let Some(row) = rs.next().map_err(duck_error)? {
             for i in 0..width {
                 let v: D = row.get(i).map_err(duck_error)?;
-                out.push_value(from_duck(v))?;
+                let v = from_duck(v);
+                if zero_choice && matches!(v, Value::Real(z) if z == 0.0) {
+                    return Err(Error::Statement {
+                        code: "DuckDB".into(),
+                        message: format!(
+                            "{}a zero of a REAL, whose sign SQLite takes from the order of its scan",
+                            crate::exact_sum::GAVE_UP
+                        ),
+                    });
+                }
+                out.push_value(v)?;
             }
             if !out.end_row()? {
                 break;

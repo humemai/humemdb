@@ -333,7 +333,11 @@ impl Meta {
     }
 
     fn row(&self, conn: &Connection, id: i64) -> Result<Option<Vec<f32>>> {
-        Ok(self.row_and_bytes(conn, id)?.map(|r| r.0))
+        let v = conn
+            .prepare_cached(&self.row_sql())?
+            .query_row([id], |r| self.floats(r.get_ref(0)?))
+            .optional()?;
+        Ok(v.flatten())
     }
 
     /// The vector of a row as numbers and as it is stored.
@@ -1503,7 +1507,16 @@ fn start(
     let mut slot = START;
     // the node of each vector, by its hash, or by the next number that is free where two vectors have one hash
     let mut nodes: HashMap<i64, u32> = HashMap::new();
+    // the rows that the changes hold: a copy is held there too, so the parts are counted in rows and not in nodes
+    let mut staged = 0;
     while let Some(r) = rows.next()? {
+        if staged == 4096 {
+            store
+                .write()
+                .apply(std::mem::take(&mut changes))
+                .map_err(memory)?;
+            staged = 0;
+        }
         let id: i64 = r.get(0)?;
         let value = r.get_ref(1)?;
         let Some(v) = meta.floats(value)? else {
@@ -1511,6 +1524,7 @@ fn start(
         };
         let bytes = value.as_blob()?;
         let hash = hash_of(bytes);
+        staged += 1;
         let mut key = hash;
         let found = loop {
             let Some(&node) = nodes.get(&key) else {
@@ -1548,12 +1562,6 @@ fn start(
         };
         changes.put(slot, node);
         nodes.insert(key, slot);
-        if slot.is_multiple_of(4096) {
-            store
-                .write()
-                .apply(std::mem::take(&mut changes))
-                .map_err(memory)?;
-        }
     }
     drop(rows);
     drop(nodes);

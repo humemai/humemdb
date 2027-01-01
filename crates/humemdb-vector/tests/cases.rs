@@ -708,6 +708,36 @@ fn half_of_the_rows_identical_and_half_of_those_deleted() {
     );
 }
 
+/// An index made over a table of many copies, more than the build holds at a time.
+#[test]
+fn an_index_made_over_many_copies_has_all_of_them() {
+    let dir = Dir::new("build-copies");
+    let mut r = Rng(23);
+    let c = open(&dir.db());
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let copied: Vec<Vec<f32>> = (0..3).map(|_| r.vector()).collect();
+    c.execute_batch("BEGIN").unwrap();
+    for id in 1..=12000 {
+        insert(&c, id, &copied[id as usize % 3]);
+    }
+    for id in 12001..=13000 {
+        insert(&c, id, &r.vector());
+    }
+    c.execute_batch("COMMIT").unwrap();
+    humemdb_vector::create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
+    for (at, one) in (0..).zip(&copied) {
+        let before = compared_all();
+        let got = search(&c, one, 4000).unwrap();
+        assert_eq!(compared_all(), before, "every row was compared");
+        assert_eq!(got.len(), 4000);
+        assert!(
+            got.iter().all(|g| g.0 % 3 == at && g.1.abs() < 1e-9),
+            "the copies of vector {at}"
+        );
+    }
+}
+
 /// Rows around 40 centres. A row is found by its own vector right after its insert, and still after many more.
 #[test]
 fn a_row_is_found_right_after_its_insert() {

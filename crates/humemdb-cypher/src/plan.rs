@@ -2555,7 +2555,9 @@ impl Planner<'_> {
         });
         let alias = self.name("call");
         let mut inputs = Vec::new();
-        let mut names = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        // the columns that a UNION compares: the number of the outer row and what is returned
+        let mut compared = Vec::new();
         let mut columns = BTreeMap::new();
         let mut exported = Vec::new();
         let mut single = None;
@@ -2599,8 +2601,12 @@ impl Planner<'_> {
                     self.compare(&p.items[i - outer.len()].expr)?;
                 }
                 let layout = self.layout(v)?.clone();
+                let first = items.len();
                 let out = self.emit(&layout, &mut items);
                 if inputs.is_empty() {
+                    if i >= outer.len() {
+                        compared.extend(items[first..].iter().map(|(_, n)| n.clone()));
+                    }
                     columns.insert(v, out.rebase(&alias));
                     exported.push(v);
                 } else if i >= outer.len() {
@@ -2633,9 +2639,27 @@ impl Planner<'_> {
             return Ok(input);
         }
         self.cols = columns;
-        let distinct = (all == Some(false)).then(|| vec![false; names.len()]);
+        let mut union = Plan::Union {
+            inputs,
+            distinct: None,
+        };
+        // UNION as a grouping over UNION ALL: the number of the outer row decides the outer
+        // variables, whose columns may be more than a UNION can compare
+        if all == Some(false) {
+            compared.push(names[0].clone());
+            let from = self.name("call");
+            union = Plan::Aggregate {
+                input: Box::new(Plan::Derived {
+                    input: Box::new(union),
+                    alias: from.clone(),
+                }),
+                items: names.iter().map(|n| (col(&from, n), n.clone())).collect(),
+                group_by: compared.iter().map(|n| col(&from, n)).collect(),
+                distinct: false,
+            };
+        }
         Ok(Plan::Derived {
-            input: Box::new(Plan::Union { inputs, distinct }),
+            input: Box::new(union),
             alias,
         })
     }
@@ -4866,6 +4890,16 @@ impl Planner<'_> {
                 }
             }
         }
+        // Inside a CALL, DISTINCT compares the values above and the number of the outer row,
+        // which decides the outer variables. A SELECT DISTINCT would also compare each of
+        // their columns, past SQLite's limit of 2000 for wide nodes. So it groups by those
+        // two, and the outer columns are read only where a later clause does.
+        let per_row_distinct = p.distinct && self.per_row.is_some() && partition_flags.is_empty();
+        let compared: Vec<SExpr> = if per_row_distinct && !grouping {
+            items.iter().map(|(e, _)| e.clone()).collect()
+        } else {
+            Vec::new()
+        };
         // inside a CALL, the number of the outer row and its variables go along
         let mut carried_row = None;
         let mut carried = Vec::new();
@@ -4999,11 +5033,21 @@ impl Planner<'_> {
             carried = outer;
             joined
         } else if grouping {
+            // in a CALL the grouping keys and the outer row already tell the rows apart
             Plan::Aggregate {
                 input: Box::new(rel),
                 items,
                 group_by,
-                distinct: p.distinct,
+                distinct: p.distinct && !per_row_distinct,
+            }
+        } else if let Some(row) = self.per_row.as_ref().filter(|_| per_row_distinct) {
+            let mut group_by = compared;
+            group_by.push(row.row.clone());
+            Plan::Aggregate {
+                input: Box::new(rel),
+                items,
+                group_by,
+                distinct: false,
             }
         } else {
             Plan::Project {

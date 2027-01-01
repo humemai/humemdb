@@ -645,3 +645,70 @@ fn an_importing_with_that_does_more_is_refused() {
         assert!(error.contains("not the path itself"), "{q}: {error}");
     }
 }
+
+/// Two nodes of 1,000 columns are more than SQLite takes in one `SELECT`: what `DISTINCT`, a
+/// grouping, or a `UNION` in a CALL compares is the body's values and the outer row (#1301).
+#[test]
+fn a_call_compares_its_values_not_the_columns_of_wide_outer_nodes() {
+    let db = Database::open_in_memory().unwrap();
+    let columns: String = (1..1000).map(|i| format!(", c{i} INT64")).collect();
+    db.execute_batch(&format!(
+        "CREATE NODE TABLE t(id INT64{columns}, PRIMARY KEY (id));
+         INSERT INTO t(id, c999) VALUES (1, 10), (2, 20);"
+    ))
+    .unwrap();
+    for (body, want) in [
+        ("RETURN DISTINCT 1 AS x", "1; 1; 1; 1"),
+        (
+            "UNWIND [2, 1, 2] AS i RETURN DISTINCT i AS x ORDER BY x",
+            "1; 2; 1; 2; 1; 2; 1; 2",
+        ),
+        (
+            "UNWIND [2, 1, 2] AS i RETURN DISTINCT i AS x ORDER BY x DESC LIMIT 1",
+            "2; 2; 2; 2",
+        ),
+        (
+            "UNWIND [1, 1] AS i WITH DISTINCT i RETURN i AS x",
+            "1; 1; 1; 1",
+        ),
+        (
+            "UNWIND [1, 1] AS i RETURN i AS x, count(*) AS n",
+            "1; 1; 1; 1",
+        ),
+        (
+            "UNWIND [1, 1] AS i RETURN DISTINCT i AS x, count(*) AS n",
+            "1; 1; 1; 1",
+        ),
+        ("RETURN 1 AS x UNION RETURN 1 AS x", "1; 1; 1; 1"),
+        (
+            "RETURN 1 AS x UNION RETURN 2 AS x",
+            "1; 1; 1; 1; 2; 2; 2; 2",
+        ),
+    ] {
+        let q = format!("MATCH (a:t), (b:t) CALL () {{ {body} }} RETURN x");
+        let mut got: Vec<String> = run(&db, &q, &[]).1.iter().map(|r| cell(&r[0])).collect();
+        // the order is fixed within an outer row only
+        let mut want: Vec<&str> = want.split("; ").collect();
+        got.sort();
+        want.sort_unstable();
+        assert_eq!(got, want, "{q}");
+    }
+    // the outer nodes are still there after the CALL, and rows of equal values stay apart
+    check_in(
+        &db,
+        "MATCH (a:t), (b:t) CALL () { RETURN DISTINCT 1 AS x } \
+         RETURN a.c999, b.c999, x ORDER BY a.id, b.id",
+        "10,10,1; 10,20,1; 20,10,1; 20,20,1",
+    );
+    check_in(
+        &db,
+        "MATCH (a:t), (b:t) CALL () { RETURN 1 AS x UNION RETURN 1 AS x } \
+         RETURN a.c999, b.c999, x ORDER BY a.id, b.id",
+        "10,10,1; 10,20,1; 20,10,1; 20,20,1",
+    );
+}
+
+#[track_caller]
+fn check_in(db: &Database, query: &str, want: &str) {
+    assert_eq!(text(&run(db, query, &[]).1), want, "{query}");
+}

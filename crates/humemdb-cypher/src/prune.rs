@@ -354,8 +354,9 @@ pub(crate) fn raw_json_columns(plan: &mut Plan) {
 }
 
 /// Keeps in the projections at the top of a derived table the columns in `keep` and those its
-/// own sort keys read. A `DISTINCT` projection keeps all of them, since they decide its rows,
-/// and so does an aggregation, whose grouping is apart from its columns and costs the same.
+/// own sort keys read. A `DISTINCT` projection keeps all of them, since they decide its rows.
+/// An aggregation keeps its grouping keys and what it computes, which cost the same. A grouped
+/// one drops the other plain columns that nothing reads: those of the outer rows of a CALL.
 fn prune_top(p: &mut Plan, keep: Option<&BTreeSet<String>>, sorted: &BTreeSet<String>) -> bool {
     match p {
         Plan::Limit { input, .. } => prune_top(input, keep, sorted),
@@ -386,6 +387,21 @@ fn prune_top(p: &mut Plan, keep: Option<&BTreeSet<String>>, sorted: &BTreeSet<St
             let n = items.len();
             items.retain(|(_, name)| {
                 keep.is_some_and(|k| k.contains(name)) || sorted.contains(name)
+            });
+            items.len() != n
+        }
+        Plan::Aggregate {
+            items,
+            group_by,
+            distinct: false,
+            ..
+        } if !group_by.is_empty() => {
+            let n = items.len();
+            items.retain(|(e, name)| {
+                !matches!(e, SExpr::Column { .. })
+                    || group_by.contains(e)
+                    || keep.is_some_and(|k| k.contains(name))
+                    || sorted.contains(name)
             });
             items.len() != n
         }

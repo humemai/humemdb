@@ -4211,6 +4211,17 @@ impl Planner<'_> {
         } else {
             let mut a = vec![type_of_row(), SExpr::Str(table.clone())];
             a.extend(key.iter().cloned());
+            // two foreign keys of one table can have one type, a column `x_id` beside a
+            // composite key to a table `x_id`: their columns tell the relationships apart
+            let shared = fk
+                && self.m.relationships.iter().enumerate().any(|(i, r)| {
+                    i != source
+                        && r.rel_type == s.rel_type
+                        && matches!(&r.origin, RelationshipOrigin::ForeignKey { table: t } if t == table)
+                });
+            if shared {
+                a.extend(s.to.columns.iter().map(|c| SExpr::Str(c.clone())));
+            }
             SExpr::Call(SqlFn::KeyArray, a)
         };
         let mut props: Vec<(String, SExpr)> = self

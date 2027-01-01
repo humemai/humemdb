@@ -208,9 +208,9 @@ def graph():
         (
             "MATCH (p:Person) OPTIONAL MATCH (p)-[r]->(c:City) RETURN p.name, type(r), c.name",
             [
-                ["Ada", "LIVES_IN", "Delft"],
+                ["Ada", "LIVES_IN_id", "Delft"],
                 ["Ada", "VISITED", "Leiden"],
-                ["Bob", "LIVES_IN", "Leiden"],
+                ["Bob", "LIVES_IN_id", "Leiden"],
                 ["Cyn", None, None],
             ],
         ),

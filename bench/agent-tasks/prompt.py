@@ -82,7 +82,11 @@ def render_schema(spec):
     for r in spec["relationships"].values():
         cols = ", ".join(
             [
-                *([] if common.join_table(r) else ["humemdb_id INTEGER PRIMARY KEY"]),
+                *(
+                    []
+                    if common.join_table(r)
+                    else ["humemdb_id INTEGER PRIMARY KEY (the database fills it: leave it out of rows and inserts)"]
+                ),
                 "src TEXT",
                 "dst TEXT",
                 *(f"{c} {SQL_TYPES[t]}" for c, t in r["columns"].items()),

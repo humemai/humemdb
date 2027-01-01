@@ -194,7 +194,7 @@ Nothing. The runner records a refused command in `setup_gaps`, and the statement
 
 A change to the runner changes the set digest but no prompt, and a report after such a change names both digests.
 
-`compare_results.py BEFORE.jsonl AFTER.jsonl` lists the cases that went from wrong or refused to right (or back) between two runs of the runner on the same statements, as JSON.
+`compare_results.py BEFORE.jsonl AFTER.jsonl` lists the cases that went from wrong or refused to right (or back) between two runs of the runner on the same statements, as JSON. Both runs must be of the same version of the task set: the table names differ between versions, so compare older results from a checkout of their own time.
 
 ## Checks against ambiguity
 

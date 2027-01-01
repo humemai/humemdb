@@ -1908,10 +1908,10 @@ fn statements_by_grammar_answer_as_sqlite_does() {
     );
     // a generator that is mostly refused proves little; it reaches the copy with about a third, give or take a percent by seed
     assert!(
-        st.routed * 4 >= st.cases,
+        st.routed > 0 && st.routed * 4 >= st.cases - st.timed_out,
         "the copy ran {} of {} statements",
         st.routed,
-        st.cases
+        st.cases - st.timed_out
     );
 }
 

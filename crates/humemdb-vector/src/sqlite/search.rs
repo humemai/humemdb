@@ -500,16 +500,15 @@ fn candidates(
             found
         }
         // the walk has one place more, since the start point takes one and is no answer
-        _ => {
-            graph::search(base, changes, &coder, &v, list.saturating_add(1), of).map(|mut found| {
-                found.truncate(most_found);
-                found
-            })
-        }
+        _ => graph::search(base, changes, &coder, &v, list.saturating_add(1), of),
     };
     match found {
-        Ok(found) => {
+        Ok(mut found) => {
             u.open = taken;
+            // a length that was set holds also for rows whose codes tie, which the comparison keeps all of
+            if session.tuning.search_list_size.is_some() {
+                found.truncate(most_found);
+            }
             Ok(Some(Candidates { written, found }))
         }
         // the copy is thrown away, and this search compares every row
@@ -698,17 +697,30 @@ mod tests {
                 .execute("INSERT INTO t VALUES (?1, ?2)", (id, v))
                 .unwrap();
         }
+        // rows of one vector, far from the query: their codes tie
+        let far: Vec<u8> = [500.0_f32, 500.0]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        for id in 1_001..=1_050_i64 {
+            short
+                .execute("INSERT INTO t VALUES (?1, ?2)", (id, &far))
+                .unwrap();
+        }
         create_index(&short, "i", "t", "v", 2, Metric::L2).unwrap();
         short.execute_batch("COMMIT").unwrap();
-        let (unset, of_unset) = open(None);
-        let (long, of_long) = open(Some(600));
-        let allowed: Vec<i64> = (1..=1_000).filter(|id| id % 2 == 0).collect();
-        let few: Vec<i64> = allowed[..90].to_vec();
         let found = |conn: &Connection, session: &Session, allowed: Option<&[i64]>| {
             let meta = Meta::read(conn, "i").unwrap();
             let rows = candidates(conn, session, "i", &meta, &[20.0, 12.0], 10, allowed);
             rows.unwrap().unwrap().found.len()
         };
+        let (unset, of_unset) = open(None);
+        let same: Vec<i64> = (1_001..=1_050).collect();
+        assert_eq!(found(&short, &of_short, Some(&same)), 20);
+        assert_eq!(found(&unset, &of_unset, Some(&same)), 50);
+        let (long, of_long) = open(Some(600));
+        let allowed: Vec<i64> = (1..=1_000).filter(|id| id % 2 == 0).collect();
+        let few: Vec<i64> = allowed[..90].to_vec();
         // in turn, over one memory copy of the index
         for _ in 0..2 {
             for (conn, session, length) in [

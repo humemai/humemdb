@@ -22,7 +22,8 @@ use super::index::{self, Meta, Open};
 use super::{Metric, SEARCH_LIST_SIZE, Session, fail, functions};
 use crate::distance::{self, Glance};
 use crate::graph::{self, Found, Of, prepare};
-use crate::store::{Changes, Ids, START, View};
+use crate::ids::Ids;
+use crate::store::{Changes, START, View};
 
 const FUNCTION: &str = "humemdb_vector_search";
 
@@ -260,19 +261,30 @@ impl PartialOrd for Far {
 impl Nearest<'_> {
     /// Whether the row is one of the `k` nearest so far.
     fn offer(&mut self, id: i64, v: ValueRef<'_>) -> Result<bool> {
+        Ok(self.measure(id, v)?.is_some_and(|m| m.1))
+    }
+
+    /// The distance of the row and whether it is one of the `k` nearest so far; `None` where it is farther than all of them,
+    /// which is seen without it, or holds no vector.
+    fn measure(&mut self, id: i64, v: ValueRef<'_>) -> Result<Option<(f64, bool)>> {
         let Some(v) = self.meta.floats(v)? else {
-            return Ok(false);
+            return Ok(None);
         };
         // most rows are too far, which is quick to see
         if self.held.len() >= self.k
             && let Some((worst, _)) = self.held.peek()
             && self.glance.beyond(self.query, &v, worst.0)
         {
-            return Ok(false);
+            return Ok(None);
         }
-        self.held
-            .push((Far(distance(self.query, &v, self.meta.metric)), id));
-        Ok(self.held.len() <= self.k || self.held.pop().is_some_and(|out| out.1 != id))
+        let at = distance(self.query, &v, self.meta.metric);
+        Ok(Some((at, self.hold(at, id))))
+    }
+
+    /// Whether the row at this distance is one of the `k` nearest so far.
+    fn hold(&mut self, at: f64, id: i64) -> bool {
+        self.held.push((Far(at), id));
+        self.held.len() <= self.k || self.held.pop().is_some_and(|out| out.1 != id)
     }
 
     /// The rows of these ids that are there.
@@ -285,39 +297,50 @@ impl Nearest<'_> {
         Ok(())
     }
 
-    /// Reads and offers one row that the graph found: whether it is one of the `k` nearest so far, or `None` where it is gone.
-    /// Only a row that is there takes one of the `left`.
-    fn offer_found(&mut self, q: &mut Statement<'_>, id: i64) -> Result<Option<bool>> {
-        let near = q
-            .query_row([id], |r| self.offer(id, r.get_ref(0)?))
-            .optional()?;
-        if near.is_some() {
-            self.left -= 1;
-        }
-        Ok(near)
-    }
-
-    /// Offers the rows of one node that are `wanted`, from the smallest id on. They hold one vector, so they are at one distance:
-    /// once `k` of them are there, or one is none of the nearest, the rest are not read. Nor are more than `left` allows.
-    /// Gives how many were there, and whether one of them is one of the `k` nearest so far.
+    /// Offers the rows of one node that are `wanted`, from the smallest id on, until `most` of them are there or `left` allows no
+    /// more, and with `near_only` until one is none of the nearest. They hold one vector, which is read once: of the others it is
+    /// only asked whether they are there. Gives how many were there, and whether one of them is one of the `k` nearest so far.
     fn offer_node(
         &mut self,
+        conn: &Connection,
         q: &mut Statement<'_>,
         ids: &Ids,
         wanted: Wanted<'_>,
+        most: usize,
+        near_only: bool,
     ) -> Result<(usize, bool)> {
         let (mut there, mut taken) = (0, false);
+        // the distance of the node, once a row of it was read; `None` in it where that is farther than all the nearest
+        let mut read: Option<Option<f64>> = None;
         for id in wanted.of(ids) {
-            if self.left == 0 {
+            if self.left == 0 || there >= most {
                 break;
             }
-            // a row that is gone says nothing about the next
-            if let Some(near) = self.offer_found(q, id)? {
-                there += 1;
-                taken |= near;
-                if !near || there >= self.k {
-                    break;
+            let near = match read {
+                None => {
+                    let Some(m) = q
+                        .query_row([id], |r| self.measure(id, r.get_ref(0)?))
+                        .optional()?
+                    else {
+                        // a row that is gone says nothing about the next
+                        continue;
+                    };
+                    read = Some(m.map(|m| m.0));
+                    m.is_some_and(|m| m.1)
                 }
+                Some(at) => {
+                    if !self.meta.there(conn, id)? {
+                        continue;
+                    }
+                    at.is_some_and(|at| self.hold(at, id))
+                }
+            };
+            // only a row that is there takes one of the `left`
+            self.left -= 1;
+            there += 1;
+            taken |= near;
+            if near_only && !near {
+                break;
             }
         }
         Ok((there, taken))
@@ -335,12 +358,12 @@ impl Nearest<'_> {
         let mut q = conn.prepare_cached(&self.meta.row_sql())?;
         let mut read = 0;
         for node in found {
-            for id in wanted.of(&node.ids) {
-                if read >= n || self.left == 0 {
-                    return Ok(());
-                }
-                read += usize::from(self.offer_found(&mut q, id)?.is_some());
+            if read >= n || self.left == 0 {
+                break;
             }
+            read += self
+                .offer_node(conn, &mut q, &node.ids, wanted, n - read, false)?
+                .0;
         }
         Ok(())
     }
@@ -364,7 +387,7 @@ impl Nearest<'_> {
                 break;
             }
             last = far;
-            match self.offer_node(&mut q, &ids, wanted)? {
+            match self.offer_node(conn, &mut q, &ids, wanted, self.k, true)? {
                 (_, true) => idle = 0,
                 (0, false) => {}
                 (_, false) => idle += 1,
@@ -914,6 +937,23 @@ mod tests {
         assert_eq!(read(100, usize::MAX, Some(6)), rows(6));
         // of a node no more than `k` rows are read, and one that is none of the nearest is the last: 4, 1, and 1 here
         assert_eq!(read(4, 6, None), rows(4));
+    }
+
+    /// The rows of a node hold one vector, which is read once: here they do not, and are all at the distance of the first.
+    #[test]
+    fn the_vector_of_a_node_is_read_once() {
+        for first in [None, Some(100)] {
+            let found = with_rows(100, |db, mut nearest| {
+                let n = grouped();
+                match first {
+                    Some(m) => nearest.read_first(db, n, m, Wanted::default()).unwrap(),
+                    None => nearest.read_nearest(db, n, 20, Wanted::default()).unwrap(),
+                }
+                nearest.found()
+            });
+            let at: Vec<f64> = found.iter().map(|f| f.0).collect();
+            assert_eq!(at, [[1.0; 4].as_slice(), &[5.0; 6], &[11.0]].concat());
+        }
     }
 
     /// A row that REPLACE took out of the table without a trigger is still a row of its node: it takes none of the reads.

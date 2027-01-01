@@ -35,7 +35,8 @@ use diskann_vector::{DistanceFunction, UnalignedSlice};
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{Mutex, RawRwLock, RwLock};
 
-use crate::store::{Changes, Ids, Node, SLOTS, START, Slots, Store, View};
+use crate::ids::Ids;
+use crate::store::{Changes, Node, SLOTS, START, Slots, Store, View};
 
 /// The links per node that the prune aims for, of the `max_degree` a node holds: 28 of 32 (the values of the library's stream
 /// example).
@@ -943,7 +944,8 @@ pub(crate) fn write(
             return Err(err(FULL));
         }
         let changes = &mut index.provider_mut().changes;
-        changes.put(slot, Node { ids, code });
+        let named = ids.first();
+        changes.put(slot, Node { ids, named, code });
         changes.made(slot, hash);
         slots.push(slot);
     }
@@ -1288,7 +1290,7 @@ pub(crate) fn compare(
     ids: &[i64],
 ) -> ANNResult<Vec<Found>> {
     let query = coder.encode(v)?;
-    let mut found: Vec<Found> = Vec::with_capacity(ids.len());
+    let mut found: Vec<Found> = Vec::with_capacity(ids.len().min(view.nodes()));
     // the nodes of several rows that were met
     let mut seen = Slots::default();
     for ids in ids.chunks(AHEAD) {
@@ -1335,6 +1337,8 @@ pub(crate) fn search(
     of: Of<'_>,
 ) -> ANNResult<Vec<Found>> {
     let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
+    // a walk returns nodes, of which there may be far fewer than rows: no more places than for each and the start point
+    let list = list.min(index.provider().view().nodes() + 1);
     let mut slots = vec![0u32; list];
     let mut far = vec![0.0f32; list];
     let mut out = IdDistance::new(&mut slots, &mut far);
@@ -1529,7 +1533,14 @@ mod tests {
         let mut changes = Changes::default();
         let code = coder.encode(&[1.0, 2.0]).unwrap();
         let ids = Ids::one(1);
-        changes.put(SLOTS - 1, Node { ids, code });
+        changes.put(
+            SLOTS - 1,
+            Node {
+                ids,
+                named: 1,
+                code,
+            },
+        );
         let new = vec![New {
             ids: Ids::one(2),
             code: coder.encode(&[1.0, 1.0]).unwrap(),

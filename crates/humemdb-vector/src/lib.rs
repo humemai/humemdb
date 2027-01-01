@@ -14,6 +14,7 @@
 // the graph and the memory copy: nothing of SQLite in them
 pub mod distance;
 mod graph;
+mod ids;
 mod store;
 
 mod sqlite;

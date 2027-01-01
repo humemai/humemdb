@@ -3,6 +3,8 @@
 mod functions;
 mod index;
 mod search;
+#[cfg(test)]
+mod work;
 mod write;
 
 pub use functions::floats;
@@ -35,12 +37,12 @@ const TABLES: [(&str, &str); 8] = [
     ("link", "(slot INTEGER PRIMARY KEY, links BLOB NOT NULL)"),
     (
         "same",
-        "(slot INTEGER, id INTEGER, PRIMARY KEY(slot, id)) WITHOUT ROWID",
+        "(n INTEGER PRIMARY KEY, slot INTEGER NOT NULL, id INTEGER NOT NULL)",
     ),
     ("hash", "(slot INTEGER PRIMARY KEY, hash INTEGER NOT NULL)"),
     (
         "log",
-        "(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER)",
+        "(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER, members BLOB)",
     ),
     ("first", "(id INTEGER PRIMARY KEY, v BLOB NOT NULL)"),
     ("wait", "(id INTEGER PRIMARY KEY, writes INTEGER NOT NULL)"),
@@ -470,6 +472,7 @@ fn make(
         }
         conn.execute_batch(&format!(
             "CREATE INDEX main.{p}_hashed ON {p}_hash(hash);
+             CREATE INDEX main.{p}_sames ON {p}_same(slot, id);
              CREATE INDEX main.{p}_column ON {vectors}({vector}) WHERE 0;
              CREATE TRIGGER main.{p}_insert AFTER INSERT ON {t} BEGIN {new} END;
              CREATE TRIGGER main.{p}_update AFTER UPDATE{of} ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;

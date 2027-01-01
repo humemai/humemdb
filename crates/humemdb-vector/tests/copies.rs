@@ -443,6 +443,89 @@ fn rows_of_few_vectors_are_written_in_every_way() {
     }
 }
 
+/// The memory copy takes the rows of a node one by one. Writes that it takes in at once, of rows that leave a node and come back,
+/// of the row that the node is saved with, and of a node that goes and is made anew, leave it as the table is. A connection that is
+/// behind still finds each row with the vector that it had.
+#[test]
+fn rows_leave_a_node_and_come_back_between_two_reads() {
+    let dir = Dir::new("copies-behind");
+    let mut r = Rng(11);
+    let c = threaded(&dir.db(), 1);
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB); BEGIN")
+        .unwrap();
+    for id in 1..=300 {
+        insert(&c, id, &r.vector());
+    }
+    let (v, w) = (r.vector(), r.vector());
+    for id in 1001..=1010 {
+        insert(&c, id, &v);
+    }
+    c.execute_batch("COMMIT").unwrap();
+    create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
+    let (reading, behind) = (threaded(&dir.db(), 1), threaded(&dir.db(), 1));
+    let same = |c: &Connection, what: &str| {
+        let before = compared_all();
+        for q in [&v, &w] {
+            for k in [1, 5, 40] {
+                assert_eq!(found(c, q, k), exact(c, q, k), "{what}, k {k}");
+            }
+        }
+        assert_eq!(compared_all(), before, "{what}: every row was compared");
+    };
+    let set = |id: i64, to: &[f32]| {
+        c.execute("UPDATE t SET v = ?2 WHERE id = ?1", params![id, blob(to)])
+            .unwrap();
+    };
+    let delete = |from: i64, to: i64| {
+        c.execute("DELETE FROM t WHERE id BETWEEN ?1 AND ?2", [from, to])
+            .unwrap();
+    };
+    let steps: [(&str, &dyn Fn()); 5] = [
+        ("a row away and back", &|| {
+            set(1005, &w);
+            set(1005, &v);
+        }),
+        ("the row the node is saved with away and back", &|| {
+            set(1001, &w);
+            set(1001, &v);
+        }),
+        ("rows go, and one takes the number of another", &|| {
+            delete(1001, 1003);
+            insert(&c, 1011, &v);
+            delete(1011, 1011);
+            insert(&c, 1012, &v);
+            set(1012, &w);
+        }),
+        ("the node goes and is made anew", &|| {
+            delete(1001, 1100);
+            for id in 1021..=1025 {
+                insert(&c, id, &v);
+            }
+        }),
+        ("one row of the node is left, then more", &|| {
+            delete(1022, 1025);
+            insert(&c, 1030, &v);
+            insert(&c, 1002, &v);
+            delete(1021, 1021);
+        }),
+    ];
+    for (what, write) in steps {
+        same(&reading, what);
+        behind.execute_batch("BEGIN").unwrap();
+        let had = (exact(&behind, &v, 40), exact(&behind, &w, 40));
+        write();
+        same(&reading, what);
+        assert_eq!(
+            (exact(&behind, &v, 40), exact(&behind, &w, 40)),
+            had,
+            "{what}"
+        );
+        same(&behind, what);
+        behind.execute_batch("COMMIT").unwrap();
+        one_node_for_each_vector(&c, false, what);
+    }
+}
+
 /// More rows asked for than there are different vectors: every copy is returned, the nearest vector first and each from its smallest
 /// id, as the table itself orders them. Down to the last row of a node.
 #[test]

@@ -589,3 +589,16 @@ fn a_parameter_map_names_no_key() {
     println!("MATCH (n:P) SET n += $m\n    {m}");
     assert!(m.contains("ALTER TABLE P ADD <property> <type>"), "{m}");
 }
+
+#[test]
+fn a_set_on_a_relationship_without_a_key_of_one_column() {
+    let person = "CREATE TABLE person(id INTEGER PRIMARY KEY)";
+    let knows = "CREATE TABLE knows(src INTEGER REFERENCES person(id), \
+                 dst INTEGER REFERENCES person(id), PRIMARY KEY (src, dst))";
+    // the `SET` is refused whatever else is declared
+    said(
+        &[person, knows],
+        "MATCH ()-[r:knows]->() CREATE (:Thing) SET r.id = 7",
+        "Thing",
+    );
+}

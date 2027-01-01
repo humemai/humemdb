@@ -278,7 +278,7 @@ impl<'a> Walk<'a> {
                     own != Some(variable.text.as_str())
                 }) {
                     return Err(Some(
-                        "ON CREATE SET and ON MATCH SET change what their MERGE writes: write another change as a SET after the MERGE".to_owned(),
+                        "ON CREATE SET and ON MATCH SET change what their MERGE writes: write another change as a SET after the MERGE, where it should happen whether the MERGE matched or created".to_owned(),
                     ));
                 }
                 if rewrites(m) {
@@ -531,6 +531,9 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                 .collect();
             match sources.as_slice() {
                 [] => {
+                    if w.sets.iter().any(|k| k.eq_ignore_ascii_case("id")) {
+                        return Err(None);
+                    }
                     let (from, to) = w.ends.ok_or(None)?;
                     for label in [from, to] {
                         let same: Vec<_> = m
@@ -567,9 +570,16 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                     ));
                 }
                 [r] => {
-                    let RelationshipOrigin::Table { table, .. } = &r.origin else {
+                    let RelationshipOrigin::Table { table, key } = &r.origin else {
                         return Err(None);
                     };
+                    // a `SET` needs a key of one column, and does not change it
+                    if !w.sets.is_empty()
+                        && (key.len() != 1
+                            || w.sets.iter().any(|k| k.eq_ignore_ascii_case(&key[0])))
+                    {
+                        return Err(None);
+                    }
                     let is = |label: &str, end: &str| {
                         m.sources_of(label)
                             .any(|i| m.nodes[i].table.eq_ignore_ascii_case(end))

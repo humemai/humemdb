@@ -35,6 +35,15 @@ fn a_repeated_key_has_its_last_value() {
             .to_values(),
         [[Value::Integer(9)]]
     );
+    // a projection writes its entries one over the other, and still aggregates for each
+    let found = db
+        .cypher(
+            "MATCH (n:p) UNWIND [1, 2] AS i WITH n, n {a: count(i), a: 9} AS m RETURN m.a",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(found, [[Value::Integer(9)]]);
     // Neo4j still aggregates for the entry that it overwrites
     let refused = error("UNWIND [1, 2] AS i RETURN {a: count(*), a: 1}");
     assert!(refused.contains("each key of a map once"), "{refused}");
@@ -53,6 +62,7 @@ fn a_key_of_a_value_inside_a_map_that_is_no_map_is_a_type_error() {
         ("WITH {d: 'abc'} AS m RETURN m['d']['year']", "String"),
         ("WITH {d: 'abc'} AS m RETURN m.d.year.month", "String"),
         ("WITH [{d: 'abc'}] AS l RETURN l[0].d.year", "String"),
+        (r#"RETURN {d: 0, d: '{"year": 1}'}['d']['year']"#, "String"),
     ] {
         let found = error(query);
         let want = format!("InvalidArgumentType: property `year` of a {kind}");

@@ -1005,6 +1005,7 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
     };
     let entry = |es: &[(String, Expr)]| {
         es.iter()
+            .rev()
             .find(|(k, _)| k == key)
             .map(|(_, x)| type_of(m, vars, x))
     };
@@ -5005,7 +5006,7 @@ impl Resolver<'_> {
                         }
                     }
                 }
-                Expr::MapProjection(v, all, self.last_of_each_key(entries, e.span)?)
+                Expr::MapProjection(v, all, entries)
             }
         })
     }

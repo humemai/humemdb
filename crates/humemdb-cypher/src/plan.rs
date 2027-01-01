@@ -5475,7 +5475,11 @@ impl Planner<'_> {
                 base,
                 Expr::Field(..) | Expr::Index(..) | Expr::Call(Func::Head | Func::Last, _)
             )
-            && matches!(self.b.type_of(self.m, base), Type::Any | Type::Json)
+            // a subscript of a known scalar reaches here too, and is no map either
+            && matches!(
+                self.b.type_of(self.m, base),
+                Type::Any | Type::Json | Type::String | Type::Integer | Type::Float | Type::Boolean
+            )
             && let Some((inner, at)) = self.entry_path(base)?
         {
             // `->` keeps the JSON type of the base, and names the base once at every level

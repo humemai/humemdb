@@ -39,7 +39,7 @@ print(rows.data())
 | Statement | What HumemDB makes |
 |---|---|
 | `CREATE NODE TABLE person(id INT64, name STRING, PRIMARY KEY (id))` | the table `person`, a node label of the same name, and every column a property. The key may also be written on its column (`id INT64 PRIMARY KEY`, or `id SERIAL PRIMARY KEY` for a number HumemDB counts), or on several columns. A node table needs a key, as in LadybugDB. |
-| `CREATE REL TABLE lives_in(FROM person TO city, since INT64)` | the table `lives_in` with the columns `src` and `dst` (`src_<column>` for a composite key), foreign keys to the keys of the two node tables (tables that `CREATE NODE TABLE` declared, or that constraints made: a label of any other table is refused, naming the fix), an edge identity of its own (`humemdb_id`, so parallel edges are allowed as in Cypher), and an index on each end, recorded in `humemdb_objects` with the kind `TRAVERSAL` as [indexes for traversals](#indexes-for-traversals) says. A relationship type has one `FROM ... TO` pair: declare one type for each pair. |
+| `CREATE REL TABLE lives_in(FROM person TO city, since INT64)` | the table `lives_in` with the columns `src` and `dst` (`src_<column>` for a composite key), foreign keys to the keys of the two node tables (tables that `CREATE NODE TABLE` declared, or that constraints made: a label of any other table is refused, naming the fix), an edge identity of its own (`humemdb_id`, so parallel edges are allowed as in Cypher), and an index on each end, recorded in `humemdb_objects` with the kind `TRAVERSAL` as [indexes for traversals](#indexes-for-traversals) says. A type that joins [several pairs of labels](#a-relationship-type-that-joins-several-pairs-of-labels) names them all, and gets one table for each. |
 | `ALTER TABLE person ADD age INT64 DEFAULT 40`, `DROP age`, `RENAME age TO years` | the same change of the column and of the mapping. The key and the two ends of a relationship cannot be dropped or renamed, and a type is not changed in place: add a new property, copy the values with `SET`, drop the old one. |
 | `ALTER TABLE lives_in RENAME TO RESIDES_IN` | another name for a label or a relationship type, with the rows as they are ([renaming](#renaming-a-label-or-a-relationship-type)). |
 | `DROP TABLE person` | the table, its indexes, and its place in the mapping. A node table that a relationship type ends at is refused, naming the types to drop first. |
@@ -82,6 +82,56 @@ The column is declared `JSON` in SQLite, so it reads and behaves as [a column de
 
 Also refused: a list as a key (a primary key, `IS UNIQUE`, or `IS NODE KEY`) or with a `DEFAULT`, `DATE[]`, `BLOB[]`, and other item types, `STRING[][]`, a fixed size such as `DOUBLE[3]` (a [vector](cypher.md#vector-storage-and-index-codes) is a `BLOB` column), `IS :: LIST<STRING>`, and a vector index on a list column.
 
+### A relationship type that joins several pairs of labels
+
+One relationship type can join more than one pair of labels, as in Neo4j. Name every pair in the one statement, as in LadybugDB:
+
+```python
+social = humemdb.connect(":memory:")
+social.executescript(
+    """
+    CREATE NODE TABLE Person(id INT64, PRIMARY KEY (id));
+    CREATE NODE TABLE Post(id INT64, PRIMARY KEY (id));
+    CREATE NODE TABLE Comment(id INT64, PRIMARY KEY (id));
+    CREATE REL TABLE LIKES(FROM Person TO Post, FROM Person TO Comment, since INT64);
+    """
+)
+social.cypher("CREATE (:Person {id: 1}), (:Post {id: 10}), (:Comment {id: 20})")
+social.cypher("MATCH (p:Person {id: 1}), (m:Post {id: 10}) CREATE (p)-[:LIKES {since: 2020}]->(m)")
+social.cypher("MATCH (p:Person {id: 1}), (m:Comment {id: 20}) CREATE (p)-[:LIKES {since: 2021}]->(m)")
+rows = social.cypher(
+    """
+    MATCH (p:Person)-[l:LIKES]->(m)
+    RETURN labels(m)[0] AS liked, m.id AS id, l.since AS since
+    ORDER BY since
+    """
+)
+print(rows.data())
+tables = social.execute(
+    "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'LIKES%' ORDER BY name"
+)
+print([name for (name,) in tables.fetchall()])
+```
+
+```text
+[{'liked': 'Post', 'id': 10, 'since': 2020}, {'liked': 'Comment', 'id': 20, 'since': 2021}]
+['LIKES_Person_Comment', 'LIKES_Person_Post']
+```
+
+Each pair is an ordinary table named `<type>_<from>_<to>`, with the columns `src` and `dst`, their foreign keys, the properties of the type, and an index on each end. SQL reads and writes these tables; there is no table named `LIKES`.
+
+| What | How it behaves |
+|---|---|
+| `MATCH` | `[:LIKES]` reads the tables of the pairs that the labels at the ends allow, all of them where an end has no label. This holds for variable-length paths and `shortestPath()` too. |
+| `CREATE`, `MERGE` | write to the table of the two labels, so each end needs its label. A pair that was not declared is refused. |
+| `SET` on a relationship | the pattern names the labels at both ends, as in `(:Person)-[l:LIKES]->(:Post)`. Without them it is refused. `DELETE` needs no labels. |
+| `ALTER TABLE LIKES ADD`, `DROP`, or `RENAME` of a property | changes the table of every pair. `ALTER TABLE` of one pair's table is refused. |
+| `DROP TABLE LIKES` | drops the tables of all pairs. `DROP TABLE LIKES_Person_Post` drops that pair only. |
+| [`import_file` and `import_arrow`](data-models.md#load-a-csv-or-json-file) | `relationship="LIKES"` with `source="Person", target="Post"` says which pair the rows are of. |
+| Refused | adding a pair to a type that is declared (declare the type with every pair it joins), `ALTER TABLE ... RENAME TO` of the type or of a pair's table, a search index on the type, and a type name for which `<type>_<from>_<to>` is taken. |
+
+Renaming a node table keeps the pairs, and the tables of the pairs keep their names.
+
 ### Renaming a label or a relationship type
 
 `ALTER TABLE <name> RENAME TO <new>` renames a table that `CREATE NODE TABLE`, `CREATE REL TABLE`, or a constraint on an undeclared label made. No row is copied. Continuing the example above:
@@ -101,7 +151,7 @@ Queries that use the old name have to change. The table keeps its properties, fo
 
 A change of case only (`person` to `Person`) works. As in SQLite, a temporary table of the same name takes an `ALTER TABLE` or `DROP TABLE` of `conn.execute` that does not say `main.`. A table that a `Mapping` given at open names (Rust) is not renamed. The new name is refused when a table, view, label, or relationship type has it already, or when an index that has to be made again would get a name that is taken, and so is a table that no graph statement declared: rename that one in SQL. Also refused are a new name that starts with `pragma_`, which would hide a SQLite pragma, and a name that a temporary table or view has, which queries would read in place of the renamed table. A relationship that is a foreign-key column of a SQL table takes its name from the column.
 
-A relationship type has one `FROM ... TO` pair, so `ALTER TABLE ... ADD FROM ... TO ...` and `DROP FROM ... TO ...` are refused: declare another type.
+`ALTER TABLE ... ADD FROM ... TO ...` and `DROP FROM ... TO ...` are refused: name every pair of a type [when you declare it](#a-relationship-type-that-joins-several-pairs-of-labels).
 
 ### Constraints of Neo4j
 

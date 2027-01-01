@@ -4236,8 +4236,12 @@ impl Connection {
                 {
                     return false;
                 }
+                let table_exists = self
+                    .conn
+                    .table_exists(Some("main"), &*table)
+                    .unwrap_or(true);
                 catalog::read_declared(&self.conn)
-                    .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(&table)))
+                    .is_ok_and(|d| humemdb_cypher::graph_schema::declares(&d, &table, table_exists))
                     || self.indexed_table_change(sql).is_some()
             }
             _ => false,

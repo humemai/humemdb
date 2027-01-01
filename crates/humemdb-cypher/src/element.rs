@@ -6,7 +6,7 @@
 //! element says, and every other table keeps its inferred mapping.
 //!
 //! ```text
-//! table KEY (col, ...)
+//! table KEY (col, ...) [TYPE name]
 //!   [SOURCE KEY (col, ...) REFERENCES table (col, ...)
 //!    DESTINATION KEY (col, ...) REFERENCES table (col, ...)]
 //!   NO PROPERTIES | PROPERTIES ( item [, item]... )
@@ -27,6 +27,9 @@ use std::collections::BTreeSet;
 pub struct Element {
     pub table: String,
     pub key: Vec<String>,
+    /// `TYPE`: the relationship type, where the table is one pair of a type that joins several
+    /// (#1324). Otherwise the type is the table's name.
+    pub rel_type: Option<String>,
     /// `SOURCE` and `DESTINATION`, of a relationship table only.
     pub source: Option<EndRef>,
     pub destination: Option<EndRef>,
@@ -56,6 +59,9 @@ impl Element {
     /// The element as [`parse`] reads it.
     pub fn text(&self) -> String {
         let mut out = format!("{} KEY ({})", ident(&self.table), list(&self.key));
+        if let Some(t) = &self.rel_type {
+            out.push_str(&format!(" TYPE {}", ident(t)));
+        }
         for (word, end) in [("SOURCE", &self.source), ("DESTINATION", &self.destination)] {
             if let Some(e) = end {
                 out.push_str(&format!(
@@ -351,6 +357,7 @@ pub fn parse(text: &str) -> Result<Element, Message> {
     let table = p.name()?;
     p.expect_kw("KEY")?;
     let key = p.names()?;
+    let rel_type = if p.kw("TYPE") { Some(p.name()?) } else { None };
     let (mut source, mut destination) = (None, None);
     if p.kw("SOURCE") {
         source = Some(p.end_ref()?);
@@ -375,6 +382,7 @@ pub fn parse(text: &str) -> Result<Element, Message> {
     Ok(Element {
         table,
         key,
+        rel_type,
         source,
         destination,
         properties,
@@ -533,7 +541,7 @@ pub fn resolve(
             })
         });
         relationships.push(RelationshipSource {
-            rel_type: el.table.clone(),
+            rel_type: el.rel_type.clone().unwrap_or_else(|| el.table.clone()),
             origin: RelationshipOrigin::Table {
                 table: t.name.clone(),
                 key: columns_of(t, &el.key)?,
@@ -581,6 +589,8 @@ mod tests {
         for text in [
             "person KEY (id) PROPERTIES (id, name, CAST(born AS DATE) AS born)",
             "\"key\" KEY (\"a b\", \"cast\") NO PROPERTIES",
+            "likes_a_b KEY (humemdb_id) TYPE likes SOURCE KEY (src) REFERENCES a (id) \
+             DESTINATION KEY (dst) REFERENCES b (id) NO PROPERTIES",
             "knows KEY (humemdb_id) SOURCE KEY (src) REFERENCES person (id) \
              DESTINATION KEY (dst_a, dst_b) REFERENCES \"q\"\"t\" (a, b) \
              PROPERTIES (humemdb_id, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at, \

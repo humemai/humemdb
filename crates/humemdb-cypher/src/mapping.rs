@@ -1393,6 +1393,22 @@ impl Mapping {
         self.search.iter().position(|s| s.name == name)
     }
 
+    /// The relationship type of a declared table that is one pair of a type that joins several
+    /// (#1324).
+    pub fn pair_of(&self, table: &str) -> Option<&str> {
+        if !self.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) {
+            return None;
+        }
+        self.relationships.iter().find_map(|r| match &r.origin {
+            RelationshipOrigin::Table { table: t, .. }
+                if t.eq_ignore_ascii_case(table) && !r.rel_type.eq_ignore_ascii_case(t) =>
+            {
+                Some(r.rel_type.as_str())
+            }
+            _ => None,
+        })
+    }
+
     /// The node sources (indexes into `nodes`) that carry `label`.
     pub fn sources_of<'a>(&'a self, label: &'a str) -> impl Iterator<Item = usize> + 'a {
         self.nodes

@@ -575,9 +575,9 @@ impl P {
             matches!(self.toks.get(self.at + 2), Some(T::Word(x)) if x.eq_ignore_ascii_case("to"));
         if self.is_kw("from") && to {
             return Err(format!(
-                "a relationship type has one FROM ... TO pair, so a pair is not added to {table} \
-                 or dropped from it: declare another relationship type for the other pair, with \
-                 CREATE REL TABLE <type>(FROM <label> TO <label>)"
+                "a FROM ... TO pair is not added to {table} or dropped from it in place: declare \
+                 a relationship type with every pair it joins, as in CREATE REL TABLE <type>(FROM \
+                 <label> TO <label>, FROM <label> TO <label>)"
             ));
         }
         Ok(())
@@ -784,28 +784,20 @@ pub fn parse(sql: &str) -> Parsed<Command> {
                 key,
             });
         }
-        return match pairs.as_slice() {
-            [(a, b)] => Ok(Command::CreateRel {
-                name,
-                if_not_exists,
-                from: vec![a.clone()],
-                to: vec![b.clone()],
-                cols,
-            }),
-            [] => Err(format!(
+        if pairs.is_empty() {
+            return Err(format!(
                 "a relationship table names its two ends: CREATE REL TABLE {name}(FROM <label> TO \
                  <label>)"
-            )),
-            many => Err(format!(
-                "{name} has {} FROM ... TO pairs and a relationship type has one: declare one \
-                 relationship table per pair ({})",
-                many.len(),
-                many.iter()
-                    .map(|(a, b)| format!("CREATE REL TABLE {name}_{a}_{b}(FROM {a} TO {b})"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )),
-        };
+            ));
+        }
+        let (from, to) = pairs.into_iter().unzip();
+        return Ok(Command::CreateRel {
+            name,
+            if_not_exists,
+            from,
+            to,
+            cols,
+        });
     }
     if p.kw("alter") {
         p.kw("table");
@@ -1101,6 +1093,7 @@ fn new_element(name: &str, key: Vec<String>) -> Element {
     Element {
         table: name.to_owned(),
         key,
+        rel_type: None,
         source: None,
         destination: None,
         properties: Vec::new(),
@@ -1409,7 +1402,7 @@ fn command(q: &str, cmd: &Command, w: &World) -> Result<Program, Error> {
             from,
             to,
             cols,
-        } => create_rel(q, w, name, *if_not_exists, &from[0], &to[0], cols),
+        } => create_rel(q, w, name, *if_not_exists, from, to, cols),
         Command::AddColumn {
             table,
             col,
@@ -1540,6 +1533,18 @@ const RENAMING: &str = "humemdb_renaming";
 /// elements of the relationship tables that end at a node table, the names that HumemDB made from
 /// the table name for its indexes, and what a search index keeps of its table.
 fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Error> {
+    let pair = declared_of(w, table).and_then(pair_type);
+    if pair.is_some() || !pairs_of(w, table).is_empty() {
+        let name = pair.as_deref().unwrap_or(table);
+        return Err(fail(
+            q,
+            format!(
+                "renaming is not built for {name}, a relationship type that joins several pairs, \
+                 or for the table of one of its pairs: declare the type under the new name, copy \
+                 the rows with INSERT ... SELECT, and DROP TABLE {name}"
+            ),
+        ));
+    }
     let d = altered(q, w, table)?;
     let old = model_of(q, w, d)?.name;
     if old == to {
@@ -1814,93 +1819,168 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
     }
 }
 
+/// The relationship type of a declared table that is one pair of several (#1324).
+fn pair_type(d: &Declared) -> Option<String> {
+    element::parse(&d.text).ok()?.rel_type
+}
+
+/// The tables of the pairs of the relationship type `name`, where it joins several and no table
+/// has its name.
+fn pairs_of<'a>(w: &'a World, name: &str) -> Vec<&'a Declared> {
+    if table_of(w, name).is_some() {
+        return Vec::new();
+    }
+    w.declared
+        .iter()
+        .filter(|d| !d.node && pair_type(d).is_some_and(|t| eq(&t, name)))
+        .collect()
+}
+
+/// The table of the pair `from` to `to` of the relationship type `name`, where the type joins
+/// several pairs: the ends are named by their node tables.
+pub fn pair_table<'a>(
+    declared: &'a [Declared],
+    name: &str,
+    from: &str,
+    to: &str,
+) -> Option<&'a str> {
+    declared.iter().filter(|d| !d.node).find_map(|d| {
+        let e = element::parse(&d.text).ok()?;
+        (eq(e.rel_type.as_deref()?, name)
+            && eq(&e.source?.table, from)
+            && eq(&e.destination?.table, to))
+        .then_some(d.table.as_str())
+    })
+}
+
+/// Whether `ALTER TABLE name` and `DROP TABLE name` are statements of the graph schema: `name`
+/// is a declared table, or (with no table of that name) a relationship type that joins several
+/// pairs.
+pub fn declares(declared: &[Declared], name: &str, table_exists: bool) -> bool {
+    declared.iter().any(|d| eq(&d.table, name))
+        || (!table_exists
+            && declared
+                .iter()
+                .any(|d| !d.node && pair_type(d).is_some_and(|t| eq(&t, name))))
+}
+
 fn alter(
     q: &str,
     w: &World,
     table: &str,
-    f: impl FnOnce(&mut Model) -> Result<(), String>,
+    f: impl Fn(&mut Model) -> Result<(), String>,
 ) -> Result<Program, Error> {
-    let d = altered(q, w, table)?;
-    let mut m = model_of(q, w, d)?;
-    f(&mut m).map_err(|e| fail(q, e))?;
-    // a column that an index of the record covers (a search index too: its virtual table names
-    // the column) is not dropped or renamed in place
-    for r in recorded(w, &m.name) {
-        for c in parse_json_strings(&r.columns).unwrap_or_default() {
-            if !m.cols.iter().any(|x| x.name == c) {
-                let fix = if r.object_type == "index" {
-                    format!(
-                        "run DROP CONSTRAINT {} (or DROP INDEX {}) first",
-                        r.name, r.name
-                    )
-                } else {
-                    format!("run DROP INDEX {} first", r.name)
-                };
-                return Err(fail(
-                    q,
-                    format!("the column {c} is covered by {}: {fix}", r.name),
-                ));
-            }
-        }
-    }
-    Ok(program(finish(q, w, m)?))
-}
-
-fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program, Error> {
-    let Some(d) = declared_of(w, name) else {
-        if if_exists && table_of(w, name).is_none() {
-            return Ok(program(Vec::new()));
-        }
-        return Err(fail(
-            q,
-            format!(
-                "{name} is not a table that CREATE NODE TABLE or CREATE REL TABLE declared: \
-                 DROP TABLE of any other table is SQL, so run it with conn.execute"
-            ),
-        ));
-    };
-    if d.node {
-        let ends: Vec<&str> = w
-            .declared
-            .iter()
-            .filter(|r| {
-                !r.node
-                    && r.text
-                        .contains(&format!("REFERENCES {}", element::ident(&d.table)))
-            })
-            .map(|r| r.table.as_str())
-            .collect();
-        if !ends.is_empty() {
+    // a property of a relationship type is on the table of every pair it joins
+    let mut tables = pairs_of(w, table);
+    if tables.is_empty() {
+        let d = altered(q, w, table)?;
+        if let Some(t) = pair_type(d) {
             return Err(fail(
                 q,
                 format!(
-                    "the node table {name} is an end of {}: DROP TABLE {} first",
-                    ends.join(", "),
-                    ends.join(", DROP TABLE ")
+                    "{table} is the table of one pair of {t}, and the pairs of a type have the \
+                     same properties: ALTER TABLE {t} changes all of them"
                 ),
             ));
         }
+        tables.push(d);
     }
-    if let Some(r) = recorded(w, name)
-        .into_iter()
-        .find(|r| r.object_type != "index")
-    {
-        return Err(fail(
-            q,
-            format!(
-                "{} is a search index on {name}: DROP INDEX {} first",
-                r.name, r.name
-            ),
-        ));
+    let mut steps = Vec::new();
+    for d in tables {
+        let mut m = model_of(q, w, d)?;
+        f(&mut m).map_err(|e| fail(q, e))?;
+        // a column that an index of the record covers (a search index too: its virtual table
+        // names the column) is not dropped or renamed in place
+        for r in recorded(w, &m.name) {
+            for c in parse_json_strings(&r.columns).unwrap_or_default() {
+                if !m.cols.iter().any(|x| x.name == c) {
+                    let fix = if r.object_type == "index" {
+                        format!(
+                            "run DROP CONSTRAINT {} (or DROP INDEX {}) first",
+                            r.name, r.name
+                        )
+                    } else {
+                        format!("run DROP INDEX {} first", r.name)
+                    };
+                    return Err(fail(
+                        q,
+                        format!("the column {c} is covered by {}: {fix}", r.name),
+                    ));
+                }
+            }
+        }
+        steps.extend(finish(q, w, m)?);
     }
-    Ok(program(vec![
-        exec(format!("DROP TABLE IF EXISTS {}", main_table(&d.table))),
-        exec(format!(
+    Ok(program(steps))
+}
+
+fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program, Error> {
+    // a type that joins several pairs is dropped with the tables of all of them
+    let mut tables = pairs_of(w, name);
+    if tables.is_empty() {
+        let Some(d) = declared_of(w, name) else {
+            if if_exists && table_of(w, name).is_none() {
+                return Ok(program(Vec::new()));
+            }
+            return Err(fail(
+                q,
+                format!(
+                    "{name} is not a table that CREATE NODE TABLE or CREATE REL TABLE declared: \
+                     DROP TABLE of any other table is SQL, so run it with conn.execute"
+                ),
+            ));
+        };
+        tables.push(d);
+    }
+    let mut steps = Vec::new();
+    for d in tables {
+        if d.node {
+            let mut ends: Vec<String> = w
+                .declared
+                .iter()
+                .filter(|r| {
+                    !r.node
+                        && r.text
+                            .contains(&format!("REFERENCES {}", element::ident(&d.table)))
+                })
+                .map(|r| pair_type(r).unwrap_or_else(|| r.table.clone()))
+                .collect();
+            ends.sort_unstable();
+            ends.dedup();
+            if !ends.is_empty() {
+                return Err(fail(
+                    q,
+                    format!(
+                        "the node table {name} is an end of {}: DROP TABLE {} first",
+                        ends.join(", "),
+                        ends.join(", DROP TABLE ")
+                    ),
+                ));
+            }
+        }
+        if let Some(r) = recorded(w, &d.table)
+            .into_iter()
+            .find(|r| r.object_type != "index")
+        {
+            return Err(fail(
+                q,
+                format!(
+                    "{} is a search index on {name}: DROP INDEX {} first",
+                    r.name, r.name
+                ),
+            ));
+        }
+        steps.push(exec(format!(
+            "DROP TABLE IF EXISTS {}",
+            main_table(&d.table)
+        )));
+        steps.push(exec(format!(
             "DELETE FROM {} WHERE tbl = {}",
             crate::mapping::RECORD_TABLE,
             lit(&d.table)
-        )),
-    ]))
+        )));
+    }
+    Ok(program(steps))
 }
 
 /// The table name must not be taken by another table, label or type; `Ok(true)` when it is a
@@ -1913,6 +1993,18 @@ fn name_free(
     if_not_exists: bool,
 ) -> Result<bool, Error> {
     check_names(q, "table", &[name])?;
+    if !pairs_of(w, name).is_empty() {
+        if !node && if_not_exists {
+            return Ok(true);
+        }
+        return Err(fail(
+            q,
+            format!(
+                "{name} is declared already, a relationship type that joins several pairs: DROP \
+                 TABLE {name} and declare it again"
+            ),
+        ));
+    }
     if let Some(d) = declared_of(w, name) {
         if d.node == node && d.by_constraint && node {
             return Ok(false);
@@ -1920,11 +2012,17 @@ fn name_free(
         if d.node == node && if_not_exists {
             return Ok(true);
         }
+        let pairs = if node || d.node {
+            ""
+        } else {
+            ". A type that joins several pairs of labels names them all in one statement, as in \
+             CREATE REL TABLE <type>(FROM <label> TO <label>, FROM <label> TO <label>)"
+        };
         return Err(fail(
             q,
             format!(
                 "{name} is declared already: change it with ALTER TABLE {name} ADD | DROP | \
-                 RENAME, or DROP TABLE {name} and declare it again"
+                 RENAME, or DROP TABLE {name} and declare it again{pairs}"
             ),
         ));
     }
@@ -2099,8 +2197,8 @@ fn create_rel(
     w: &World,
     name: &str,
     if_not_exists: bool,
-    from: &str,
-    to: &str,
+    from: &[String],
+    to: &[String],
     cols: &[Col],
 ) -> Result<Program, Error> {
     if name_free(q, w, name, false, if_not_exists)? {
@@ -2155,7 +2253,17 @@ fn create_rel(
             )),
         }
     };
-    let (a, b) = (end(from)?, end(to)?);
+    let mut pairs: Vec<(&crate::mapping::NodeSource, &crate::mapping::NodeSource)> = Vec::new();
+    for (from, to) in from.iter().zip(to) {
+        let (a, b) = (end(from)?, end(to)?);
+        if pairs
+            .iter()
+            .any(|(x, y)| x.table == a.table && y.table == b.table)
+        {
+            return Err(fail(q, format!("FROM {from} TO {to} is written twice")));
+        }
+        pairs.push((a, b));
+    }
     for (i, c) in cols.iter().enumerate() {
         check_names(q, "column", &[&c.name])?;
         if c.name == "src"
@@ -2176,76 +2284,114 @@ fn create_rel(
             return Err(fail(q, format!("the column {} is written twice", c.name)));
         }
     }
-    let mut m = Model {
-        name: name.to_owned(),
-        node: false,
-        exists: false,
-        cols: vec![MCol {
-            name: MADE_KEY.into(),
-            decl: "INTEGER".into(),
-            not_null: false,
-            default: None,
-        }],
-        key: vec![MADE_KEY.into()],
-        element: new_element(name, vec![MADE_KEY.into()]),
-        open: false,
-        alters: Vec::new(),
-        remake: None,
-        rekey: false,
-    };
-    let mut ends = Vec::new();
-    for (node, prefix) in [(a, "src"), (b, "dst")] {
-        let target = table_of(w, &node.table)
-            .ok_or_else(|| fail(q, format!("the table {} of the label is gone", node.table)))?;
-        let mut own = Vec::new();
-        for k in &node.key {
-            let column = if node.key.len() == 1 {
-                prefix.to_owned()
-            } else {
-                format!("{prefix}_{k}")
-            };
-            let decl = target
-                .columns
-                .iter()
-                .find(|c| &c.name == k)
-                .map_or(String::new(), |c| c.declared_type.clone());
-            m.cols.push(MCol {
-                name: column.clone(),
-                decl,
-                not_null: true,
-                default: None,
-            });
-            own.push(column);
+    // one table for each pair; where there are several, each is named for its type and ends
+    let mut tables: Vec<String> = Vec::new();
+    for (a, b) in &pairs {
+        if pairs.len() == 1 {
+            tables.push(name.to_owned());
+            continue;
         }
-        ends.push(EndRef {
-            key: own,
-            table: node.table.clone(),
-            referenced: node.key.clone(),
-        });
+        let table = format!("{name}_{}_{}", a.table, b.table);
+        let label = w
+            .mapping
+            .nodes
+            .iter()
+            .any(|n| n.labels.iter().any(|l| eq(l, &table)));
+        let rel_type = w
+            .mapping
+            .relationships
+            .iter()
+            .any(|r| eq(&r.rel_type, &table));
+        if label
+            || rel_type
+            || table_of(w, &table).is_some()
+            || tables.iter().any(|t| eq(t, &table))
+        {
+            return Err(fail(
+                q,
+                format!(
+                    "the pair FROM {} TO {} of {name} needs a table named {table}, and that name \
+                     is taken: use another name for the type",
+                    a.table, b.table
+                ),
+            ));
+        }
+        tables.push(table);
     }
-    let mut ends = ends.into_iter();
-    m.element.source = ends.next();
-    m.element.destination = ends.next();
-    for c in cols {
-        m.declare_column(c);
-    }
-    let ends: Vec<Vec<String>> = [&m.element.source, &m.element.destination]
-        .into_iter()
-        .flatten()
-        .map(|e| e.key.clone())
-        .collect();
-    let mut steps = finish(q, w, m)?;
-    // the traversal indexes of #510, both ways, each with both ends: the identity of an edge
-    // leads neither end
-    for (i, near) in ends.iter().enumerate() {
-        let columns = both_ends(near, &ends[1 - i]);
-        let t = Traversal {
-            table: name.to_owned(),
-            columns,
-            rel_types: vec![name.to_owned()],
+    let mut steps = Vec::new();
+    for (&(a, b), table) in pairs.iter().zip(tables) {
+        let mut m = Model {
+            name: table.clone(),
+            node: false,
+            exists: false,
+            cols: vec![MCol {
+                name: MADE_KEY.into(),
+                decl: "INTEGER".into(),
+                not_null: false,
+                default: None,
+            }],
+            key: vec![MADE_KEY.into()],
+            element: new_element(&table, vec![MADE_KEY.into()]),
+            open: false,
+            alters: Vec::new(),
+            remake: None,
+            rekey: false,
         };
-        steps.push(exec(t.record_sql()));
-        steps.push(exec(t.create_sql()));
+        let mut ends = Vec::new();
+        for (node, prefix) in [(a, "src"), (b, "dst")] {
+            let target = table_of(w, &node.table)
+                .ok_or_else(|| fail(q, format!("the table {} of the label is gone", node.table)))?;
+            let mut own = Vec::new();
+            for k in &node.key {
+                let column = if node.key.len() == 1 {
+                    prefix.to_owned()
+                } else {
+                    format!("{prefix}_{k}")
+                };
+                let decl = target
+                    .columns
+                    .iter()
+                    .find(|c| &c.name == k)
+                    .map_or(String::new(), |c| c.declared_type.clone());
+                m.cols.push(MCol {
+                    name: column.clone(),
+                    decl,
+                    not_null: true,
+                    default: None,
+                });
+                own.push(column);
+            }
+            ends.push(EndRef {
+                key: own,
+                table: node.table.clone(),
+                referenced: node.key.clone(),
+            });
+        }
+        let mut ends = ends.into_iter();
+        m.element.rel_type = (pairs.len() > 1).then(|| name.to_owned());
+        m.element.source = ends.next();
+        m.element.destination = ends.next();
+        for c in cols {
+            m.declare_column(c);
+        }
+        let ends: Vec<Vec<String>> = [&m.element.source, &m.element.destination]
+            .into_iter()
+            .flatten()
+            .map(|e| e.key.clone())
+            .collect();
+        steps.extend(finish(q, w, m)?);
+        // the traversal indexes of #510, both ways, each with both ends: the identity of an edge
+        // leads neither end
+        for (i, near) in ends.iter().enumerate() {
+            let columns = both_ends(near, &ends[1 - i]);
+            let t = Traversal {
+                table: table.clone(),
+                columns,
+                rel_types: vec![name.to_owned()],
+            };
+            steps.push(exec(t.record_sql()));
+            steps.push(exec(t.create_sql()));
+        }
     }
     Ok(program(steps))
 }
@@ -2663,8 +2809,14 @@ mod tests {
     fn a_relationship_table_names_its_ends_and_refuses_what_it_does_not_build() {
         let c = parse("CREATE REL TABLE knows(FROM person TO person, since DATE)").unwrap();
         assert!(matches!(c, Command::CreateRel { .. }));
-        let e = parse("CREATE REL TABLE r(FROM a TO b, FROM c TO d)").unwrap_err();
-        assert!(e.contains("one relationship table per pair"), "{e}");
+        let c = parse("CREATE REL TABLE r(FROM a TO b, FROM c TO d)").unwrap();
+        let Command::CreateRel { from, to, .. } = c else {
+            panic!()
+        };
+        assert_eq!(
+            (from, to),
+            (vec!["a".into(), "c".into()], vec!["b".into(), "d".into()])
+        );
         let e = parse("CREATE REL TABLE r(FROM a TO b, MANY_ONE)").unwrap_err();
         assert!(e.contains("multiplicity"), "{e}");
         let e = parse("CREATE NODE TABLE p(id UUID, PRIMARY KEY (id))").unwrap_err();

@@ -456,10 +456,6 @@ fn refusals_name_the_fix() {
             "declared already",
         ),
         (
-            "CREATE REL TABLE r(FROM person TO city, FROM person TO person)",
-            "one relationship table per pair",
-        ),
-        (
             "CREATE REL TABLE r(FROM person TO city, MANY_ONE)",
             "multiplicity",
         ),

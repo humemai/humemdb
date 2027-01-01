@@ -2298,7 +2298,7 @@ impl Resolver<'_> {
                         )
                     } else if m.relationships.iter().any(|r| r.rel_type == rel_type.text) {
                         format!(
-                            "{why}, and a relationship type joins one pair of labels: declare another type for this pair first with CREATE REL TABLE, and write that type"
+                            "{why}, and a pair is not added to a declared type: declare another type for this pair first with CREATE REL TABLE, or declare this one again with every pair it joins, as in CREATE REL TABLE <type>(FROM <label> TO <label>, FROM <label> TO <label>)"
                         )
                     } else {
                         crate::declare::fix(

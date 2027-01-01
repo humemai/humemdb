@@ -521,10 +521,12 @@ fn alter(
             .tables
             .get(table)
             .is_some_and(|f| f.columns.iter().any(|c| c.name.eq_ignore_ascii_case(key)));
-        if exists || !plain(table) || !plain(key) {
+        // the table of one pair of a type is changed by the type's name
+        let name = m.pair_of(table).unwrap_or(table);
+        if exists || !plain(name) || !plain(key) {
             return Err(None);
         }
-        run.push(format!("ALTER TABLE {table} ADD {key} {ty}"));
+        run.push(format!("ALTER TABLE {name} ADD {key} {ty}"));
     }
     Ok(())
 }
@@ -626,7 +628,28 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                         columns.join(", ")
                     ));
                 }
-                [r] => {
+                several => {
+                    let is = |label: &str, end: &str| {
+                        m.sources_of(label)
+                            .any(|i| m.nodes[i].table.eq_ignore_ascii_case(end))
+                    };
+                    // a type that joins several pairs has one table for each
+                    let pairs = several.len() > 1;
+                    if pairs
+                        && !several.iter().all(|r| {
+                            matches!(&r.origin, RelationshipOrigin::Table { table, .. } if m.pair_of(table).is_some())
+                        })
+                    {
+                        return Err(None);
+                    }
+                    let r = several
+                        .iter()
+                        .find(|r| {
+                            w.ends.is_none_or(|(from, to)| {
+                                is(from, &r.from.table) && is(to, &r.to.table)
+                            })
+                        })
+                        .ok_or(None)?;
                     let RelationshipOrigin::Table { table, key } = &r.origin else {
                         return Err(None);
                     };
@@ -637,19 +660,8 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                     {
                         return Err(None);
                     }
-                    let is = |label: &str, end: &str| {
-                        m.sources_of(label)
-                            .any(|i| m.nodes[i].table.eq_ignore_ascii_case(end))
-                    };
-                    // a `SET` writes no ends
-                    if w.ends
-                        .is_some_and(|(from, to)| !is(from, &r.from.table) || !is(to, &r.to.table))
-                    {
-                        return Err(None);
-                    }
                     alter(m, table, &r.properties, w, &mut run)?;
                 }
-                _ => return Err(None),
             }
             continue;
         }
@@ -791,6 +803,7 @@ pub(crate) fn fix(m: &Mapping, tree: &ast::Query, refused: &str, first: &str) ->
 /// parameter.
 pub(crate) fn add_a_property(m: &Mapping, table: &str) -> String {
     if m.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) {
+        let table = m.pair_of(table).unwrap_or(table);
         let name = if plain(table) {
             table.to_owned()
         } else {

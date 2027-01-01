@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_int};
 use std::marker::PhantomData;
 
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::vtab::{
     Context, Filters, IndexConstraintOp, IndexInfo, Module, VTab, VTabConfig, VTabConnection,
     VTabCursor,
@@ -140,6 +140,7 @@ struct Computed {
 struct Ticker<'a> {
     conn: &'a Connection,
     work: usize,
+    looked: bool,
 }
 
 impl Ticker<'_> {
@@ -147,9 +148,19 @@ impl Ticker<'_> {
         self.work += work;
         if self.work >= TICK_EVERY {
             self.work = 0;
-            self.conn.prepare_cached(TICK)?.query_row([], |_| Ok(()))?;
+            self.looked = true;
+            self.look()?;
         }
         Ok(())
+    }
+
+    /// One more look after work that was long enough for one.
+    fn finish(&self) -> Result<()> {
+        if self.looked { self.look() } else { Ok(()) }
+    }
+
+    fn look(&self) -> Result<()> {
+        self.conn.prepare_cached(TICK)?.query_row([], |_| Ok(()))
     }
 }
 
@@ -170,15 +181,26 @@ fn reads<'c>(conn: &'c Connection, sql: &str, columns: usize) -> Result<rusqlite
 
 fn compute(conn: &Connection, arguments: [String; ARGUMENTS]) -> Result<Computed> {
     let [algorithm, node_sql, edge_sql] = &arguments;
-    let mut ticker = Ticker { conn, work: 0 };
+    let mut ticker = Ticker {
+        conn,
+        work: 0,
+        looked: false,
+    };
     let mut states: Vec<Vec<u8>> = Vec::new();
     let mut numbers: HashMap<Vec<u8>, u32> = HashMap::new();
     let mut statement = reads(conn, node_sql, 1)?;
     let mut rows = statement.raw_query();
     while let Some(r) = rows.next()? {
-        // null is a row without a key, which no relationship can refer to
-        let Some(state) = r.get::<_, Option<Vec<u8>>>(0)? else {
-            continue;
+        let state = match r.get_ref(0)? {
+            ValueRef::Blob(state) => state.to_vec(),
+            // the table of a row without a key: two such rows cannot be told apart
+            ValueRef::Text(table) => {
+                return Err(failed(format!(
+                    "{algorithm}: a node of the table {} has NULL in its key: give every node a key",
+                    String::from_utf8_lossy(table)
+                )));
+            }
+            _ => continue,
         };
         if numbers.contains_key(&state) {
             continue;
@@ -201,20 +223,25 @@ fn compute(conn: &Connection, arguments: [String; ARGUMENTS]) -> Result<Computed
             edges.push((to, from));
         }
     }
-    edges.sort_unstable();
     ticker.add(edges.len())?;
-    let values = match algorithm.as_str() {
+    let values: Vec<Value> = match algorithm.as_str() {
         _ if states.is_empty() => Vec::new(),
-        "page_rank" => page_rank(states.len(), &edges, |work| ticker.add(work))?
-            .into_iter()
-            .map(Value::Real)
-            .collect(),
-        "weakly_connected_components" => components(states.len(), &edges)
+        "page_rank" => {
+            // one order of the sums; the groups need none
+            edges.sort_unstable();
+            page_rank(states.len(), &edges, |work| ticker.add(work))?
+                .into_iter()
+                .map(Value::Real)
+                .collect()
+        }
+        "weakly_connected_components" => components(states.len(), &edges, |work| ticker.add(work))?
             .into_iter()
             .map(Value::Integer)
             .collect(),
         other => return Err(failed(format!("{FUNCTION}: no algorithm {other}"))),
     };
+    // a limit that passed during the last of the work stops the statement too
+    ticker.finish()?;
     Ok(Computed {
         arguments,
         states,
@@ -238,12 +265,14 @@ struct Cursor<'vtab> {
 unsafe impl VTabCursor for Cursor<'_> {
     fn filter(&mut self, by_state: c_int, _: Option<&CStr>, args: &Filters<'_>) -> Result<()> {
         (self.at, self.end) = (0, 0);
-        let arguments: [String; ARGUMENTS] = [args.get(0)?, args.get(1)?, args.get(2)?];
-        if self
-            .computed
-            .as_ref()
-            .is_none_or(|c| c.arguments != arguments)
-        {
+        // compared where they are: a look-up for each node must not copy the statements
+        let same = self.computed.as_ref().is_some_and(|c| {
+            args.iter()
+                .zip(&c.arguments)
+                .all(|(given, kept)| given.as_str().is_ok_and(|g| g == kept))
+        });
+        if !same {
+            let arguments = [args.get(0)?, args.get(1)?, args.get(2)?];
             // SAFETY: the cursor lives no longer than its table (`'vtab`), and the handle is
             // the connection that runs this statement
             let conn = unsafe { Connection::from_handle(self.db)? };

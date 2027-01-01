@@ -167,6 +167,49 @@ fn it_reads_the_open_transaction_and_a_restricted_database_and_an_empty_one() {
 }
 
 #[test]
+fn a_null_in_a_key_or_a_reference_and_the_order_of_the_groups() {
+    let db = Database::open_in_memory().unwrap();
+    // `zz` is declared first: the groups are numbered by label all the same
+    db.execute_batch(
+        "CREATE TABLE zz(a TEXT, b TEXT, PRIMARY KEY (a, b));
+         CREATE TABLE aa(id INTEGER PRIMARY KEY);
+         CREATE TABLE r(
+             za TEXT, zb TEXT, aa INTEGER REFERENCES aa(id),
+             FOREIGN KEY (za, zb) REFERENCES zz(a, b), PRIMARY KEY (za, zb, aa));
+         INSERT INTO zz VALUES ('x', 'y');
+         INSERT INTO aa VALUES (1);",
+    )
+    .unwrap();
+    db.execute_batch(
+        "CREATE REL TABLE z(FROM zz TO aa);
+         CREATE REL TABLE w(FROM zz TO zz);",
+    )
+    .unwrap();
+    let q = "CALL weakly_connected_components('w|z') YIELD node, group_id \
+             RETURN labels(node)[0], group_id ORDER BY group_id";
+    let text = |t: &str| Value::Text(t.into());
+    assert_eq!(
+        values(&db, q),
+        [
+            [text("aa"), Value::Integer(0)],
+            [text("zz"), Value::Integer(1)]
+        ]
+    );
+    // a reference with a NULL in one column refers to nothing, until a node has that key, which
+    // fails the call
+    db.execute_batch("INSERT INTO r VALUES ('x', NULL, 1)")
+        .unwrap();
+    assert_eq!(values(&db, q).len(), 2);
+    db.execute_batch("INSERT INTO zz VALUES ('x', NULL)")
+        .unwrap();
+    let e = db.cypher(q, &[]).unwrap_err();
+    assert!(
+        e.to_string().contains("table zz has NULL in its key"),
+        "{e}"
+    );
+}
+
+#[test]
 fn a_time_limit_and_the_callers_check_stop_it() {
     // large enough that the rounds take far longer than the limit
     let data = "CREATE NODE TABLE n(id INT64, PRIMARY KEY (id));
@@ -244,4 +287,30 @@ fn what_is_refused_says_what_to_write() {
         let text = format!("{e} {}", e.fix().unwrap_or_default());
         assert!(text.contains(want), "{q}: {text}");
     }
+}
+
+#[test]
+fn a_key_with_a_vector_index_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE d(e BLOB PRIMARY KEY);
+         CREATE TABLE near(a BLOB REFERENCES d(e), b BLOB REFERENCES d(e), PRIMARY KEY (a, b));",
+    )
+    .unwrap();
+    db.execute_batch("CREATE REL TABLE near_to(FROM d TO d)")
+        .unwrap();
+    db.cypher(
+        "CREATE VECTOR INDEX i IF NOT EXISTS FOR (n:d) ON n.e \
+         OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
+        &[],
+    )
+    .unwrap();
+    let e = db
+        .cypher("CALL page_rank('near_to') YIELD node RETURN node", &[])
+        .unwrap_err();
+    assert!(
+        e.fix().unwrap_or_default().contains("vector index"),
+        "{e} {:?}",
+        e.fix()
+    );
 }

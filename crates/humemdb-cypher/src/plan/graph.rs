@@ -1,11 +1,12 @@
 //! The plan of `CALL page_rank` and `CALL weakly_connected_components` (#1369): a table function
 //! that reads the whole graph, joined to the nodes by their states.
 
-use super::{Layout, Plan, Planner, SExpr, SqlFn, col, eq};
+use super::{Layout, Plan, Planner, SExpr, SqlFn, col, eq, sorted};
 use crate::Error;
 use crate::resolve::{Algorithm, Graph};
 
 const MAPPING_FIX: &str = "page_rank and weakly_connected_components follow relationships that hold the whole key of both node tables under a reference the database enforces, and the columns of those keys compare as they are: declare the relationship with CREATE REL TABLE, or with a foreign key to the primary key, and declare each reference column with the type of the key that it references";
+const VECTOR_KEY_FIX: &str = "page_rank and weakly_connected_components do not read a node table whose key has a vector index: key it by another column";
 /// The most `SELECT`s of one compound statement, as SQLite's default has it.
 const MAX_SELECTS: usize = 500;
 const SELECTS_FIX: &str = "list fewer relationship types: one call reads at most 500 relationship tables and 500 node tables";
@@ -26,8 +27,17 @@ impl Planner<'_> {
         let Some((edges, width)) = self.reach_edges(g.node, g.node, &g.choices) else {
             return Err(self.refuse("read.call.graph", MAPPING_FIX));
         };
-        let nodes: Vec<(usize, String, Vec<String>)> = self
-            .labels(g.node)
+        // in the order of their labels, and not of the mapping, which numbers the groups
+        let mut labels = self.labels(g.node).to_vec();
+        labels.sort_by_key(|&l| (sorted(&self.m.nodes[l].labels), &self.m.nodes[l].table));
+        // a key with a vector index reads as text, which is not the state of the stored key
+        if labels.iter().any(|&l| {
+            let n = &self.m.nodes[l];
+            n.key.iter().any(|k| self.m.is_vector(&n.table, k))
+        }) {
+            return Err(self.refuse("read.call.graph", VECTOR_KEY_FIX));
+        }
+        let nodes: Vec<(usize, String, Vec<String>)> = labels
             .iter()
             .map(|&l| {
                 let n = &self.m.nodes[l];

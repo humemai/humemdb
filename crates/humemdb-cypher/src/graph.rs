@@ -23,6 +23,8 @@ const TOLERANCE: f64 = 1e-10;
 /// A bound on the rounds. The change is at most `2 * DAMPING.powi(k)` after round `k`, which is
 /// under [`TOLERANCE`] from round 146 on.
 const ROUNDS: usize = 200;
+/// The nodes or relationships of the components between two calls of `tick`.
+const PART: usize = 1 << 16;
 
 /// The score of each of `nodes` nodes; `edges` are `(to, from)`, sorted, so that the sums are
 /// taken in one order and a graph has one answer. A node without a relationship out of it gives
@@ -65,7 +67,11 @@ pub fn page_rank<E>(
 
 /// The component of each node, whichever way its relationships point. The components are
 /// numbered from 0 in the order of their first nodes.
-pub fn components(nodes: usize, edges: &[(u32, u32)]) -> Vec<i64> {
+pub fn components<E>(
+    nodes: usize,
+    edges: &[(u32, u32)],
+    mut tick: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<i64>, E> {
     fn root(parent: &mut [u32], mut i: u32) -> u32 {
         while parent[i as usize] != i {
             let up = parent[parent[i as usize] as usize];
@@ -75,14 +81,21 @@ pub fn components(nodes: usize, edges: &[(u32, u32)]) -> Vec<i64> {
         i
     }
     let mut parent: Vec<u32> = (0..nodes as u32).collect();
-    for &(a, b) in edges {
-        let (a, b) = (root(&mut parent, a), root(&mut parent, b));
-        // the lower number stays the root, so that a root is the first node of its component
-        parent[a.max(b) as usize] = a.min(b);
+    for part in edges.chunks(PART) {
+        tick(part.len())?;
+        for &(a, b) in part {
+            let (a, b) = (root(&mut parent, a), root(&mut parent, b));
+            // the lower number stays the root, so that a root is the first node of its
+            // component
+            parent[a.max(b) as usize] = a.min(b);
+        }
     }
     let mut group = vec![0; nodes];
     let mut found = 0;
     for i in 0..nodes {
+        if i % PART == 0 {
+            tick(PART.min(nodes - i))?;
+        }
         let r = root(&mut parent, i as u32) as usize;
         group[i] = if r == i {
             found += 1;
@@ -91,7 +104,7 @@ pub fn components(nodes: usize, edges: &[(u32, u32)]) -> Vec<i64> {
             group[r]
         };
     }
-    group
+    Ok(group)
 }
 
 #[cfg(test)]
@@ -106,12 +119,14 @@ mod tests {
             rank.iter().all(|r| (r - 1.0 / 3.0).abs() < 1e-9),
             "{rank:?}"
         );
-        assert_eq!(components(5, &[(4, 1), (3, 2)]), [0, 1, 2, 2, 1]);
+        let groups = components(5, &[(4, 1), (3, 2)], |_| Ok::<_, ()>(()));
+        assert_eq!(groups, Ok(vec![0, 1, 2, 2, 1]));
         assert!(page_rank(0, &[], |_| Ok::<_, ()>(())).unwrap().is_empty());
     }
 
     #[test]
     fn a_tick_that_fails_stops_the_rounds() {
         assert_eq!(page_rank(2, &[(1, 0)], |_| Err("stop")), Err("stop"));
+        assert_eq!(components(2, &[(1, 0)], |_| Err("stop")), Err("stop"));
     }
 }

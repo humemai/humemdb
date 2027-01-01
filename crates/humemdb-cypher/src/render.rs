@@ -632,11 +632,30 @@ impl Renderer {
                 .collect();
             format!("{}({table}, {})", crate::dijkstra::STATE, keys.join(", "))
         };
+        // SQLite lets a key that is not the rowid be NULL: such a node gives the name of its
+        // table in the place of a state, which fails the statement. A reference with a NULL in
+        // it then names no state of a node
+        let present = |columns: &[String]| {
+            let tests: Vec<String> = columns
+                .iter()
+                .map(|c| format!("{} IS NOT NULL", quote(c)))
+                .collect();
+            tests.join(" AND ")
+        };
         let nodes: Vec<String> = g
             .nodes
             .iter()
-            .map(|(label, table, key)| {
-                let mut columns = vec![state(*label, key), label.to_string()];
+            .enumerate()
+            .map(|(at, (label, table, key))| {
+                let mut columns = vec![
+                    format!(
+                        "CASE WHEN {} THEN {} ELSE {} END",
+                        present(key),
+                        state(*label, key),
+                        string(table)
+                    ),
+                    at.to_string(),
+                ];
                 columns.extend(
                     (0..g.width)
                         .map(|j| key.get(j).map_or_else(|| "NULL".to_owned(), |c| quote(c))),

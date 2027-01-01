@@ -466,6 +466,13 @@ fn candidates(
         session.tuning.oversampling,
     )
     .min(len);
+    // a length that was set is the most rows that are looked at. Unset, the place that the walk has for the start point goes to
+    // one row more where the start point did not take it
+    let most_found = if session.tuning.search_list_size.is_some() {
+        list
+    } else {
+        list.saturating_add(1)
+    };
     // the graph has these as they were, or not at all: it is asked for others
     written.extend(waiting);
     let asked: Vec<i64>;
@@ -487,7 +494,7 @@ fn candidates(
                 store: &base,
                 changes,
             };
-            let found = graph::compare(view, &coder, &v, list, ids);
+            let found = graph::compare(view, &coder, &v, most_found, ids);
             // `forget` waits for every reader
             drop(base);
             found
@@ -495,7 +502,7 @@ fn candidates(
         // the walk has one place more, since the start point takes one and is no answer
         _ => {
             graph::search(base, changes, &coder, &v, list.saturating_add(1), of).map(|mut found| {
-                found.truncate(list);
+                found.truncate(most_found);
                 found
             })
         }
@@ -709,12 +716,13 @@ mod tests {
                 (&long, &of_long, 600),
                 (&unset, &of_unset, 200),
             ] {
-                // the walk, which keeps the start point's place to itself
+                // the walk, which keeps the start point's place to itself where the length was set
+                let most = length + usize::from(session.tuning.search_list_size.is_none());
                 let n = found(conn, session, None);
-                assert_eq!(n, length);
+                assert!((length..=most).contains(&n), "{n} of {length}");
                 // the walk with a filter
                 let n = found(conn, session, Some(&allowed));
-                assert!(n <= length && n >= 10, "{n} of {length}");
+                assert!(n <= most && n >= 10, "{n} of {length}");
                 // the comparison of the codes of the allowed rows
                 let n = found(conn, session, Some(&few));
                 assert!(n >= length.min(90) && n < 90.min(length) + 10, "{n}");

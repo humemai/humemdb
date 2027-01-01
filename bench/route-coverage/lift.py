@@ -128,7 +128,7 @@ for sc, q in texts:
 res = {}
 for sc, v in variants.items():
     v = list(dict.fromkeys(v))
-    with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as t:
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as t:
         t = Path(t)
         measure.build_db(t / "d.db", sc)
         (t / "in").write_text("".join(json.dumps({"key": i, "sql": q}) + "\n" for i, q in enumerate(v)))

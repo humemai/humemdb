@@ -149,12 +149,12 @@ Rule candidates that the model-written set needs, by how often it is refused the
 | refused | model set (of 167) | generated | plain DuckDB, same rows | rewrite, identical | safe if |
 |---|---:|---:|---:|---:|---|
 | `group_concat` | 40 | 590 | 557 | 557/590 | the text is `string_agg` with a total `ORDER BY` inside it (the subquery's order does not carry over by itself), and the column is TEXT or INTEGER: every mismatch was a REAL, which DuckDB prints another way. A `group_concat` with no order matched here too, on small data, which says nothing about large data |
-| `date`, `julianday` difference, `strftime` of an epoch | 35 | 176 | 24 | 172/172 | every stored text is a valid date or NULL (check at run time, give up otherwise, as `strftime` does now); the epoch is in range. Rewrites use `substr`, `date_diff`, `make_timestamp` |
+| `date`, `julianday` difference, `strftime` of an epoch | 35 | 176 | 24 | 172/172 | every stored text is a valid date or NULL (check at run time, give up otherwise, as `strftime` does now); the epoch is in range. Rewrites use `substr`, `date_diff`, `make_timestamp`. Not covered: date modifiers such as `'+1 month'` and time zone offsets, which need their own rules |
 | `SUM` of a condition, `SUM(CASE ... THEN 1)` | 30 | 420 | 420 | 420/420 | it is written as `count(*) FILTER (WHERE c)`. It was tested only inside `coalesce(..., 0)`: a bare `SUM` is NULL where `count` is 0, so the rule has to keep that. No overflow is possible |
 | moving frame: `count`, `min`, `max` | 20 | 107 | 32 | 85/107 | the order is total (or the tie check runs); `min`/`max` of REAL wait for the signed-zero fix |
 | moving frame: `sum`, `avg` of INTEGER | (in the row above) | 61 | 16 | 43/43 | the exact aggregates of `exact_sum.rs` work over a frame, or the sum is shown not to overflow |
 | moving frame: `sum`, `avg` of REAL | (in the row above) | 32 | 0 | 0/23 | an aggregate that repeats SQLite's add-and-remove arithmetic exists. Without it the last digits differ: keep refused |
-| INTEGER compared with REAL | 20 | 136 | 136 | 136/136 | no integer in the comparison is past 2^53 (`9007199254740993 > 9007199254740992.0` is true in SQLite, false in DuckDB), known from column statistics or checked at run time. The generated data did not catch this; a direct probe did |
+| INTEGER compared with REAL | 20 | 136 | 136 | 136/136 | no integer in the comparison is past 2^53 (`9007199254740993 > 9007199254740992.0` is true in SQLite, and false in DuckDB against a `DOUBLE`), known from column statistics or checked at run time. The generated data did not catch this; a direct probe did |
 | `%` with INTEGER left side and a written non-zero integer | 14 | 68 | 68 | 68/68 | exactly that shape (`-2^63 % -1` still to be checked); `NULLS FIRST` as usual |
 | `CASE`/`coalesce` mixing types | 7 | 23 | 2 | 2/23 | only INTEGER 0 beside a REAL sum, written as `0.0` where `round` or arithmetic takes it. TEXT mixed with numbers: keep refused |
 | `WITH RECURSIVE` | 1 | 27 | 27 | 27/27 | a number series from integer literals with a bounded step. Walks over edges are another question and were not generated |
@@ -166,7 +166,7 @@ Candidates the model-written set did not need (SQL functions and windows):
 | `length`, `trim`, `ltrim`, `replace`, `instr`, `nullif`, `sign`, `iif`, `min`/`max` of several | 0 | 47 | 34 | 47/47 | arguments of one known type; `instr` as `strpos`, `min(a, b)` with its NULL rule; `length` of a text with a NUL still to be checked |
 | `ntile`, `percent_rank`, `cume_dist`, `first_value`, `last_value`, `nth_value`, unique order | 0 | 50 | 37 | 50/50 | the order ends in a unique column; `NULLS FIRST`/`LAST` written out |
 | the same and `row_number`, `lag`, `lead`, with ties possible | 0 | 50 | 5 | 22/50 | the tie check that exists gives up (`percent_rank` and `cume_dist` need none) |
-| `sum`/`avg` of `DISTINCT`, `total` | 0 | 48 | 21 | 21/24 | `DISTINCT` goes through the exact aggregates; `total` is `sum` with 0.0 for none |
+| `sum`/`avg` of `DISTINCT`, `total` | 0 | 48 | 21 | 21/24 | `DISTINCT` goes through the exact aggregates; `total` is a `sum` that adds as `REAL`: 0.0 for none, and no integer overflow |
 | `GLOB`, `LIKE ... ESCAPE` | 0 | 24 | 19 | 23/24 | `GLOB` on a TEXT column (all matched); `ESCAPE` needs the ASCII-only case folding that `LIKE` has now |
 | `%` by zero, by a column, or of a REAL | 0 | 82 | 4 | 4/82 | SQLite turns both sides into integers first; a function of our own, or keep refused |
 | `upper`, `lower`, `hex`, `unicode`, `printf`, `CAST` to or from TEXT/BLOB | 0 | 35 | 3 | 3/35 | a function of our own that repeats SQLite. DuckDB's give other answers: keep refused |

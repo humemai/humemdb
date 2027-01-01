@@ -23,7 +23,7 @@ found = {}
 for layout in measure.LAYOUTS:
     for schema in measure.tasks.SCHEMAS:
         sqls = [q for sc, q in wanted if sc == schema]
-        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             tmp = Path(tmp)
             measure.build_db(tmp / "data.db", schema if layout == "own" else None)
             (tmp / "in.jsonl").write_text("".join(json.dumps({"key": i, "sql": q}) + "\n" for i, q in enumerate(sqls)))

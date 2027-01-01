@@ -4,7 +4,7 @@ The scripts behind the coverage numbers of [#857](https://github.com/humemai/hum
 
 ## Inputs
 
-- The repository at `1b36f188` for the published numbers (the scripts also run on later commits, with other counts).
+- The repository at `1b36f188` for the published numbers (the scripts also run on later commits, with other counts). That commit does not have this folder, so copy it into a worktree of that commit: `git worktree add ../at-1b36f188 1b36f188 && cp -r bench/route-coverage ../at-1b36f188/bench/`.
 - MMDBBench at `202bd515`, as `MMDBBENCH=<checkout>` (`snb.py`, `lanes.py`).
 - The CI-sized SNB set that MMDBBench's graph lane generates, as `SNB_DATA=<folder with ops.jsonl and load/>` (`snb.py`, `lanes.py`). It is not in this repository.
 - The 1,200 statements are in [`sql-extras`](../../docs/research/experiments/sql-extras/results/classified.jsonl).
@@ -40,3 +40,10 @@ done
 | `wide_tables.py` | the report on the two | `wide.md` |
 
 The counts in the column "freed by this change alone" of `tables.py` and the rule conditions in `wide_tables.py` are written into those scripts: they were read off `lift.py` and `wide.py`, so check them against the output when the router changes.
+
+## Limits of the scripts
+
+- `snb.py` cuts timestamps to whole seconds, which MMDBBench's loader does not.
+- `wide.py` compares a `REAL` of plain DuckDB by its printed form, which Rust and Python write differently for some numbers (`1e-9`, `1e-09`), so "plain DuckDB, same rows" can be too low.
+- `tables.py` counts a result that is the same after rounding as another row order. `order.py` is the check of that: run it and read its last line.
+- `wide_tables.py` words every difference as the signed zero, which was the cause in the published run. On another run, read the differences `wide.py` and `cywide.py` print.

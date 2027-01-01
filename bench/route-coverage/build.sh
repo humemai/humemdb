@@ -4,6 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 target=${CARGO_TARGET_DIR:-$PWD/target}
+[[ $target == /* ]] || target=$PWD/$target
+examples=(crates/humemdb/examples/route_coverage_probe.rs crates/humemdb/examples/cov_runner.rs)
+for f in "${examples[@]}"; do
+    [[ ! -e $f ]] || { echo "$f exists: move it away first" >&2; exit 1; }
+done
 cleanup() {
     rm -f crates/humemdb/examples/route_coverage_probe.rs crates/humemdb/examples/cov_runner.rs
     if [[ -n ${patched:-} ]]; then git apply -R bench/route-coverage/planner-flags.patch; fi
@@ -16,4 +21,4 @@ fi
 cp docs/research/experiments/route-coverage/probe.rs crates/humemdb/examples/route_coverage_probe.rs
 cp bench/route-coverage/runner.rs crates/humemdb/examples/cov_runner.rs
 cargo build -q -p humemdb --features analytics --example route_coverage_probe --example cov_runner
-echo "export PROBE=$target/debug/examples/route_coverage_probe RUNNER=$target/debug/examples/cov_runner"
+printf 'export PROBE=%q RUNNER=%q\n' "$target/debug/examples/route_coverage_probe" "$target/debug/examples/cov_runner"

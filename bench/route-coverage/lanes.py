@@ -1,6 +1,7 @@
 """The MMDBBench document reads, graph lane, and SNB statements sent as SQL, forced to DuckDB."""
 
 import ast
+import datetime as dt  # noqa: F401  (the definitions taken from snb.py use it)
 import json
 import os
 import subprocess
@@ -23,7 +24,7 @@ def run(tag, ops):
     res = [json.loads(l) for l in open(f"{tag}.out")]
     errs = [o["error"][:150] for o in res if "error" in o]
     if errs:
-        print(tag, "load errors", len(errs), errs[:3])
+        sys.exit(f"{tag}: {len(errs)} load errors, so the reads would compare nothing: {errs[:3]}")
     out = []
     for o in res:
         if o.get("id"):

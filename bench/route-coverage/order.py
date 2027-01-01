@@ -22,7 +22,7 @@ print(len(bad), collections.Counter(r["task"] for r in bad), len({r["sql"] for r
 kinds = collections.Counter()
 for r in {r["sql"]: r for r in bad}.values():
     schema = measure.SCHEMA_OF[r["task"]]
-    with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as t:
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as t:
         t = Path(t)
         measure.build_db(t / "d.db", schema)
         (t / "in").write_text(json.dumps({"key": 0, "sql": r["sql"]}) + "\n")

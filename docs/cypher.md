@@ -570,6 +570,23 @@ print(memory.execute("SELECT * FROM remembers").fetchall())
 | Every created relationship is read back as one relationship between its two nodes, and no other row refers to a new node | refused: a trigger or a column that is not unique changed it |
 
 
+## Fields of a JSON column
+
+Where a text column of a node or relationship holds a JSON object, `n.column.field` reads a field of it, also deeper (`n.column.address.city`), with no statement to declare it. It gives what SQL `column ->> 'field'` gives, with the JSON type kept: a number, a boolean, a string, a list, or a map. A missing key and a null column are null. Text that is not a JSON object is an error that names the column. `n.column` alone is still the text.
+
+```python
+db = humemdb.connect(":memory:")
+db.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, profile TEXT)")
+db.execute("""INSERT INTO person VALUES (1, '{"city":"Delft"}')""")
+print(db.cypher("MATCH (p:person) WHERE p.profile.city = 'Delft' RETURN p.profile.city AS city").data())
+```
+
+```text
+[{'city': 'Delft'}]
+```
+
+A `WHERE` comparison with `=`, `<`, `<=`, `>`, or `>=` can use an expression index, which [`advise()`](data-models.md#which-index-is-missing) suggests. Where the variable can be of several tables, after `WITH DISTINCT`, or in an `OPTIONAL MATCH`, the filter uses no such index. Such a search reads only the rows the index finds, so it can pass over a row that holds other text instead of raising. These reads run on SQLite. Cypher does not write a field: use SQL `json_set` or `json_remove`.
+
 ## SET and REMOVE
 
 `SET` and `REMOVE` change the properties of nodes, and of relationships that an edge table holds, that the reading clauses bind. Clauses and items run in the order written, row by row, and a value reads the properties as they are at that moment. Each write changes one row and is read back; the statement is one transaction, as for `CREATE`.

@@ -817,11 +817,18 @@ fn property_item(
             span: Span::new(property.span.start, end),
         });
     }
-    Err(Refusal::Feature(
-        feature,
-        clause,
-        Some("name one property of a node or relationship variable, as in n.name"),
-    ))
+    // a field of a JSON text column is read as n.column.field (#1325), and written in SQL
+    let field = matches!(&property.kind, ExprKind::Property(base, _) if matches!(base.kind, ExprKind::Property(..)));
+    let fix = match (field, value.is_some()) {
+        (false, _) => "name one property of a node or relationship variable, as in n.name",
+        (true, true) => {
+            "write a field of a JSON text column in SQL, as in UPDATE t SET c = json_set(c, '$.k', ?1) WHERE id = ?2"
+        }
+        (true, false) => {
+            "remove a field of a JSON text column in SQL, as in UPDATE t SET c = json_remove(c, '$.k') WHERE id = ?1"
+        }
+    };
+    Err(Refusal::Feature(feature, clause, Some(fix)))
 }
 
 fn updating(u: &dq::UpdatingClause) -> Refusal {

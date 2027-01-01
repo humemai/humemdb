@@ -714,6 +714,33 @@ impl Bound {
         open_key(&self.vars, m, e)
     }
 
+    /// `table.column` of the property `name` in each table the variable may stand for.
+    pub(crate) fn columns_of(&self, m: &Mapping, v: VarId, name: &str) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        let mut add = |table: &str, properties: &[Property]| {
+            for p in properties.iter().filter(|p| p.name == name) {
+                out.insert(format!("{table}.{}", p.column));
+            }
+        };
+        match &self.vars[v].kind {
+            VarKind::Node { labels } => {
+                for &i in labels {
+                    add(&m.nodes[i].table, &m.nodes[i].properties);
+                }
+            }
+            VarKind::Relationship { sources, .. } => {
+                for &i in sources {
+                    let r = &m.relationships[i];
+                    let (RelationshipOrigin::Table { table, .. }
+                    | RelationshipOrigin::ForeignKey { table }) = &r.origin;
+                    add(table, &r.properties);
+                }
+            }
+            VarKind::Value(_) => {}
+        }
+        out.into_iter().collect()
+    }
+
     pub fn is_stored(&self, m: &Mapping, e: &Expr) -> bool {
         stored(m, &self.vars, e)
     }
@@ -4979,6 +5006,13 @@ impl Resolver<'_> {
                 b => {
                     // Neo4j's TypeError (InvalidArgumentType): a key of a value that is no map
                     let t = type_of(self.m, &self.vars, &b);
+                    // a field of the JSON object that a text column of a node or relationship holds
+                    // (#1325)
+                    if t == Type::String
+                        && matches!(&b, Expr::Prop(v, _) if !matches!(self.vars[*v].kind, VarKind::Value(_)))
+                    {
+                        return Ok(Expr::Field(Box::new(b), key.text.clone()));
+                    }
                     if matches!(
                         t,
                         Type::Boolean

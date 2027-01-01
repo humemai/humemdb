@@ -533,7 +533,7 @@ impl Renderer {
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
                 let unions = crate::plan::union_aliases(input);
-                wheres.push(self.expr(&crate::plan::for_where(predicate, input, &unions)));
+                wheres.push(self.expr(&crate::plan::for_where(predicate, input, &unions, true)));
                 f
             }
             Plan::Derived { input, alias } => {
@@ -1232,6 +1232,13 @@ impl Renderer {
             SqlFn::Json => named("json"),
             SqlFn::JsonBool => format!("json({})", self.boolean_word(&a(0))),
             SqlFn::JsonGet => named("json_extract"),
+            // the flag 2 takes the JSON5 that `->>` takes
+            SqlFn::JsonObjectText => format!(
+                "CASE WHEN {0} IS NULL THEN NULL WHEN CASE WHEN json_valid({0}, 2) THEN json_type({0}) = 'object' END THEN {0} ELSE {1}({2}) END",
+                a(0),
+                functions::TYPE_FAIL,
+                a(1)
+            ),
             SqlFn::JsonQuote => named("json_quote"),
             SqlFn::JsonString => format!("nullif(json_quote({}), 'null')", a(0)),
             SqlFn::JsonPresent => format!("nullif({}, 'null')", a(0)),

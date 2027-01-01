@@ -501,7 +501,14 @@ impl<'a> Writer<'a> {
                                 | RelationshipOrigin::ForeignKey { table }) = &r.origin;
                                 (r.rel_type.as_str(), table.to_ascii_lowercase())
                             };
-                            if sources[i + 1..].iter().any(|&b| name(a) == name(b)) {
+                            let told_apart = |b| {
+                                !m.shared_type_columns(a).is_empty()
+                                    && !m.shared_type_columns(b).is_empty()
+                            };
+                            if sources[i + 1..]
+                                .iter()
+                                .any(|&b| name(a) == name(b) && !told_apart(b))
+                            {
                                 self.feature = at.feature;
                                 return Err(self.refuse(
                                     t.span,
@@ -609,6 +616,7 @@ impl<'a> Writer<'a> {
                             key: node.key.clone(),
                             code: n as i64,
                             tag,
+                            after: Vec::new(),
                         });
                     }
                 }
@@ -630,6 +638,7 @@ impl<'a> Writer<'a> {
                             key: edge.key.clone(),
                             code: edge.code(),
                             tag,
+                            after: m.shared_type_columns(j).to_vec(),
                         });
                     }
                 }
@@ -642,6 +651,7 @@ impl<'a> Writer<'a> {
                 key,
                 code,
                 tag,
+                after,
             } in &sources
             {
                 let same = match tag {
@@ -662,6 +672,10 @@ impl<'a> Writer<'a> {
                                 "json_type({held}, '$[{i}]') IN ('integer', 'text', 'object') AND w.{c} = {v} AND w.{c} = {v} COLLATE BINARY",
                                 v = crate::render::key_part(&held, i)
                             ));
+                        }
+                        for (i, t) in after.iter().enumerate() {
+                            let i = i + tag.len() + id.len();
+                            same.push(format!("{} = {}", part(i), text(t)));
                         }
                         same.join(" AND ")
                     }
@@ -1208,6 +1222,8 @@ struct Candidate {
     /// Where the id is a JSON array, the texts before the columns; `None` where the id is the
     /// value of one column.
     tag: Option<Vec<String>>,
+    /// The texts of the array after the columns.
+    after: Vec<String>,
 }
 
 /// See [`Writer::order`].

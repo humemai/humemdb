@@ -45,4 +45,11 @@ fn two_keys_with_one_type_are_two_relationships() {
     let query = "MATCH (:orders)-[r:buyer_id]->() RETURN count(DISTINCT id(r))";
     let found = db.cypher(query, &[]).unwrap().to_values();
     assert_eq!(found, [[Value::Integer(2)]]);
+    db.cypher(
+        "MATCH (:orders)-[r:buyer_id]->(p) WHERE p.id = 1 DELETE r",
+        &[],
+    )
+    .unwrap();
+    let found = db.cypher(query, &[]).unwrap().to_values();
+    assert_eq!(found, [[Value::Integer(1)]]);
 }

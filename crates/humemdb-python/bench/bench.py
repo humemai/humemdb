@@ -39,7 +39,6 @@ ALL_SQL = "select id, a, b, s from m"
 LOOKUP_CYPHER = "MATCH (m:M) WHERE m.id = $id RETURN m.a, m.b, m.s"
 ALL_CYPHER = "MATCH (m:M) RETURN m.id, m.a, m.b, m.s"
 NODES_CYPHER = "MATCH (m:M) RETURN m"
-GRAPH = "CREATE PROPERTY GRAPH g VERTEX TABLES (m LABEL M)"
 
 
 def rows():
@@ -84,8 +83,8 @@ def setup():
     lite.executemany("insert into m values (?,?,?,?)", rows())
     lite.commit()
     hdb = humemdb.connect(":memory:")
-    hdb.executescript("create table m(id integer primary key, a integer, b real, s text)")
-    hdb.execute(GRAPH)
+    # the table name is the node label as written; SQL reads it as `m` too
+    hdb.executescript("create table M(id integer primary key, a integer, b real, s text)")
     with hdb.transaction():
         hdb.executemany("insert into m values (?,?,?,?)", rows())
     return lite, hdb

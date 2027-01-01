@@ -2047,16 +2047,6 @@ impl Connection {
         Ok(ImportResult(done?))
     }
 
-    /// The graph mapping now in force, as one `CREATE PROPERTY GRAPH` statement: what inference
-    /// made of the tables, with the graph that `CREATE PROPERTY GRAPH` stored on top. Run the text
-    /// back to pin it.
-    fn property_graph(&self, py: Python<'_>) -> PyResult<String> {
-        self.run(py, |t| match t {
-            Target::Db(db) => db.property_graph(),
-            Target::Tx(tx) => tx.property_graph(),
-        })
-    }
-
     /// Commit the transaction that `execute("BEGIN")` opened. With none open there is nothing to
     /// commit: each statement committed when it ran. Inside a `with` block it is an error, since
     /// the block commits when it ends.

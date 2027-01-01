@@ -463,9 +463,8 @@ fn exists_and_count_answer_as_sqlite_does() {
 fn the_json_type_of_a_stored_value_is_read_on_sqlite() {
     let db = Database::open(scratch("json").join("a.db")).unwrap();
     db.execute_batch(
-        "CREATE TABLE memory(id INTEGER PRIMARY KEY, tags JSON, names TEXT);
-         INSERT INTO memory VALUES (1, '[\"a\"]', '[\"a\"]'), (2, '[\"b\"]', '[\"b\"]');
-         CREATE PROPERTY GRAPH g VERTEX TABLES (memory PROPERTIES (id, tags, CAST(names AS JSON) AS names))",
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, tags JSON, names JSON);
+         INSERT INTO memory VALUES (1, '[\"a\"]', '[\"a\"]'), (2, '[\"b\"]', '[\"b\"]');",
     )
     .unwrap();
     let mut cases = Vec::new();

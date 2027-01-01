@@ -5,7 +5,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use humemdb::{
-    ColumnType, Database, Format, ImportKind, ImportOptions, OnConflict, Result, RowSource, Value,
+    ColumnType, Database, Format, ImportKind, ImportOptions, OnConflict, Options, Result,
+    RowSource, Value,
+};
+use humemdb_cypher::mapping::{
+    End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
 };
 
 const TABLE: &str = "CREATE TABLE doc(id INTEGER PRIMARY KEY, owner TEXT, embedding BLOB)";
@@ -17,6 +21,54 @@ fn floats(v: &[f32]) -> Value {
 
 fn list(v: &[f64]) -> Value {
     Value::List(v.iter().map(|f| Value::Real(*f)).collect())
+}
+
+/// A mapping at open in which the foreign key `owner` of each of `edges`, `(table, type)`, is a
+/// relationship to `p` whose property is the `embedding` of its row: inference gives a
+/// relationship of a foreign key no properties.
+fn foreign_key_graph(edges: &[(&str, &str)], embedding: ValueType) -> Database {
+    let property = |name: &str, value_type: ValueType| Property {
+        name: name.into(),
+        column: name.into(),
+        value_type,
+    };
+    let node = |table: &str, properties: Vec<Property>| NodeSource {
+        labels: vec![table.into()],
+        table: table.into(),
+        key: vec!["id".into()],
+        properties,
+    };
+    let end = |table: &str, column: &str| End {
+        table: table.into(),
+        columns: vec![column.into()],
+        referenced: vec!["id".into()],
+    };
+    let integer = |name: &str| property(name, ValueType::Integer);
+    let mut mapping = Mapping {
+        nodes: vec![node("p", vec![integer("id")])],
+        ..Mapping::default()
+    };
+    for (table, rel_type) in edges {
+        mapping.nodes.push(node(
+            table,
+            vec![
+                integer("id"),
+                integer("owner"),
+                property("embedding", embedding),
+            ],
+        ));
+        mapping.relationships.push(RelationshipSource {
+            rel_type: (*rel_type).into(),
+            origin: RelationshipOrigin::ForeignKey {
+                table: (*table).into(),
+            },
+            from: end(table, "id"),
+            to: end("p", "owner"),
+            properties: vec![property("embedding", embedding)],
+            enforced: true,
+        });
+    }
+    Database::open_in_memory_with(Options::with_mapping(mapping)).unwrap()
 }
 
 fn db() -> Database {
@@ -918,7 +970,12 @@ fn mixed_vector_types_round_per_row() {
 #[test]
 fn mixed_vectors_on_foreign_key_relationships() {
     for ty in ["BLOB", "TEXT"] {
-        let db = Database::open_in_memory().unwrap();
+        let value_type = if ty == "BLOB" {
+            ValueType::Bytes
+        } else {
+            ValueType::String
+        };
+        let db = foreign_key_graph(&[("doc", "BY_D"), ("note", "BY_N")], value_type);
         db.execute_batch(&format!(
             "CREATE TABLE p(id INTEGER PRIMARY KEY);
          CREATE TABLE doc(id INTEGER PRIMARY KEY, owner INTEGER REFERENCES p(id), embedding {ty});
@@ -929,14 +986,11 @@ fn mixed_vectors_on_foreign_key_relationships() {
         ))
         .unwrap();
         for sql in [
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (p, doc, note) EDGE TABLES (
-          doc AS d_by SOURCE KEY (id) REFERENCES doc (id) DESTINATION KEY (owner) REFERENCES p (id) LABEL BY_D,
-          note AS n_by SOURCE KEY (id) REFERENCES note (id) DESTINATION KEY (owner) REFERENCES p (id) LABEL BY_N)",
-        "CREATE VECTOR INDEX dv ON doc(embedding) WITH (dimensions = 1)",
-        "CREATE VECTOR INDEX nv ON note(embedding) WITH (dimensions = 1, type = 'float16')",
-    ] {
-        db.execute(sql, &[]).unwrap();
-    }
+            "CREATE VECTOR INDEX dv ON doc(embedding) WITH (dimensions = 1)",
+            "CREATE VECTOR INDEX nv ON note(embedding) WITH (dimensions = 1, type = 'float16')",
+        ] {
+            db.execute(sql, &[]).unwrap();
+        }
         let rows = cypher(
             &db,
             "MATCH (x)-[r]->(o:p) WHERE r.embedding = [0.1] RETURN x.id AS id ORDER BY id",
@@ -1348,7 +1402,7 @@ fn nested_case_compares_the_vector_branch_of_a_mixed_result() {
 
 #[test]
 fn mixed_vectors_foreign_key_order() {
-    let db = Database::open_in_memory().unwrap();
+    let db = foreign_key_graph(&[("doc", "BY_D")], ValueType::Bytes);
     db.execute_batch(
         "CREATE TABLE p(id INTEGER PRIMARY KEY);
          CREATE TABLE doc(id INTEGER PRIMARY KEY, owner INTEGER REFERENCES p(id), embedding BLOB);
@@ -1356,13 +1410,11 @@ fn mixed_vectors_foreign_key_order() {
          INSERT INTO doc VALUES (1, 9, vector_from_json('[0.1]'));",
     )
     .unwrap();
-    for sql in [
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (p, doc) EDGE TABLES (
-          doc AS d_by SOURCE KEY (id) REFERENCES doc (id) DESTINATION KEY (owner) REFERENCES p (id) LABEL BY_D)",
+    db.execute(
         "CREATE VECTOR INDEX dv ON doc(embedding) WITH (dimensions = 1)",
-    ] {
-        db.execute(sql, &[]).unwrap();
-    }
+        &[],
+    )
+    .unwrap();
     let query = "MATCH (x)-[r:BY_D]->(o:p) RETURN x.id AS id ORDER BY r.embedding";
     let error = refused(db.cypher(query, &[]));
     assert!(error.contains("sort by numbers"), "{error}");

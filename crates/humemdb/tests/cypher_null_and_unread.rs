@@ -70,8 +70,7 @@ fn a_parameter_that_nothing_reads_is_not_bound() {
 fn a_null_in_a_branch_that_is_not_picked_drops_no_row() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE event(id INTEGER PRIMARY KEY, day TEXT, n INTEGER);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (event LABEL event PROPERTIES (id, n, CAST(day AS DATE) AS day));
+        "CREATE NODE TABLE event(id INT64, day DATE, n INT64, PRIMARY KEY (id));
          INSERT INTO event VALUES (1, '2026-03-01', NULL), (2, NULL, 2030), (3, NULL, NULL), (4, '1999-01-01', 2030);",
     )
     .unwrap();

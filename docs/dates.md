@@ -10,7 +10,7 @@ SQLite does not check what a column holds, and it compares text character by cha
 | `datetime` | `2026-01-31T09:30:00+00:00`, with `.ffffff` only when the fraction is not zero | `isoformat()` of an aware datetime in UTC |
 | `localdatetime` | the same without `+00:00` | `isoformat()` of a naive datetime |
 
-Dates are never inferred from the tables: [declare the column's type](mapping.md#dates-lists-and-other-types) with `CAST(column AS DATE) AS column` in `CREATE PROPERTY GRAPH`.
+Dates are never inferred from a table made with `CREATE TABLE`. [Declare the table in graph terms](mapping.md#declaring-a-graph-in-graph-terms) with `CREATE NODE TABLE` or `CREATE REL TABLE`, and give the column the type `DATE`, `TIMESTAMP` (a local datetime), or `TIMESTAMPTZ` (a datetime in UTC). SQL reads and writes the table like any other.
 
 ## Parameters
 
@@ -22,16 +22,7 @@ import datetime
 import humemdb
 
 conn = humemdb.connect(":memory:")
-conn.execute("CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, day TEXT, at TEXT)")
-conn.execute(
-    """
-    CREATE PROPERTY GRAPH g VERTEX TABLES (
-        event LABEL Event PROPERTIES (
-            name, CAST(day AS DATE) AS day, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at
-        )
-    )
-    """
-)
+conn.execute("CREATE NODE TABLE Event(id SERIAL PRIMARY KEY, name STRING, day DATE, at TIMESTAMPTZ)")
 conn.execute(
     "INSERT INTO event(name, day, at) VALUES (?, ?, ?)",
     (
@@ -68,7 +59,7 @@ except humemdb.NotSupportedError as error:
 ```
 
 ```text
-not supported yet (read.temporal): to compare event.day, create the index that finds values in another form, run: CREATE INDEX "humemdb_form_event.day" ON "event"("day") WHERE ...
+not supported yet (read.temporal): to compare Event.day, create the index that finds values in another form, run: CREATE INDEX "humemdb_form_Event.day" ON "Event"("day") WHERE ...
 ```
 
 HumemDB creates no index and rewrites no value by itself. There are up to two statements to run:

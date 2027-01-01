@@ -5,18 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use humemdb::{Database, Options, Progress, Value};
+use humemdb_cypher::mapping::{
+    End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
 
-const SCHEMA: &str = "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
-    CREATE TABLE knows(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id),
-        dst INTEGER NOT NULL REFERENCES person(id));
-    CREATE TABLE likes(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id),
-        dst INTEGER NOT NULL REFERENCES person(id));
-    CREATE PROPERTY GRAPH g NODE TABLES (person)
-        EDGE TABLES (
-            knows SOURCE KEY (src) REFERENCES person (id)
-                DESTINATION KEY (dst) REFERENCES person (id),
-            likes SOURCE KEY (src) REFERENCES person (id)
-                DESTINATION KEY (dst) REFERENCES person (id));";
+const SCHEMA: &str = "CREATE NODE TABLE person(id INT64, name STRING, PRIMARY KEY (id));
+    CREATE REL TABLE knows(FROM person TO person);
+    CREATE REL TABLE likes(FROM person TO person);";
 
 /// Persons `1..=n`, and the relationships of `knows` in the order given, ids from 1.
 fn graph(n: i64, knows: &[(i64, i64)]) -> Database {
@@ -251,34 +246,28 @@ fn a_relationship_is_used_once_across_a_match() {
 
 #[test]
 fn several_types_and_node_tables_and_text_and_composite_keys() {
-    // replies: a comment answers a comment or a post, which lives in another table
+    // replies: a comment answers a comment (`up`) or a post (`Post`, the referenced table of a
+    // key of two columns), which lives in another table
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE post(forum TEXT, n INTEGER, PRIMARY KEY (forum, n));
-         CREATE TABLE comment(id INTEGER PRIMARY KEY, up INTEGER REFERENCES comment(id),
-             forum TEXT, n INTEGER, FOREIGN KEY (forum, n) REFERENCES post(forum, n));
-         INSERT INTO post VALUES ('a', 1), ('a', 2);
-         INSERT INTO comment VALUES (1, NULL, 'a', 1), (2, 1, NULL, NULL), (3, 2, NULL, NULL);
-         CREATE PROPERTY GRAPH g
-             NODE TABLES (post LABEL Post, comment LABEL Comment)
-             EDGE TABLES (
-                 comment AS to_comment SOURCE KEY (id) REFERENCES comment (id)
-                     DESTINATION KEY (up) REFERENCES comment (id) LABEL REPLY_OF,
-                 comment AS to_post SOURCE KEY (id) REFERENCES comment (id)
-                     DESTINATION KEY (forum, n) REFERENCES post (forum, n) LABEL REPLY_OF)",
+        "CREATE TABLE Post(forum TEXT, n INTEGER, PRIMARY KEY (forum, n));
+         CREATE TABLE Comment(id INTEGER PRIMARY KEY, up INTEGER REFERENCES Comment(id),
+             forum TEXT, n INTEGER, FOREIGN KEY (forum, n) REFERENCES Post(forum, n));
+         INSERT INTO Post VALUES ('a', 1), ('a', 2);
+         INSERT INTO Comment VALUES (1, NULL, 'a', 1), (2, 1, NULL, NULL), (3, 2, NULL, NULL);",
     )
     .unwrap();
     assert_eq!(
         rows(
             &db,
-            "MATCH path = (c:Comment {id: 3})-[:REPLY_OF*0..]->(p:Post) RETURN p.n, length(path)"
+            "MATCH path = (c:Comment {id: 3})-[:up|Post*0..]->(p:Post) RETURN p.n, length(path)"
         ),
         pairs(&[(1, 3)])
     );
     assert_eq!(
         rows(
             &db,
-            "MATCH (c:Comment)-[:REPLY_OF*]->(p:Post {forum: 'a', n: 1}) RETURN c.id"
+            "MATCH (c:Comment)-[:up|Post*]->(p:Post {forum: 'a', n: 1}) RETURN c.id"
         ),
         vec![vec![1], vec![2], vec![3]]
     );
@@ -293,14 +282,11 @@ fn several_types_and_node_tables_and_text_and_composite_keys() {
 fn strict_any_key_does_not_convert_a_text_start_into_a_number() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id ANY PRIMARY KEY, name TEXT) STRICT;
-         CREATE TABLE knows(src NUMERIC REFERENCES person(id),
-            dst NUMERIC REFERENCES person(id), PRIMARY KEY (src, dst));
-         INSERT INTO person VALUES (1,'int'), ('1','text'), (2,'b');
-         INSERT INTO knows VALUES (1, 2);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
-           EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-              DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+        "CREATE TABLE Person(id ANY PRIMARY KEY, name TEXT) STRICT;
+         CREATE TABLE KNOWS(src NUMERIC REFERENCES Person(id),
+            dst NUMERIC REFERENCES Person(id), PRIMARY KEY (src, dst));
+         INSERT INTO Person VALUES (1,'int'), ('1','text'), (2,'b');
+         INSERT INTO KNOWS VALUES (1, 2);",
     )
     .unwrap();
     let path = "(a:Person {name:'text'})-[:KNOWS*]->(b:Person {name:'b'})";
@@ -322,13 +308,11 @@ fn strict_any_key_does_not_convert_a_text_start_into_a_number() {
 fn a_walk_keeps_the_node_affinity_when_edge_columns_are_untyped() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, n INTEGER);
-         CREATE TABLE knows(id INTEGER PRIMARY KEY, src REFERENCES person(id), dst REFERENCES person(id));
-         INSERT INTO person VALUES (1, 10), (2, 20), (3, 30);
-         INSERT INTO knows VALUES (1, '01', '2'), (2, '02', '3');
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
-             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+        "CREATE TABLE Person(id INTEGER PRIMARY KEY, n INTEGER);
+         CREATE TABLE KNOWS(src REFERENCES Person(id), dst REFERENCES Person(id),
+                            PRIMARY KEY (src, dst));
+         INSERT INTO Person VALUES (1, 10), (2, 20), (3, 30);
+         INSERT INTO KNOWS VALUES ('01', '2'), ('02', '3');",
     )
     .unwrap();
     let q = "MATCH p = (a:Person)-[:KNOWS*1..]->(b:Person) RETURN a.n, b.n, length(p)";
@@ -356,14 +340,13 @@ fn a_reference_uses_the_node_type_in_both_directions() {
     ] {
         let db = Database::open_in_memory().unwrap();
         db.execute_batch(&format!(
-            "CREATE TABLE person(id {node} PRIMARY KEY, n INTEGER);
-             CREATE TABLE knows(id INTEGER PRIMARY KEY, src {edge} REFERENCES person(id), dst {edge} REFERENCES person(id));
-             INSERT INTO person VALUES {people};
-             INSERT INTO knows VALUES (1, 1, 2), (2, 2, 3);
-             CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
-                 EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                     DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
-        )).unwrap();
+            "CREATE TABLE Person(id {node} PRIMARY KEY, n INTEGER);
+             CREATE TABLE KNOWS(src {edge} REFERENCES Person(id), dst {edge} REFERENCES Person(id),
+                                PRIMARY KEY (src, dst));
+             INSERT INTO Person VALUES {people};
+             INSERT INTO KNOWS VALUES (1, 2), (2, 3);",
+        ))
+        .unwrap();
         for (len, expected) in [("", 2), ("*2..2", 1), ("*1..", 3)] {
             let q = format!("MATCH (:Person)-[:KNOWS{len}]->(:Person) RETURN count(*)");
             assert_eq!(rows(&db, &q), vec![vec![expected]], "{node}/{edge}: {q}");
@@ -377,13 +360,11 @@ fn a_reference_uses_the_node_type_in_both_directions() {
 fn mixed_references_to_the_same_node_make_one_undirected_loop() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id TEXT PRIMARY KEY, n INTEGER);
-         CREATE TABLE knows(id INTEGER PRIMARY KEY, src, dst);
-         INSERT INTO person VALUES ('1', 10);
-         INSERT INTO knows VALUES (1, 1, '1');
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
-             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+        "CREATE TABLE Person(id TEXT PRIMARY KEY, n INTEGER);
+         CREATE TABLE KNOWS(src REFERENCES Person(id), dst REFERENCES Person(id),
+                            PRIMARY KEY (src, dst));
+         INSERT INTO Person VALUES ('1', 10);
+         INSERT INTO KNOWS VALUES (1, '1');",
     )
     .unwrap();
     for len in ["", "*1.."] {
@@ -396,13 +377,11 @@ fn mixed_references_to_the_same_node_make_one_undirected_loop() {
 fn an_untyped_reference_and_a_blob_key_need_no_extra_joins() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id BLOB PRIMARY KEY);
-         CREATE TABLE knows(id INTEGER PRIMARY KEY, src REFERENCES person(id), dst REFERENCES person(id));
-         INSERT INTO person VALUES (x'01');
-         INSERT INTO knows VALUES (1, x'01', x'01');
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
-             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+        "CREATE TABLE Person(id BLOB PRIMARY KEY);
+         CREATE TABLE KNOWS(src REFERENCES Person(id), dst REFERENCES Person(id),
+                            PRIMARY KEY (src, dst));
+         INSERT INTO Person VALUES (x'01');
+         INSERT INTO KNOWS VALUES (x'01', x'01');",
     )
     .unwrap();
     // Retaining all the node joins would exceed SQLite's table limit.
@@ -412,15 +391,42 @@ fn an_untyped_reference_and_a_blob_key_need_no_extra_joins() {
 
 #[test]
 fn a_walk_rejoins_the_exact_node_after_a_case_insensitive_edge_match() {
-    let db = Database::open_in_memory().unwrap();
+    // no foreign key can name `id`: the mapping is given at open
+    let end = |column: &str| End {
+        table: "person".into(),
+        columns: vec![column.into()],
+        referenced: vec!["id".into()],
+    };
+    let mapping = Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["Person".into()],
+            table: "person".into(),
+            key: vec!["id".into()],
+            properties: vec![Property {
+                name: "n".into(),
+                column: "n".into(),
+                value_type: ValueType::Integer,
+            }],
+        }],
+        relationships: vec![RelationshipSource {
+            rel_type: "KNOWS".into(),
+            origin: RelationshipOrigin::Table {
+                table: "knows".into(),
+                key: vec!["id".into()],
+            },
+            from: end("src"),
+            to: end("dst"),
+            properties: vec![],
+            enforced: false,
+        }],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(Options::with_mapping(mapping)).unwrap();
     db.execute_batch(
         "CREATE TABLE person(id TEXT COLLATE NOCASE, n INTEGER, PRIMARY KEY(id COLLATE BINARY));
          CREATE TABLE knows(id INTEGER PRIMARY KEY, src TEXT, dst TEXT);
          INSERT INTO person VALUES ('a', 1), ('A', 2), ('b', 3);
-         INSERT INTO knows VALUES (1, 'a', 'b');
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
-             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+         INSERT INTO knows VALUES (1, 'a', 'b');",
     )
     .unwrap();
     // Both spellings match the edge. Each stored node starts exactly one trail.
@@ -462,13 +468,7 @@ fn keys_of_different_types_stay_apart() {
          INSERT INTO tag VALUES ('7'), ('007'), ('x');
          INSERT INTO person VALUES (2);
          INSERT INTO tagged VALUES (1, '7'), (2, '007');
-         INSERT INTO parent VALUES ('007', 'x');
-         CREATE PROPERTY GRAPH g NODE TABLES (person, tag)
-             EDGE TABLES (
-                 tagged SOURCE KEY (person) REFERENCES person (id)
-                     DESTINATION KEY (tag) REFERENCES tag (code),
-                 parent SOURCE KEY (child) REFERENCES tag (code)
-                     DESTINATION KEY (up) REFERENCES tag (code))",
+         INSERT INTO parent VALUES ('007', 'x');",
     )
     .unwrap();
     let got = db

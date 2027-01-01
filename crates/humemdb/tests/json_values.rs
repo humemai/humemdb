@@ -1,22 +1,19 @@
-//! A value of a JSON column or of a `DYNAMIC PROPERTIES` column keeps its JSON type however it is reached, and
+//! A value of a JSON column keeps its JSON type however it is reached, and
 //! `IN` and `size()` follow the same rules as `UNWIND` (#1034).
 
 use humemdb::{Database, Value};
 
-/// `(d:doc)` with `meta`, a column declared `JSON`, and `(p:person)`, whose properties are in a
-/// `DYNAMIC PROPERTIES` column.
+/// `(d:doc)` with `meta`, a column declared `JSON`, and `(p:person)`, which holds a stored string
+/// and a stored number in two others.
 fn db(meta: &str) -> Database {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(&format!(
         "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON); \
-         CREATE TABLE person(id INTEGER PRIMARY KEY, props TEXT); \
+         CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, tags JSON, n JSON); \
          INSERT INTO doc VALUES (1, '{meta}'); \
-         CREATE PROPERTY GRAPH g VERTEX TABLES (doc PROPERTIES (id, CAST(meta AS JSON) AS meta), \
-         person PROPERTIES (id) DYNAMIC PROPERTIES (props))"
+         INSERT INTO person VALUES (1, 'a', '\"plain\"', 5);"
     ))
     .unwrap();
-    db.cypher("CREATE (:person {name: 'a', tags: 'plain', n: 5})", &[])
-        .unwrap();
     db
 }
 
@@ -733,21 +730,6 @@ fn membership_preserves_spellings_already_compared_inside_containers() {
             let q = format!("MATCH (d:doc) RETURN {test}");
             assert_eq!(one(&db, &q), Value::Boolean(true), "{stored}: {q}");
         }
-    }
-}
-
-#[test]
-fn numbers_in_text_mapped_as_json_keep_their_spelling() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta TEXT);
-        INSERT INTO doc VALUES (1, '007'), (2, '[7]'), (3, '7');
-        CREATE PROPERTY GRAPH g VERTEX TABLES (doc PROPERTIES (id, CAST(meta AS JSON) AS meta))",
-    )
-    .unwrap();
-    for (id, test) in [(2, "a.meta IN b.meta"), (3, "a.meta IN [b.meta]")] {
-        let q = format!("MATCH (a:doc), (b:doc) WHERE a.id = 1 AND b.id = {id} RETURN {test}");
-        assert_eq!(one(&db, &q), Value::Boolean(false), "{q}");
     }
 }
 

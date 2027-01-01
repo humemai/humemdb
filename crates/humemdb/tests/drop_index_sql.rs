@@ -148,18 +148,21 @@ fn a_parameter_is_refused_before_anything_is_dropped() {
 }
 
 #[test]
-fn a_property_graph_of_the_name_stays() {
+fn a_declared_table_of_the_name_stays() {
     let db = db();
-    db.execute(
-        "CREATE PROPERTY GRAPH doc_v VERTEX TABLES (doc LABEL paper)",
-        &[],
-    )
-    .unwrap();
+    db.execute("CREATE NODE TABLE doc_v(id INT64 PRIMARY KEY)", &[])
+        .unwrap();
     db.execute("DROP INDEX doc_v", &[]).unwrap();
-    assert_eq!(objects(&db), Value::from(0));
-    let graph = db.property_graph().unwrap();
-    assert!(graph.contains("GRAPH doc_v"), "{graph}");
-    assert!(graph.contains("LABEL paper"), "{graph}");
+    // the index is gone: what is left of the name is the table and its declaration
+    assert_eq!(objects(&db), Value::from(1));
+    let declared = db
+        .query(
+            "SELECT count(*) FROM humemdb_objects WHERE kind = 'GRAPH TABLE' AND name = 'doc_v'",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(declared, [[Value::from(1)]]);
 }
 
 #[test]

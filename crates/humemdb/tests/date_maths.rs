@@ -428,18 +428,13 @@ fn every_use_of_the_clock_in_a_statement_reads_one_time() {
 fn events() -> Database {
     let db = db();
     db.execute(
-        "CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, at TEXT, n INTEGER)",
+        "CREATE NODE TABLE Event(id INT64, name STRING, at TIMESTAMPTZ, n INT64, PRIMARY KEY (id))",
         &[],
     )
     .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (event LABEL Event PROPERTIES (name, n, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at))",
-        &[],
-    )
-    .unwrap();
-    db.execute("CREATE INDEX event_at ON event(at)", &[])
+    db.execute("CREATE INDEX event_at ON Event(at)", &[])
         .unwrap();
-    db.execute(&index_ddl("event", "at", Form::DateTime), &[])
+    db.execute(&index_ddl("Event", "at", Form::DateTime), &[])
         .unwrap();
     db.cypher(
         "CREATE (:Event {name: 'new', n: 1, at: datetime() - duration('PT1H')})",
@@ -603,21 +598,14 @@ fn date_and_datetime_of_one_value() {
 fn days() -> Database {
     let db = db();
     db.execute(
-        "CREATE TABLE event(id INTEGER PRIMARY KEY, n INTEGER, at TEXT, day TEXT)",
+        "CREATE NODE TABLE E(id INT64, n INT64, at TIMESTAMPTZ, day DATE, PRIMARY KEY (id))",
         &[],
     )
     .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (event LABEL E PROPERTIES (n, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at, CAST(day AS DATE) AS day))",
-        &[],
-    )
-    .unwrap();
-    db.execute("CREATE INDEX event_at ON event(at)", &[])
+    db.execute("CREATE INDEX event_at ON E(at)", &[]).unwrap();
+    db.execute(&index_ddl("E", "at", Form::DateTime), &[])
         .unwrap();
-    db.execute(&index_ddl("event", "at", Form::DateTime), &[])
-        .unwrap();
-    db.execute(&index_ddl("event", "day", Form::Date), &[])
-        .unwrap();
+    db.execute(&index_ddl("E", "day", Form::Date), &[]).unwrap();
     db.cypher(
         "CREATE (:E {n: 1, at: datetime('2026-03-01T00:00:00Z'), day: date('2026-02-28')}), \
          (:E {n: 2, at: datetime('2026-03-01T23:59:59.999999Z'), day: date('2026-03-01')}), \
@@ -812,21 +800,6 @@ fn a_value_that_is_a_date_or_a_datetime_has_the_parts_of_a_date() {
     );
     let q = "MATCH (e:E {n: 1}) RETURN [e.at, {name: 'x'}][1].name";
     assert_eq!(column(&db, q, &[]), "x");
-    // one property that is a date on one label and a datetime on another
-    let db = self::db();
-    for sql in [
-        "CREATE TABLE a(id INTEGER PRIMARY KEY, d TEXT)",
-        "CREATE TABLE b(id INTEGER PRIMARY KEY, d TEXT)",
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (a LABEL N PROPERTIES (CAST(d AS DATE) AS d), b LABEL N PROPERTIES (CAST(d AS TIMESTAMP WITH TIME ZONE) AS d))",
-        "INSERT INTO a(d) VALUES ('2026-01-31')",
-        "INSERT INTO b(d) VALUES ('2025-03-04T10:00:00+00:00')",
-    ] {
-        db.execute(sql, &[]).unwrap();
-    }
-    let q = "MATCH (x:N) RETURN x.d.year AS y ORDER BY y";
-    assert_eq!(column(&db, q, &[]), "2025 2026", "{q}");
-    let q = "MATCH (x:N) RETURN date(x.d) AS y ORDER BY x.d.year";
-    assert_eq!(column(&db, q, &[]), "2025-03-04 2026-01-31", "{q}");
 }
 
 #[test]
@@ -953,7 +926,7 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
 #[test]
 fn a_null_column_in_the_test_of_a_case_keeps_the_row() {
     let db = days();
-    db.execute("UPDATE event SET n = NULL WHERE n = 3", &[])
+    db.execute("UPDATE E SET n = NULL WHERE n = 3", &[])
         .unwrap();
     for of in [
         "CASE WHEN e.n IS NULL THEN {year: 2001} ELSE e.day END.year",
@@ -964,7 +937,7 @@ fn a_null_column_in_the_test_of_a_case_keeps_the_row() {
         assert_eq!(column(&db, &q, &[]), "1", "{q}");
     }
     // an ordering in the test still reads a number column that holds text as null
-    db.execute("UPDATE event SET n = 'x' WHERE n IS NULL", &[])
+    db.execute("UPDATE E SET n = 'x' WHERE n IS NULL", &[])
         .unwrap();
     let q = "MATCH (e:E) WHERE CASE WHEN e.n > 0 THEN 1 ELSE 2 END > 1 RETURN count(*)";
     assert_eq!(column(&db, q, &[]), "1", "{q}");
@@ -1145,12 +1118,7 @@ fn a_datetime_from_1970_is_written_and_searches_the_index() {
 fn the_date_forms_of_the_ldbc_snb_queries() {
     let db = db();
     db.execute(
-        "CREATE TABLE message(id INTEGER PRIMARY KEY, at TEXT, birthday INTEGER)",
-        &[],
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (message LABEL Message PROPERTIES (id, birthday, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at))",
+        "CREATE NODE TABLE Message(id INT64, at TIMESTAMPTZ, birthday INT64, PRIMARY KEY (id))",
         &[],
     )
     .unwrap();
@@ -1164,7 +1132,7 @@ fn the_date_forms_of_the_ldbc_snb_queries() {
         &[],
     )
     .unwrap();
-    db.execute(&index_ddl("message", "at", Form::DateTime), &[])
+    db.execute(&index_ddl("Message", "at", Form::DateTime), &[])
         .unwrap();
     let ints = |q: &str| -> Vec<Vec<Option<i64>>> {
         db.cypher(q, &[])
@@ -1334,7 +1302,7 @@ fn literal_list_map_keys_keep_membership_and_ignore_unselected_numeric_columns()
         db.cypher(q, &[]).unwrap().to_values(),
         [[Value::Boolean(true)]]
     );
-    db.execute("UPDATE event SET n = NULL WHERE n = 1", &[])
+    db.execute("UPDATE E SET n = NULL WHERE n = 1", &[])
         .unwrap();
     for expr in [
         "head([e.at, {year: 1}, e.n]).year",

@@ -23,10 +23,9 @@ fn an_indexed_day_ignores_rows_outside_both_ends_of_the_range() {
     });
     let db = Database::open_in_memory_with(options).unwrap();
     for sql in [
-        "CREATE TABLE event(id INTEGER PRIMARY KEY, at TEXT)",
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (event LABEL Event PROPERTIES (id, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at))",
-        "CREATE INDEX event_at ON event(at)",
-        &index_ddl("event", "at", Form::DateTime),
+        "CREATE NODE TABLE Event(id INT64, at TIMESTAMPTZ, PRIMARY KEY (id))",
+        "CREATE INDEX event_at ON Event(at)",
+        &index_ddl("Event", "at", Form::DateTime),
         "INSERT INTO event VALUES (1, '2026-03-01T10:00:00+00:00')",
     ] {
         db.execute(sql, &[]).unwrap();

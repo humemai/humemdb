@@ -79,35 +79,6 @@ fn mapped(rows: &[Value]) -> Database {
     db
 }
 
-/// Nodes `memory` in a `DYNAMIC PROPERTIES` column, with `created` as each value that a property can hold, and an
-/// index on the key.
-fn dynamic(rows: &[Value]) -> Database {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE memory(id INTEGER PRIMARY KEY, props TEXT);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (memory PROPERTIES (id) DYNAMIC PROPERTIES (props))",
-    )
-    .unwrap();
-    for (id, v) in rows.iter().enumerate() {
-        let v = match v {
-            Value::Blob(_) => continue,
-            Value::Real(f) if f.is_infinite() => continue,
-            v => v.clone(),
-        };
-        db.cypher(
-            "CREATE (:memory {id: $id, created: $v})",
-            &[("id", (id as i64).into()), ("v", v)],
-        )
-        .unwrap();
-    }
-    db.execute(
-        "CREATE INDEX memory_props ON memory(json_extract(props, '$.\"created\"'))",
-        &[],
-    )
-    .unwrap();
-    db
-}
-
 /// The ids that `q` returns, or the error it raises.
 fn answer(db: &Database, q: &str, params: &[(&str, Value)]) -> Result<Vec<String>, String> {
     // an error that compiling raises names the column, which differs between the two
@@ -166,7 +137,6 @@ fn a_computed_bound_answers_and_raises_as_the_guarded_comparison_does() {
         compare_one(&mapped(std::slice::from_ref(&v)), "m.created");
     }
     compare_one(&mapped(&[]), "m.created");
-    compare(&dynamic(&values()), "m.created");
 }
 
 /// [`compare`] for a few bounds, where an empty answer and an error must still agree.
@@ -210,7 +180,6 @@ fn plan_of(db: &Database, q: &str) -> String {
 #[test]
 fn a_computed_bound_searches_the_index() {
     let mapped = mapped(&values());
-    let dynamic_db = dynamic(&values());
     for bound in BOUNDS.into_iter().chain(["$a", "90000"]) {
         for op in OPERATORS {
             for comparison in [
@@ -225,8 +194,6 @@ fn a_computed_bound_searches_the_index() {
                 ] {
                     let plan = plan_of(&mapped, &q);
                     assert!(plan.contains("memory_created (created"), "{q}: {plan}");
-                    let plan = plan_of(&dynamic_db, &q);
-                    assert!(plan.contains("memory_props (<expr>"), "{q}: {plan}");
                 }
             }
         }
@@ -249,58 +216,31 @@ fn positions(db: &Database, q: &str, what: &str) -> (usize, usize) {
 }
 
 /// SQLite seeks by the first lower bound it reads, so the one the statement gives as it is, such
-/// as a page's cursor, comes before the computed one: written after it, but for a `UNION ALL`
-/// subquery, whose arms read the terms in reverse.
+/// as a page's cursor, comes before the computed one.
 #[test]
 fn a_plain_bound_is_read_before_a_computed_one() {
-    let mapped = mapped(&values());
-    let dynamic_db = dynamic(&values());
-    let union = Database::open_in_memory().unwrap();
-    for t in ["a", "b"] {
-        union
-            .execute(
-                &format!("CREATE TABLE {t}(id INTEGER PRIMARY KEY, created INTEGER)"),
-                &[],
-            )
-            .unwrap();
-    }
-    union
-        .execute("CREATE TABLE person(id INTEGER PRIMARY KEY)", &[])
-        .unwrap();
-    union
-        .execute(
-            "CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL person PROPERTIES (id), a LABEL memory PROPERTIES (id, created), b LABEL memory PROPERTIES (id, created))",
-            &[],
-        )
-        .unwrap();
+    let db = mapped(&values());
     for comparisons in [
         "m.created > $a - $b AND m.created > $cursor",
         "m.created > $cursor AND m.created > $a - $b",
     ] {
         let q = format!("MATCH (m:memory) WHERE {comparisons} RETURN m.id");
-        for db in [&mapped, &dynamic_db] {
-            let (computed, cursor) = positions(db, &q, "coalesce(");
-            assert!(cursor < computed, "{q}");
-        }
-        // over the tables alone, and joined to what an earlier clause found
-        for before in ["", "MATCH (p:person) "] {
-            let q = format!("{before}{q}");
-            let (computed, cursor) = positions(&union, &q, "coalesce(");
-            assert!(computed < cursor, "{q}");
-        }
+        let (computed, cursor) = positions(&db, &q, "coalesce(");
+        assert!(cursor < computed, "{q}");
     }
 }
 
-/// Arithmetic on a float cannot raise, and is computed all the same: on a dynamic property, its bound is written after a plain one.
+/// Arithmetic on a float cannot raise, and is computed all the same: its bound is written after a
+/// plain one.
 #[test]
 fn a_float_bound_counts_as_computed() {
-    let dynamic_db = dynamic(&values());
+    let db = mapped(&values());
     let q = "MATCH (m:memory) WHERE m.created > $a - 1.5 AND m.created > $cursor RETURN m.id";
     let params = [
         ("a", Value::Integer(90000)),
         ("cursor", Value::Integer(80000)),
     ];
-    let explain = dynamic_db.explain(q, &params).unwrap();
+    let explain = db.explain(q, &params).unwrap();
     let step = explain.steps.iter().find(|s| s.kind == "query").unwrap();
     let sql = step.sql.as_deref().unwrap();
     let place = |name: &str| {

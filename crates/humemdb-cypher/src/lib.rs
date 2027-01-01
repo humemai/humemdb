@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 mod declare;
 pub mod dijkstra;
+pub mod element;
 pub mod functions;
-pub mod graph_ddl;
 pub mod graph_schema;
 pub mod mapping;
 pub mod plan;

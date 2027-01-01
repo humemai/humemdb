@@ -399,7 +399,7 @@ In `~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project. Cursor needs `HUMEM
 
 `params` and the values of an answer are written as [on the other routes](#values). A statement that fails gives a result with `isError` and the [error](#errors) with its `fix`, which the agent can act on.
 
-An agent reads an answer whole, so it is short: at most 1,000 rows and 50,000 characters, cut between rows, with `"truncated": true` and a `note`. A write is never cut: it is saved whole, and only the rows of its answer are left out. A schema that is too long leaves out the graph's definition first, then what does not fit.
+An agent reads an answer whole, so it is short: at most 1,000 rows and 50,000 characters, cut between rows, with `"truncated": true` and a `note`. A write is never cut: it is saved whole, and only the rows of its answer are left out. A schema that is too long leaves out the entries that do not fit.
 
 Connecting does not create tables or save conversations. The client chooses which statements to run. The write token permits schema changes and deletes as well as inserts. Each successful change commits independently.
 

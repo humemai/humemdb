@@ -5,33 +5,16 @@ use std::collections::BTreeMap;
 
 use humemdb::{Database, Value};
 
-const SCHEMA: &str = "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER,
-        score REAL, active BOOLEAN, born TEXT, seen TEXT, local TEXT, tags JSON, misc,
-        photo BLOB, embedding BLOB);
-    CREATE TABLE company(id INTEGER PRIMARY KEY, name TEXT, age TEXT);
-    CREATE TABLE ghost(id INTEGER PRIMARY KEY);
-    CREATE TABLE works(k INTEGER PRIMARY KEY, src INTEGER REFERENCES person(id),
-        dst INTEGER REFERENCES company(id), since INTEGER, role TEXT);
-    CREATE TABLE owns(k INTEGER PRIMARY KEY, src INTEGER REFERENCES company(id),
-        dst INTEGER REFERENCES ghost(id), since TEXT);";
-
-const GRAPH: &str = "CREATE PROPERTY GRAPH g
-    VERTEX TABLES (
-        person LABEL Person PROPERTIES (name, age, score, active, CAST(born AS DATE) AS born,
-                CAST(seen AS TIMESTAMP WITH TIME ZONE) AS seen,
-                CAST(local AS TIMESTAMP) AS local, tags, misc, photo, embedding)
-            LABEL Party PROPERTIES (name, age, score, active, CAST(born AS DATE) AS born,
-                CAST(seen AS TIMESTAMP WITH TIME ZONE) AS seen,
-                CAST(local AS TIMESTAMP) AS local, tags, misc, photo, embedding),
-        company LABEL Company PROPERTIES (name, age) LABEL Party PROPERTIES (name, age),
-        ghost LABEL Ghost PROPERTIES (id))
-    EDGE TABLES (
-        works SOURCE KEY (src) REFERENCES person (id)
-              DESTINATION KEY (dst) REFERENCES company (id)
-              LABEL LINKS PROPERTIES (since, role),
-        owns SOURCE KEY (src) REFERENCES company (id)
-             DESTINATION KEY (dst) REFERENCES ghost (id)
-             LABEL LINKS PROPERTIES (since))";
+// `Bag` is made in SQL: a JSON column, a column with no type, and two foreign keys that give the
+// relationship type LINKS, which a declared relationship table has too.
+const SCHEMA: &str = "CREATE NODE TABLE Person(id INT64, name STRING, age INT64, score DOUBLE,
+        active BOOL, born DATE, seen TIMESTAMPTZ, local TIMESTAMP, photo BLOB, embedding BLOB,
+        PRIMARY KEY (id));
+    CREATE NODE TABLE Company(id INT64, name STRING, age STRING, PRIMARY KEY (id));
+    CREATE NODE TABLE Ghost(id INT64, PRIMARY KEY (id));
+    CREATE REL TABLE LINKS(FROM Person TO Company, since INT64, role STRING);
+    CREATE TABLE Bag(id INTEGER PRIMARY KEY, tags JSON, misc,
+        LINKS INTEGER REFERENCES Company(id), LINKS_id INTEGER REFERENCES Ghost(id));";
 
 const ALL: &str = "CALL apoc.meta.data() YIELD elementType, label, property, type, other \
                    RETURN elementType, label, property, type, other";
@@ -39,7 +22,6 @@ const ALL: &str = "CALL apoc.meta.data() YIELD elementType, label, property, typ
 fn declared() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();
-    db.execute(GRAPH, &[]).unwrap();
     db.cypher(
         "CREATE VECTOR INDEX person_embedding IF NOT EXISTS FOR (p:Person) ON p.embedding \
          OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
@@ -84,38 +66,31 @@ fn refused(db: &Database, q: &str, params: &[(&str, Value)]) -> String {
 }
 
 #[test]
-fn every_type_and_labels_and_types_on_several_tables() {
+fn every_type_and_a_type_on_several_tables() {
     let want = [
-        r#"node Company LINKS RELATIONSHIP ["Ghost"]"#,
+        "node Bag LINKS INTEGER []",
+        r#"node Bag LINKS RELATIONSHIP ["Company","Ghost"]"#,
+        "node Bag LINKS_id INTEGER []",
+        "node Bag id INTEGER []",
+        "node Bag misc ANY []",
+        "node Bag tags ANY []",
         "node Company age STRING []",
+        "node Company id INTEGER []",
         "node Company name STRING []",
         "node Ghost id INTEGER []",
-        r#"node Party LINKS RELATIONSHIP ["Company","Ghost","Party"]"#,
-        "node Party active BOOLEAN []",
-        "node Party age ANY []",
-        "node Party born DATE []",
-        "node Party embedding LIST []",
-        "node Party local LOCAL_DATE_TIME []",
-        "node Party misc ANY []",
-        "node Party name STRING []",
-        "node Party photo LIST []",
-        "node Party score FLOAT []",
-        "node Party seen DATE_TIME []",
-        "node Party tags ANY []",
-        r#"node Person LINKS RELATIONSHIP ["Company","Party"]"#,
+        r#"node Person LINKS RELATIONSHIP ["Company"]"#,
         "node Person active BOOLEAN []",
         "node Person age INTEGER []",
         "node Person born DATE []",
         "node Person embedding LIST []",
+        "node Person id INTEGER []",
         "node Person local LOCAL_DATE_TIME []",
-        "node Person misc ANY []",
         "node Person name STRING []",
         "node Person photo LIST []",
         "node Person score FLOAT []",
         "node Person seen DATE_TIME []",
-        "node Person tags ANY []",
         "relationship LINKS role STRING []",
-        "relationship LINKS since ANY []",
+        "relationship LINKS since INTEGER []",
     ];
     // no table has a row: the answer comes from the mapping
     let db = declared();
@@ -144,24 +119,13 @@ fn corpus() -> Vec<String> {
 fn the_six_statements_of_the_corpus() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE company(id INTEGER PRIMARY KEY, name TEXT, size INTEGER);
-         CREATE TABLE works(k INTEGER PRIMARY KEY, src INTEGER REFERENCES person(id),
-             dst INTEGER REFERENCES company(id), since INTEGER);",
+        "CREATE NODE TABLE Person(id INT64, name STRING, PRIMARY KEY (id));
+         CREATE NODE TABLE Company(id INT64, name STRING, size INT64, PRIMARY KEY (id));
+         CREATE REL TABLE WORKS_AT(FROM Person TO Company, since INT64);",
     )
     .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g
-            VERTEX TABLES (person LABEL Person PROPERTIES (name),
-                           company LABEL Company PROPERTIES (name, size))
-            EDGE TABLES (works SOURCE KEY (src) REFERENCES person (id)
-                               DESTINATION KEY (dst) REFERENCES company (id)
-                               LABEL WORKS_AT PROPERTIES (since))",
-        &[],
-    )
-    .unwrap();
-    let company = r#"{"labels":"Company","properties":[{"property":"name","type":"STRING"},{"property":"size","type":"INTEGER"}]}"#;
-    let person = r#"{"labels":"Person","properties":[{"property":"name","type":"STRING"}]}"#;
+    let company = r#"{"labels":"Company","properties":[{"property":"id","type":"INTEGER"},{"property":"name","type":"STRING"},{"property":"size","type":"INTEGER"}]}"#;
+    let person = r#"{"labels":"Person","properties":[{"property":"id","type":"INTEGER"},{"property":"name","type":"STRING"}]}"#;
     let works = r#"{"properties":[{"property":"since","type":"INTEGER"}],"type":"WORKS_AT"}"#;
     let link = r#"{"end":"Company","start":"Person","type":"WORKS_AT"}"#;
     let statements = corpus();
@@ -204,13 +168,8 @@ fn the_six_statements_of_the_corpus() {
 #[test]
 fn names_with_quotes() {
     let db = Database::open_in_memory().unwrap();
-    db.execute_batch(r#"CREATE TABLE "o'k" (id INTEGER PRIMARY KEY, "a""b'c,]\d" TEXT)"#)
+    db.execute_batch(r#"CREATE TABLE "L'""x" ("a""b'c,]\d" TEXT PRIMARY KEY)"#)
         .unwrap();
-    db.execute(
-        r#"CREATE PROPERTY GRAPH g VERTEX TABLES ("o'k" LABEL "L'""x" PROPERTIES ("a""b'c,]\d"))"#,
-        &[],
-    )
-    .unwrap();
     let rows = db
         .cypher(
             "CALL apoc.meta.data() YIELD label, property RETURN label, property",
@@ -237,15 +196,15 @@ fn yield_takes_aliases_and_where_and_goes_on() {
              WHERE type = 'RELATIONSHIP' AND l = 'Person' UNWIND other AS o RETURN l, o",
             &[("n", Value::Integer(1))],
         ),
-        ["Person Company", "Person Party"]
+        ["Person Company"]
     );
     assert_eq!(
         lines(
             &db,
-            "CALL apoc.meta.data() YIELD other WITH other WHERE size(other) = 3 RETURN other",
+            "CALL apoc.meta.data() YIELD other WITH other WHERE size(other) = 2 RETURN other",
             &[],
         ),
-        [r#"["Company","Ghost","Party"]"#]
+        [r#"["Company","Ghost"]"#]
     );
     // the list stays a list inside another value, and in a subquery
     assert_eq!(
@@ -255,7 +214,7 @@ fn yield_takes_aliases_and_where_and_goes_on() {
              WITH label, other ORDER BY label LIMIT 1 RETURN label, collect(other), {o: other}",
             &[],
         ),
-        [r#"Company [["Ghost"]] {"o":["Ghost"]}"#]
+        [r#"Bag [["Company","Ghost"]] {"o":["Company","Ghost"]}"#]
     );
 }
 
@@ -275,13 +234,8 @@ fn a_write_reads_it_too() {
     let e = db.read_cypher(q, &[]).unwrap_err();
     assert_eq!(e.code(), "read_only", "{e}");
     // what it yields is written as the text and the list it is
-    db.execute_batch("CREATE TABLE audit(id INTEGER PRIMARY KEY, name TEXT, ends JSON)")
+    db.execute_batch("CREATE TABLE Audit(id INTEGER PRIMARY KEY, name TEXT, ends JSON)")
         .unwrap();
-    db.execute(
-        "CREATE OR REPLACE PROPERTY GRAPH h VERTEX TABLES (ghost LABEL Ghost, audit LABEL Audit)",
-        &[],
-    )
-    .unwrap();
     db.cypher(
         "CALL apoc.meta.data() YIELD label, other, property \
          WHERE label = 'Audit' AND property = 'name' CREATE (:Audit {name: label, ends: other})",
@@ -374,42 +328,4 @@ fn other_columns_and_config_keys_are_refused() {
         db.cypher(alone, &[]).unwrap().columns.to_vec(),
         ["property"]
     );
-}
-
-#[test]
-fn names_kept_in_rows_are_refused() {
-    let q = "CALL apoc.meta.data() YIELD label RETURN label";
-    for (clause, column, fix) in [
-        (
-            "DYNAMIC LABEL (kind)",
-            "kind",
-            r#"SELECT DISTINCT "kind" FROM "thing""#,
-        ),
-        (
-            "DYNAMIC PROPERTIES (props)",
-            "props",
-            r#"SELECT DISTINCT j.key FROM "thing" AS t, json_each(t."props") AS j"#,
-        ),
-    ] {
-        let db = Database::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE thing(id INTEGER PRIMARY KEY, kind TEXT, props TEXT);
-             INSERT INTO thing VALUES (1, 'A', '{\"x\": 1}');",
-        )
-        .unwrap();
-        db.execute(
-            &format!("CREATE PROPERTY GRAPH g VERTEX TABLES (thing LABEL Thing {clause})"),
-            &[],
-        )
-        .unwrap();
-        let m = refused(&db, q, &[]);
-        assert!(
-            m.contains(&format!(
-                "the table thing keeps names in its column {column}"
-            )),
-            "{m}"
-        );
-        assert!(m.contains(fix), "{m}");
-        db.read(fix, &[]).unwrap();
-    }
 }

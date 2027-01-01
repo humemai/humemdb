@@ -478,7 +478,6 @@ pub enum SqlFn {
     /// An object without its null members.
     JsonDropNulls,
     /// `json_patch(target, patch)`: the members of `patch` over `target`.
-    JsonPatch,
     /// Cypher's `floor()`: a float, exact for any finite double.
     Floor,
     /// Cypher's `round()`: a float, halves rounded up (`-2.5` to `-2.0`), as Neo4j does.
@@ -1582,21 +1581,10 @@ fn json_strings(items: &[String]) -> String {
     format!("[{}]", quoted.join(","))
 }
 
-/// The hidden members of a node's layout on a table with `DYNAMIC PROPERTIES` and `DYNAMIC
-/// LABEL`: the JSON column that holds the properties the mapping does not list, and the column
-/// that holds the label. They go through the relations of a statement as columns, like a
-/// property, and no property of a statement has these names.
-const OPEN_PROPS: &str = "\0props";
-const OPEN_KIND: &str = "\0kind";
 /// The hidden column of a value that a `WITH` made from a key of a JSON column: its `json_type`,
 /// carried beside it, so that a later clause tells true from 1 as the `RETURN` of the key does.
 const OPEN_JSON_TYPE: &str = "\0jtype";
 const VECTOR_HALF: &str = "\0half";
-/// What the label member of a row of a table with a fixed label holds when another table of the
-/// same variable takes its label from a column (#752): such a row matches the label by being
-/// chosen. A label name cannot hold this control character in practice.
-const FIXED_KIND: &str = "\u{1}fixed";
-
 /// The columns of one variable in the current relation.
 #[derive(Debug, Clone)]
 struct Layout {
@@ -3297,7 +3285,6 @@ impl Planner<'_> {
                 .properties(self.m, v)
                 .into_iter()
                 .map(|(n, _)| n)
-                .chain(self.open_names(v))
                 .chain(
                     self.mixed_vectors(v)
                         .map(|name| format!("{VECTOR_HALF}{name}")),
@@ -4056,42 +4043,6 @@ impl Planner<'_> {
         }
     }
 
-    /// The hidden members that a node variable has in every layout when one of its tables is
-    /// a table with dynamic columns.
-    fn open_names(&self, v: VarId) -> Vec<String> {
-        if let VarKind::Relationship { sources, .. } = &self.b.vars[v].kind {
-            // the properties of an open relationship are in a JSON column of its table
-            let opens = sources.iter().any(|&i| {
-                matches!(&self.m.relationships[i].origin,
-                    RelationshipOrigin::Table { table, .. }
-                        if self.m.dynamic.get(table).is_some_and(|d| d.properties.is_some()))
-            });
-            return if opens {
-                vec![OPEN_PROPS.to_string()]
-            } else {
-                Vec::new()
-            };
-        }
-        let VarKind::Node { labels } = &self.b.vars[v].kind else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        type Has = fn(&crate::mapping::DynamicColumns) -> bool;
-        let both: [(&str, Has); 2] = [
-            (OPEN_PROPS, |d| d.properties.is_some()),
-            (OPEN_KIND, |d| d.label.is_some()),
-        ];
-        for (name, has) in both {
-            if labels
-                .iter()
-                .any(|&i| self.m.dynamic_of(i).is_some_and(has))
-            {
-                out.push(name.to_string());
-            }
-        }
-        out
-    }
-
     /// Only a property with both precisions needs a hidden column in each MATCH branch.
     fn mixed_vectors(&self, v: VarId) -> impl Iterator<Item = String> + '_ {
         let multiple = match &self.b.vars[v].kind {
@@ -4130,7 +4081,6 @@ impl Planner<'_> {
 
     fn node_layout(&self, v: VarId, alias: &str, label: usize) -> Layout {
         let n = &self.m.nodes[label];
-        let dynamic = self.m.dynamic_of(label);
         let multi = self.labels(v).len() > 1;
         let mut key: Vec<SExpr> = n
             .key
@@ -4148,49 +4098,22 @@ impl Planner<'_> {
             a.extend(key);
             SExpr::Call(SqlFn::KeyArray, a)
         };
-        let open = dynamic.and_then(|d| d.properties.as_ref());
         let mut props: Vec<(String, SExpr)> = self
             .b
             .properties(self.m, v)
             .into_iter()
             .map(|(name, _)| {
-                let e = match n.properties.iter().find(|p| p.name == name) {
-                    Some(p) => self.read(&n.table, alias, &p.column),
-                    // a property of another table, read from the JSON column of this one
-                    None => open.map_or(SExpr::Null, |c| {
-                        SExpr::Call(
-                            SqlFn::JsonGet,
-                            vec![col(alias, c), SExpr::Str(key_path(&name))],
-                        )
-                    }),
-                };
+                let e = n
+                    .properties
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map_or(SExpr::Null, |p| self.read(&n.table, alias, &p.column));
                 (name, e)
             })
             .collect();
-        for name in self.open_names(v) {
-            let column = if name == OPEN_PROPS {
-                open
-            } else {
-                dynamic.and_then(|d| d.label.as_ref())
-            };
-            let none = if name == OPEN_KIND {
-                SExpr::Str(FIXED_KIND.to_owned())
-            } else {
-                SExpr::Null
-            };
-            props.push((name, column.map_or(none, |c| col(alias, c))));
-        }
         props.extend(self.vector_flags(v, &n.table, &n.properties));
-        // the labels as JSON text, which `json()` turns back into a list; with a label column,
-        // the labels of the mapping and the column's value
-        let label = match dynamic.and_then(|d| d.label.as_ref()) {
-            Some(c) => {
-                let mut a: Vec<SExpr> = sorted(&n.labels).into_iter().map(SExpr::Str).collect();
-                a.push(col(alias, c));
-                SExpr::Call(SqlFn::JsonArray, a)
-            }
-            None => SExpr::Str(json_strings(&sorted(&n.labels))),
-        };
+        // the labels as JSON text, which `json()` turns back into a list
+        let label = SExpr::Str(json_strings(&sorted(&n.labels)));
         Layout { id, label, props }
     }
 
@@ -4227,16 +4150,6 @@ impl Planner<'_> {
                 SExpr::Str("blob".into()),
             )))
         };
-        for (name, value) in &lay.props {
-            if name == OPEN_PROPS {
-                guards.push(json_or_null(value));
-            } else if name == OPEN_KIND {
-                guards.push(non_blob(value));
-            }
-        }
-        if rel && !matches!(lay.label, SExpr::Str(_)) {
-            guards.push(non_blob(&lay.label));
-        }
         for (name, ty) in self.b.properties(self.m, v) {
             let Some((_, prop)) = lay.props.iter().find(|(n, _)| *n == name) else {
                 continue;
@@ -4270,43 +4183,19 @@ impl Planner<'_> {
             a.extend(key.iter().cloned());
             SExpr::Call(SqlFn::KeyArray, a)
         };
-        let props = self
+        let mut props: Vec<(String, SExpr)> = self
             .b
             .properties(self.m, v)
             .into_iter()
             .map(|(name, _)| {
-                let open = self
-                    .m
-                    .dynamic
-                    .get(table)
-                    .and_then(|d| d.properties.as_ref());
-                let e = match s.properties.iter().find(|p| p.name == name) {
-                    Some(p) => self.read(table, holder, &p.column),
-                    // a property of another source of the variable, read from the JSON column
-                    None => open.map_or(SExpr::Null, |c| {
-                        SExpr::Call(
-                            SqlFn::JsonGet,
-                            vec![col(holder, c), SExpr::Str(key_path(&name))],
-                        )
-                    }),
-                };
+                let e = s
+                    .properties
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map_or(SExpr::Null, |p| self.read(table, holder, &p.column));
                 (name, e)
             })
             .collect();
-        let mut props: Vec<(String, SExpr)> = props;
-        // the properties that the mapping does not list, in the JSON column
-        if let Some(c) = self
-            .m
-            .dynamic
-            .get(table)
-            .and_then(|d| d.properties.as_ref())
-            && self.open_names(v).iter().any(|n| n == OPEN_PROPS)
-        {
-            props.push((OPEN_PROPS.to_owned(), col(holder, c)));
-        } else if self.open_names(v).iter().any(|n| n == OPEN_PROPS) {
-            // another source of the variable keeps them: every branch has the column
-            props.push((OPEN_PROPS.to_owned(), SExpr::Null));
-        }
         props.extend(self.vector_flags(v, table, &s.properties));
         Layout {
             id,
@@ -5175,14 +5064,7 @@ impl Planner<'_> {
                     VarKind::Relationship { .. } => Some(true),
                     VarKind::Value(_) => None,
                 };
-                // the keys of a column of JSON properties are not known when the plan is made, so
-                // such a node comes as JSON, whatever the form asked for
-                let open = self
-                    .layout(it.var)?
-                    .props
-                    .iter()
-                    .any(|(n, _)| n == OPEN_PROPS);
-                if let (true, Some(rel)) = (self.node_columns && !open, rel) {
+                if let (true, Some(rel)) = (self.node_columns, rel) {
                     let lay = self.layout(it.var)?.clone();
                     self.no_point(it.var, None)?;
                     let (exprs, entity) = self.entity_columns(it.var, &lay, rel);
@@ -5326,32 +5208,6 @@ impl Planner<'_> {
             args.push(SExpr::Str(name));
             args.push(if tag { tagged(e, &t) } else { as_json(e, &t) });
         }
-        // the keys of a JSON column of properties, after the listed ones
-        let open = lay
-            .props
-            .iter()
-            .find(|(n, _)| n == OPEN_PROPS)
-            .map(|(_, e)| e.clone());
-        if let Some(open) = open {
-            let mut body = SExpr::Call(SqlFn::JsonObject, args);
-            body = SExpr::Call(
-                SqlFn::JsonPatch,
-                vec![
-                    body,
-                    SExpr::Call(SqlFn::Coalesce, vec![open, SExpr::Str("{}".into())]),
-                ],
-            );
-            if let Some((key, value)) = last {
-                body = SExpr::Call(
-                    SqlFn::JsonPatch,
-                    vec![
-                        body,
-                        SExpr::Call(SqlFn::JsonObject, vec![SExpr::Str(key.into()), value]),
-                    ],
-                );
-            }
-            return SExpr::Call(SqlFn::JsonDropNulls, vec![body]);
-        }
         if let Some((key, value)) = last {
             args.push(SExpr::Str(key.into()));
             args.push(value);
@@ -5379,7 +5235,6 @@ impl Planner<'_> {
             });
         }
         if self.b.is_open_key(self.m, e)
-            && !matches!(e, Expr::Prop(..))
             && let Some(k) = self.json_kind(e)?
         {
             let plain = self.value(e)?;
@@ -5412,14 +5267,12 @@ impl Planner<'_> {
         })
     }
 
-    /// Whether `e` is a value that SQL or an open graph stored and that may be no list: a
-    /// property of an open node or relationship, or a value of a JSON column.
+    /// Whether `e` is a value that SQL stored and that may be no list: a value of a JSON column.
     fn holds_stored(&self, e: &Expr) -> bool {
         // a vector column always holds a list, and a parameter is sent as what it is
         !self.is_vector_prop(e)
             && !matches!(e, Expr::Param(..))
-            && (matches!(e, Expr::Prop(..)) && self.b.is_open_key(self.m, e)
-                || self.b.type_of(self.m, e) == Type::Json)
+            && self.b.type_of(self.m, e) == Type::Json
     }
 
     /// `size()` of a stored value: the characters of a string, the elements of a list, and 0
@@ -5513,8 +5366,7 @@ impl Planner<'_> {
     }
 
     /// The list whose elements `UNWIND` and the brackets of a list bind. A stored value that is
-    /// no list is a list of that one value, with its own JSON type: of a property of an open
-    /// node or relationship, or of a JSON column. [`Planner::unwound`] does the rest.
+    /// no list is a list of that one value, with its own JSON type: of a JSON column. [`Planner::unwound`] does the rest.
     fn elements_of(&mut self, e: &Expr) -> Result<SExpr, Error> {
         // a vector column always holds a list
         if self.is_vector_prop(e) {
@@ -5522,12 +5374,11 @@ impl Planner<'_> {
         }
         // (a value that carries its JSON type, and the variable of an open list, which is typed
         // by its items, are read by `unwound`)
-        let open = matches!(e, Expr::Prop(..)) && self.b.is_open_key(self.m, e);
-        if !self.holds_stored(e) || !open && self.b.is_open_key(self.m, e) {
+        if !self.holds_stored(e) || self.b.is_open_key(self.m, e) {
             return self.unwound(e);
         }
-        // a JSON column is its own JSON text; a key of an open node is read with `->`
-        let j = if open { self.json(e)? } else { self.value(e)? };
+        // a JSON column is its own JSON text
+        let j = self.value(e)?;
         let kind = SExpr::Call(SqlFn::JsonType, vec![j.clone()]);
         let word = |w: &str| SExpr::Str(w.into());
         Ok(SExpr::Case {
@@ -5600,7 +5451,7 @@ impl Planner<'_> {
     /// type is read as JSON text, so that a string gives null and not `malformed JSON`.
     fn container(&mut self, e: &Expr) -> Result<SExpr, Error> {
         // (the JSON text of a subscript asks for its base twice: a chain would take `2^n` steps)
-        if matches!(e, Expr::Prop(..) | Expr::Var(_)) && self.b.is_open_key(self.m, e) {
+        if matches!(e, Expr::Var(_)) && self.b.is_open_key(self.m, e) {
             self.json(e)
         } else {
             self.list(e)
@@ -5688,9 +5539,8 @@ impl Planner<'_> {
         Ok(found)
     }
 
-    /// A value inside a JSON list or map.
-    /// A property of the JSON column of properties, as JSON text that nests as it is: a stored
-    /// true stays true inside a list or a map, and as a result column.
+    /// A value that carries its JSON type, as JSON text that nests as it is: a stored true stays
+    /// true inside a list or a map, and as a result column.
     fn open_json(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
         if let Expr::Var(_) = e
             && self.b.is_open_key(self.m, e)
@@ -5735,19 +5585,7 @@ impl Planner<'_> {
                 _ => {}
             }
         }
-        let Expr::Prop(v, name) = e else {
-            return Ok(None);
-        };
-        if !self.b.is_open_key(self.m, e) {
-            return Ok(None);
-        }
-        self.no_point(*v, Some(name))?;
-        let lay = self.layout(*v)?;
-        Ok(lay
-            .props
-            .iter()
-            .find(|(n, _)| n == OPEN_PROPS)
-            .map(|(_, p)| SExpr::Call(SqlFn::JsonSub, vec![p.clone(), SExpr::Str(key_path(name))])))
+        Ok(None)
     }
 
     /// What a `CASE` or `coalesce()` of an open key picks, as JSON text.
@@ -5943,14 +5781,10 @@ impl Planner<'_> {
             Expr::Prop(v, name) => {
                 self.no_point(*v, Some(name))?;
                 let lay = self.layout(*v)?;
-                let hidden = |h: &str| lay.props.iter().find(|(n, _)| n == h);
-                match lay.props.iter().find(|(n, _)| n == name) {
-                    Some((_, e)) => e.clone(),
-                    // a property the mapping does not list, read from the JSON column
-                    None => hidden(OPEN_PROPS).map_or(SExpr::Null, |(_, e)| {
-                        SExpr::Call(SqlFn::JsonGet, vec![e.clone(), SExpr::Str(key_path(name))])
-                    }),
-                }
+                lay.props
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or(SExpr::Null, |(_, e)| e.clone())
             }
             Expr::Field(..) | Expr::Index(..) => {
                 let Some((base, path)) = self.entry_path(e)? else {
@@ -7038,8 +6872,8 @@ impl Planner<'_> {
         })
     }
 
-    /// `json_type` of a property that is read from a JSON column of properties (it is not a
-    /// listed property of any table of its variable), else `None`.
+    /// `json_type` of a value that carries it (out of a JSON column, a map, or a list), else
+    /// `None`.
     fn json_kind(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
         if let Expr::Var(v) = e {
             return Ok(self
@@ -7100,20 +6934,7 @@ impl Planner<'_> {
             }
             _ => {}
         }
-        let Expr::Prop(v, name) = e else {
-            return Ok(None);
-        };
-        let lay = self.layout(*v)?;
-        if lay.props.iter().any(|(n, _)| n == name) {
-            return Ok(None);
-        }
-        Ok(lay
-            .props
-            .iter()
-            .find(|(n, _)| n == OPEN_PROPS)
-            .map(|(_, e)| {
-                SExpr::Call(SqlFn::JsonType, vec![e.clone(), SExpr::Str(key_path(name))])
-            }))
+        Ok(None)
     }
 
     fn binary_plain(&mut self, op: BinaryOp, a: &Expr, b: &Expr) -> Result<SExpr, Error> {
@@ -7675,38 +7496,12 @@ impl Planner<'_> {
             {
                 self.size_of_stored(&args[0])?
             }
-            Func::Size
-                if self.b.is_open_key(self.m, &args[0]) && !matches!(&args[0], Expr::Prop(..)) =>
-            {
-                self.size_of_kinded(&args[0])?
-            }
+            Func::Size if self.b.is_open_key(self.m, &args[0]) => self.size_of_kinded(&args[0])?,
             Func::Size => SExpr::Call(SqlFn::JsonLength, vec![self.unwound(&args[0])?]),
             Func::Head | Func::Last => SExpr::Call(
                 SqlFn::JsonGet,
                 vec![self.container(&args[0])?, SExpr::Str(end_path(f).into())],
             ),
-            Func::HasLabel => {
-                let (_, lay) = var(self)?;
-                let Some(Expr::Str(label)) = args.get(1) else {
-                    return Err(self.refuse("read.functions.graph", "write the label as a name"));
-                };
-                // a table with a label column is tested by it; any other table matched the label
-                // by being chosen
-                let (v, _) = var(self)?;
-                let mixed = self
-                    .labels(v)
-                    .iter()
-                    .any(|&i| self.m.dynamic_of(i).is_none_or(|d| d.label.is_none()));
-                match lay.props.iter().find(|(n, _)| n == OPEN_KIND) {
-                    Some((_, k)) if !mixed => eq(k.clone(), SExpr::Str(label.clone())),
-                    Some((_, k)) => SExpr::Binary(
-                        SqlOp::Or,
-                        Box::new(eq(k.clone(), SExpr::Str(label.clone()))),
-                        Box::new(eq(k.clone(), SExpr::Str(FIXED_KIND.to_owned()))),
-                    ),
-                    None => SExpr::Bool(true),
-                }
-            }
             Func::Labels => {
                 let (_, lay) = var(self)?;
                 null_if_absent(&lay.id, SExpr::Call(SqlFn::Json, vec![lay.label.clone()]))
@@ -7892,9 +7687,7 @@ impl Planner<'_> {
     /// Whether `e` reads a whole column of JSON, itself or through a `WITH`.
     fn reads_json_column(&self, e: &Expr) -> bool {
         match e {
-            Expr::Prop(..) => {
-                !self.b.is_open_key(self.m, e) && self.b.type_of(self.m, e) == Type::Json
-            }
+            Expr::Prop(..) => self.b.type_of(self.m, e) == Type::Json,
             Expr::Var(v) => self.json_values.contains(v),
             // what a pattern reads is read inside it, and its answer is a boolean or a count
             Expr::Exists(..) => false,
@@ -8463,8 +8256,7 @@ impl Planner<'_> {
     }
 
     /// How far the tests of an end narrow the start states of a search or a walk: the whole key,
-    /// then an equality, then any other test. A test of a label alone, as a `DYNAMIC LABEL` table has
-    /// for each label that a pattern names, narrows nothing worth starting from.
+    /// then an equality, then any other test.
     fn narrowness(&self, v: VarId, label: usize, tests: &[&Expr]) -> u8 {
         if self.anchored(v, label, tests) {
             3
@@ -8474,11 +8266,7 @@ impl Planner<'_> {
         {
             2
         } else {
-            u8::from(
-                tests
-                    .iter()
-                    .any(|t| !matches!(t, Expr::Call(Func::HasLabel, _))),
-            )
+            u8::from(!tests.is_empty())
         }
     }
 
@@ -9446,7 +9234,7 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
     if !fixed(day) {
         // Only add a join bound for a direct, single-table MATCH after WITH.
         // Through a UNION ALL or DISTINCT SQLite may test the range before
-        // date(), hiding a type error in a dynamic property.
+        // date(), hiding a type error in a property.
         let Plan::Join {
             left,
             right,

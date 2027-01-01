@@ -4,16 +4,82 @@
 //! through Cypher and through SQL, the index must rank what the table holds, with the score
 //! that a node index gives.
 
-use humemdb::{Database, Value};
+use humemdb::{Database, Options, Value};
+use humemdb_cypher::mapping::{
+    End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
 
 const VECTOR: &str = "CREATE VECTOR INDEX fe IF NOT EXISTS FOR ()-[r:FACT]-() ON r.embedding \
                       OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}";
-const GRAPH: &str = "CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity) \
-                     EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id) \
-                     DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT)";
+use ValueType::{Bytes, Integer, String as Text};
+
+/// `(label, table, properties)` of a node table keyed by `id`.
+type Node<'a> = (&'a str, &'a str, &'a [(&'a str, ValueType)]);
+
+/// `(type, table, [source, destination])` of a table of relationships keyed by `id`, whose ends
+/// are its columns `src` and `dst`.
+type Edge<'a> = (&'a str, &'a str, [&'a str; 2]);
+
+fn properties(columns: &[(&str, ValueType)]) -> Vec<Property> {
+    columns
+        .iter()
+        .map(|(name, value_type)| Property {
+            name: (*name).into(),
+            column: (*name).into(),
+            value_type: *value_type,
+        })
+        .collect()
+}
+
+/// An empty database opened with this mapping: the tables of these tests have no foreign keys, so
+/// that rows without an end can be made, and no key of theirs says which is a relationship.
+/// `id` is the type of the key of the relationship tables.
+fn open_mapped(nodes: &[Node], edges: &[Edge], id: ValueType) -> Database {
+    let end = |column: &str, table: &str| End {
+        table: table.into(),
+        columns: vec![column.into()],
+        referenced: vec!["id".into()],
+    };
+    let mapping = Mapping {
+        nodes: nodes
+            .iter()
+            .map(|(label, table, columns)| NodeSource {
+                labels: vec![(*label).into()],
+                table: (*table).into(),
+                key: vec!["id".into()],
+                properties: properties(columns),
+            })
+            .collect(),
+        relationships: edges
+            .iter()
+            .map(|(rel_type, table, [from, to])| RelationshipSource {
+                rel_type: (*rel_type).into(),
+                origin: RelationshipOrigin::Table {
+                    table: (*table).into(),
+                    key: vec!["id".into()],
+                },
+                from: end("src", from),
+                to: end("dst", to),
+                properties: properties(&[("id", id), ("owner", Text), ("embedding", Bytes)]),
+                enforced: false,
+            })
+            .collect(),
+        ..Mapping::default()
+    };
+    Database::open_in_memory_with(Options::with_mapping(mapping)).unwrap()
+}
+
+/// `(:Entity)` and `[:FACT]` from one to another.
+fn facts(entity_id: ValueType, fact_id: ValueType) -> Database {
+    open_mapped(
+        &[("Entity", "entity", &[("id", entity_id), ("name", Text)])],
+        &[("FACT", "fact", ["entity", "entity"])],
+        fact_id,
+    )
+}
 
 fn database(key_type: &str) -> Database {
-    let db = Database::open_in_memory().unwrap();
+    let db = facts(Integer, if key_type == "TEXT" { Text } else { Integer });
     db.execute_batch(&format!(
         "CREATE TABLE entity(id INTEGER PRIMARY KEY, name TEXT);
          INSERT INTO entity VALUES (1, 'a'), (2, 'b');
@@ -22,7 +88,6 @@ fn database(key_type: &str) -> Database {
         id(key_type, 1)
     ))
     .unwrap();
-    db.execute(GRAPH, &[]).unwrap();
     db.cypher(VECTOR, &[]).unwrap();
     db
 }
@@ -90,7 +155,7 @@ fn nearest(db: &Database, q: &[f64], k: i64) -> Vec<(String, f64)> {
 
 #[test]
 fn match_vector_search_and_delete_agree_on_untyped_references() {
-    let db = Database::open_in_memory().unwrap();
+    let db = facts(Text, Integer);
     db.execute_batch(
         "CREATE TABLE entity(id TEXT PRIMARY KEY, name TEXT);
          INSERT INTO entity VALUES ('1', 'a'), ('2', 'b');
@@ -98,7 +163,6 @@ fn match_vector_search_and_delete_agree_on_untyped_references() {
          INSERT INTO fact VALUES (1, 1, 2, 'x', vector_from_json('[1, 0, 0]'));",
     )
     .unwrap();
-    db.execute(GRAPH, &[]).unwrap();
     db.cypher(VECTOR, &[]).unwrap();
     let q = "MATCH (a:Entity)-[r:FACT]->(b:Entity) RETURN r.id";
     assert_eq!(
@@ -300,15 +364,9 @@ fn the_cases_the_mapping_cannot_serve_are_refused_with_the_fix() {
     db.execute_batch(
         "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, embedding BLOB);
          CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE links(a INTEGER, b INTEGER, embedding BLOB, PRIMARY KEY (a, b));
+         CREATE TABLE LINKS(a INTEGER REFERENCES person(id), b INTEGER REFERENCES person(id),
+             embedding BLOB, PRIMARY KEY (a, b));
          INSERT INTO person VALUES (1, 'a', vector_from_json('[1, 0]'));",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (person, city) \
-         EDGE TABLES (links KEY (a, b) SOURCE KEY (a) REFERENCES person (id) \
-         DESTINATION KEY (b) REFERENCES person (id) LABEL LINKS)",
-        &[],
     )
     .unwrap();
     let make =
@@ -384,19 +442,19 @@ fn a_search_variable_that_is_bound_already_is_refused() {
 
 #[test]
 fn an_edge_table_that_two_types_share_is_refused() {
-    let db = Database::open_in_memory().unwrap();
+    let db = open_mapped(
+        &[("Entity", "entity", &[("id", Integer)])],
+        &[
+            ("FIRST", "fact", ["entity", "entity"]),
+            ("FACT", "fact", ["entity", "entity"]),
+        ],
+        Integer,
+    );
     db.execute_batch(
         "CREATE TABLE entity(id INTEGER PRIMARY KEY);
          CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
          INSERT INTO entity VALUES (1);
          INSERT INTO fact VALUES (1, 1, 1, vector_from_json('[1, 0]'));",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity) \
-         EDGE TABLES (fact AS f1 SOURCE KEY (src) REFERENCES entity (id) DESTINATION KEY (dst) REFERENCES entity (id) LABEL FIRST, \
-                      fact AS f2 SOURCE KEY (src) REFERENCES entity (id) DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT)",
-        &[],
     )
     .unwrap();
     let e = refusal(
@@ -476,19 +534,19 @@ fn an_edge_without_both_ends_is_no_hit_for_a_text_key() {
 
 #[test]
 fn a_table_that_is_also_a_node_table_is_refused_for_a_relationship_index() {
-    let db = Database::open_in_memory().unwrap();
+    let db = open_mapped(
+        &[
+            ("Entity", "entity", &[("id", Integer)]),
+            ("Note", "fact", &[("id", Integer), ("embedding", Bytes)]),
+        ],
+        &[("FACT", "fact", ["entity", "entity"])],
+        Integer,
+    );
     db.execute_batch(
         "CREATE TABLE entity(id INTEGER PRIMARY KEY);
          CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
          INSERT INTO entity VALUES (1);
          INSERT INTO fact VALUES (1, 1, 1, vector_from_json('[1, 0]'));",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity, fact LABEL Note) \
-         EDGE TABLES (fact AS fact_edge SOURCE KEY (src) REFERENCES entity (id) \
-         DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT)",
-        &[],
     )
     .unwrap();
     let e = refusal(
@@ -504,19 +562,19 @@ fn a_table_that_is_also_a_node_table_is_refused_for_a_relationship_index() {
 /// index, and what to do with it.
 #[test]
 fn the_overlap_refusal_names_the_existing_node_index() {
-    let db = Database::open_in_memory().unwrap();
+    let db = open_mapped(
+        &[
+            ("Entity", "entity", &[("id", Integer)]),
+            ("Note", "fact", &[("id", Integer), ("embedding", Bytes)]),
+        ],
+        &[("FACT", "fact", ["entity", "entity"])],
+        Integer,
+    );
     db.execute_batch(
         "CREATE TABLE entity(id INTEGER PRIMARY KEY);
          CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
          INSERT INTO entity VALUES (1);
          INSERT INTO fact VALUES (1, 1, 1, vector_from_json('[1, 0]'));",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity, fact LABEL Note) \
-         EDGE TABLES (fact AS fact_edge SOURCE KEY (src) REFERENCES entity (id) \
-         DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT)",
-        &[],
     )
     .unwrap();
     db.cypher(
@@ -542,7 +600,14 @@ fn the_overlap_refusal_names_the_existing_node_index() {
 /// named like the old CTE names still answers.
 #[test]
 fn a_node_table_named_like_an_internal_name_still_answers() {
-    let db = Database::open_in_memory().unwrap();
+    let db = open_mapped(
+        &[
+            ("Hit", "fast_hits", &[("id", Integer)]),
+            ("Ok", "fast_ok", &[("id", Integer)]),
+        ],
+        &[("FACT", "fact", ["fast_hits", "fast_ok"])],
+        Integer,
+    );
     db.execute_batch(
         "CREATE TABLE fast_hits(id INTEGER PRIMARY KEY);
          CREATE TABLE fast_ok(id INTEGER PRIMARY KEY);
@@ -550,13 +615,6 @@ fn a_node_table_named_like_an_internal_name_still_answers() {
          INSERT INTO fast_ok VALUES (1), (2);
          CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
          INSERT INTO fact VALUES (1, 1, 2, vector_from_json('[1, 0, 0]')), (2, 2, 1, vector_from_json('[0, 1, 0]'));",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (fast_hits LABEL Hit, fast_ok LABEL Ok) \
-         EDGE TABLES (fact SOURCE KEY (src) REFERENCES fast_hits (id) \
-         DESTINATION KEY (dst) REFERENCES fast_ok (id) LABEL FACT)",
-        &[],
     )
     .unwrap();
     db.cypher(VECTOR, &[]).unwrap();

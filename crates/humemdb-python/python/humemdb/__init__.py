@@ -119,9 +119,7 @@ def connect(
     a vector search are ranked again by their vectors: unset, the search decides when to stop; 0,
     none; N, N for each row asked for (docs/cypher.md, "Rescoring").
 
-    The graph mapping is inferred from the tables; override it per table with the standard SQL/PGQ
-    statement `conn.execute("CREATE PROPERTY GRAPH ...")`, and read it back with
-    `Connection.property_graph()` (docs, "Tables as a graph"). A "date", "datetime", or
+    The graph mapping is inferred from the tables (docs, "Tables as a graph"). A "date", "datetime", or
     "localdatetime" column holds one standard text form; a statement that compares it is refused
     until the SQL its message names has run (docs, "Dates and datetimes").
     """

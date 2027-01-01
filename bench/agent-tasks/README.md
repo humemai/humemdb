@@ -131,10 +131,12 @@ The reference SQL and Cypher of the 100 tasks, run through the wheel of `main` b
 
 ## Scoring
 
+`run_humemdb.py` runs on HumemDB 0.11.0 and no later release. The frozen task set gives labels other names than its tables and types its datetime columns, which the runner does with a statement that 0.12.0 removes ([#1333](https://github.com/humemai/humemdb/issues/1333)).
+
 ```
 uv run --no-project python prompt.py --out prompts.jsonl
 # write statements.jsonl as above, then:
-uv run --no-project --with <humemdb wheel> python run_humemdb.py --statements statements.jsonl --out results.humemdb.jsonl
+uv run --no-project --with humemdb==0.11.0 python run_humemdb.py --statements statements.jsonl --out results.humemdb.jsonl
 NEO4J_PASSWORD=... uv run --no-project --with neo4j==6.4.1 python run_neo4j.py --statements statements.jsonl --out results.neo4j.jsonl
 uv run --no-project python score.py --statements statements.jsonl --humemdb results.humemdb.jsonl \
   --neo4j results.neo4j.jsonl --out score.json --md score.md

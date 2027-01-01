@@ -393,13 +393,11 @@ pub(super) fn key_columns(key: &[(String, String)]) -> Vec<String> {
 }
 
 /// Whether the insert is of a node of one table with nothing else to do: no relationship filled,
-/// no label or JSON column, nothing before it.
+/// nothing before it.
 pub(super) fn plain(insert: &Insert, _node: &NewNode) -> Option<()> {
     (insert.ends.is_none()
         && insert.fills.is_empty()
         && insert.relationships == 0
-        && insert.kind.is_none()
-        && insert.open.is_none()
         && insert.before.is_empty()
         && !insert.columns.is_empty())
     .then_some(())

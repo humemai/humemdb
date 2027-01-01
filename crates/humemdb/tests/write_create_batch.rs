@@ -5,7 +5,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use humemdb::{Counters, Database, Error, Options, Progress, Value};
+use humemdb::{Counters, Database, Error, Mapping, Options, Progress, Value};
+use humemdb_cypher::mapping::{
+    End, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
 
 fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
@@ -364,15 +367,53 @@ fn a_temp_trigger_on_the_table_is_inserted_row_by_row() {
 const LINKED: &str = "UNWIND $rows AS r MATCH (t:topic {id: 1}) \
                       CREATE (:memory {id: r.i})-[:about]->(t) RETURN 1 AS one";
 
-fn linked(edge: &str, options: Options) -> Database {
+/// The mapping of `topic`, `memory`, and `about` from `memory` to `topic`, whatever columns
+/// `about` has besides its ends and its key.
+fn about_mapping(key: &[&str]) -> Mapping {
+    let node = |table: &str| NodeSource {
+        labels: vec![table.into()],
+        table: table.into(),
+        key: vec!["id".into()],
+        properties: vec![Property {
+            name: "id".into(),
+            column: "id".into(),
+            value_type: ValueType::Integer,
+        }],
+    };
+    let end = |column: &str, table: &str| End {
+        table: table.into(),
+        columns: vec![column.into()],
+        referenced: vec!["id".into()],
+    };
+    Mapping {
+        nodes: vec![node("topic"), node("memory")],
+        relationships: vec![RelationshipSource {
+            rel_type: "about".into(),
+            origin: RelationshipOrigin::Table {
+                table: "about".into(),
+                key: key.iter().map(|&c| c.to_owned()).collect(),
+            },
+            from: end("src", "memory"),
+            to: end("dst", "topic"),
+            properties: Vec::new(),
+            enforced: false,
+        }],
+        ..Mapping::default()
+    }
+}
+
+fn linked(edge: &str, mut options: Options) -> Database {
+    let key: &[&str] = if edge.starts_with("e ") {
+        &["e"]
+    } else {
+        &["src", "dst"]
+    };
+    options.mapping = Some(about_mapping(key));
     let db = Database::open_in_memory_with(options).unwrap();
     db.execute_batch(&format!(
         "CREATE TABLE topic(id INTEGER PRIMARY KEY); CREATE TABLE memory(id INTEGER PRIMARY KEY); \
          CREATE TABLE about({edge}); CREATE INDEX about_src ON about(src); \
-         INSERT INTO topic VALUES (1); \
-         CREATE PROPERTY GRAPH g VERTEX TABLES (topic LABEL topic, memory LABEL memory) \
-         EDGE TABLES (about SOURCE KEY (src) REFERENCES memory (id) \
-         DESTINATION KEY (dst) REFERENCES topic (id) LABEL about)"
+         INSERT INTO topic VALUES (1)"
     ))
     .unwrap();
     db

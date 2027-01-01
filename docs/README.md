@@ -73,6 +73,12 @@ The eight rows from the first product to `SHOW INDEXES` were decided later on 20
 
 The [milestones](https://github.com/humemai/humemdb/milestones) follow these decisions: M0 research and decisions, M1 the Cypher read path on SQLite, M2 the first HumemDB release (a database over one SQLite file with its own bundled SQLite, a connection with SQL and Cypher in one transaction, keyword and vector search, the API and bindings, packaging, the first crash test, speed, and, since 2026-12-01, Cypher writes over mapped tables), then M4 the generic graph tables and M5 the DuckDB copy, routing, durability classes, and the DuckDB and PostgreSQL renderers (the DuckDB one is built, and no PostgreSQL renderer is planned, [#49](https://github.com/humemai/humemdb/issues/49)), both after the first release (the outside-users condition was removed on 2026-12-08), and a milestone "After the first release" for work that is not a gate (M3 is closed). Since 0.4.0 each milestone is a release. The goal of 0.7.0 was the best multi-model database for agents: the common actions of every data model were measured against plain SQLite, and most of what was slow or refused there was fixed. 0.8.0 brought a vector index for data that keeps changing. After it come 0.9.0, the HumemDB server, and 0.10.0, HumemDB in the agent tools people use. The support matrix has rows for the four decisions from the agent Cypher corpus: `read.functions.element_id`, `schema.index.create`, `schema.constraint.unique`, `schema.index.vector_fulltext`, `read.functions.vector_similarity`, `read.search_clause`, `schema.drop.own`, `schema.drop.user`, and `schema.show`.
 
+## Decided on 2027-01-01
+
+| Decision | Rests on | Issues |
+|---|---|---|
+| `CREATE PROPERTY GRAPH` is removed, with `property_graph()`, `DYNAMIC LABEL`, and `DYNAMIC PROPERTIES`. It reverses what the rows above say about overriding the mapping with that statement. A graph comes from inference over keys and foreign keys, or from `CREATE NODE TABLE` and `CREATE REL TABLE`. 0.11.0 is the last release with the statement; a file that holds such a graph is refused with the fix rather than read without it. | It was a second way to describe the graph, hard to explain, and most users never need it. It can come back when there is a need. | [#1333](https://github.com/humemai/humemdb/issues/1333) |
+
 ## The newest notes
 
 | Note | Question | Short answer |

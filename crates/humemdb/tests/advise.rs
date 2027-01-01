@@ -172,22 +172,6 @@ fn cypher_on_declared_tables_and_in_a_transaction() {
     .unwrap();
 }
 
-#[test]
-fn a_dynamic_property() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE City(id INTEGER PRIMARY KEY, props TEXT);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (City PROPERTIES (id) DYNAMIC PROPERTIES (props))",
-    )
-    .unwrap();
-    db.cypher("CREATE (:City {name: 'a'})", &[]).unwrap();
-    let query = "MATCH (c:City) WHERE c.name = 'a' RETURN c.name";
-    let found = advise(&db, query);
-    assert_eq!(found.len(), 1, "{found:?}");
-    db.execute(&found[0].1, &[]).unwrap();
-    assert_eq!(advise(&db, query), []);
-}
-
 /// A column of a flattened subquery is known to its own `SELECT` only.
 #[test]
 fn a_subquery_in_one_arm_is_not_seen_by_the_next() {

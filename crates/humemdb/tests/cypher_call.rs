@@ -8,25 +8,14 @@ use rusqlite::{Connection, StatementStatus};
 fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, score REAL,
-                             nick TEXT COLLATE NOCASE, born DATE, vip BOOLEAN);
+        "CREATE NODE TABLE person(id INT64, name STRING, age INT64, score DOUBLE, nick STRING,
+                                  born DATE, vip BOOL, PRIMARY KEY (id));
          CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE knows(k INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id),
-                            dst INTEGER NOT NULL REFERENCES person(id));
+         CREATE REL TABLE knows(FROM person TO person);
          INSERT INTO person VALUES (1, 'Ann', 30, 30.0, 'x', '2020-01-01', 1),
              (2, 'Bob', 25, 2.5, 'X', '2021-02-03', 0), (3, 'Cid', NULL, NULL, NULL, NULL, NULL);
          INSERT INTO topic VALUES (1, 'rust'), (2, 'Ann');
          INSERT INTO knows(src, dst) VALUES (1, 2), (2, 3), (1, 3);",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g
-             VERTEX TABLES (person PROPERTIES (id, name, age, score, nick,
-                                               CAST(born AS DATE) AS born, vip),
-                            topic)
-             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                                DESTINATION KEY (dst) REFERENCES person (id))",
-        &[],
     )
     .unwrap();
     // a date is compared only where an index finds the values stored in another form
@@ -457,14 +446,10 @@ fn a_call_stays_on_sqlite() {
     let _ = std::fs::remove_file(&path);
     let db = Database::open(&path).unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER);
-         CREATE TABLE knows(k INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id),
-                            dst INTEGER NOT NULL REFERENCES person(id));
+        "CREATE NODE TABLE person(id INT64, name STRING, age INT64, PRIMARY KEY (id));
+         CREATE REL TABLE knows(FROM person TO person);
          INSERT INTO person VALUES (1, 'Ann', 30), (2, 'Bob', 25), (3, 'Cid', NULL);
-         INSERT INTO knows(src, dst) VALUES (1, 2), (2, 3), (1, 3);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person)
-             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                                DESTINATION KEY (dst) REFERENCES person (id));",
+         INSERT INTO knows(src, dst) VALUES (1, 2), (2, 3), (1, 3);",
     )
     .unwrap();
     for q in [
@@ -498,17 +483,12 @@ fn steps(people: u32, query: &str) -> (usize, i32) {
     let _ = std::fs::remove_file(&path);
     let db = Database::open(&path).unwrap();
     db.execute_batch(&format!(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE knows(k INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id),
-                            dst INTEGER NOT NULL REFERENCES person(id));
-         CREATE INDEX knows_src ON knows(src); CREATE INDEX knows_dst ON knows(dst);
+        "CREATE NODE TABLE person(id INT64, name STRING, PRIMARY KEY (id));
+         CREATE REL TABLE knows(FROM person TO person);
          WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < {people})
          INSERT INTO person SELECT i, 'p' || i FROM n;
          INSERT INTO knows(src, dst) SELECT id, id % {people} + 1 FROM person;
-         INSERT INTO knows(src, dst) SELECT id, (id + 1) % {people} + 1 FROM person;
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person)
-             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                                DESTINATION KEY (dst) REFERENCES person (id));"
+         INSERT INTO knows(src, dst) SELECT id, (id + 1) % {people} + 1 FROM person;"
     ))
     .unwrap();
     let explained = db.explain(query, &[]).unwrap();

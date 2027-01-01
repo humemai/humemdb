@@ -5,16 +5,10 @@ use humemdb::{Database, Value};
 fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, score REAL,
-                             born DATE, vip BOOLEAN);
+        "CREATE NODE TABLE person(id INT64, name STRING, age INT64, score DOUBLE, born DATE,
+                                  vip BOOL, PRIMARY KEY (id));
          INSERT INTO person VALUES (1, 'Ann', 30, 1.0, '2020-01-01', 1),
              (2, 'Bob', 25, 2.5, '2021-02-03', 0), (3, 'Cid', NULL, NULL, NULL, NULL);",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES
-             (person PROPERTIES (id, name, age, score, CAST(born AS DATE) AS born, vip))",
-        &[],
     )
     .unwrap();
     // a date of a column is compared only where an index finds the values stored in another form
@@ -209,58 +203,6 @@ fn parameters() {
     assert_eq!(run(&db, q, &[("l", Value::Null)]), "null");
 }
 
-/// A list kept in a `DYNAMIC PROPERTIES` column, read and written.
-#[test]
-fn stored_lists_and_writes() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE n(id INTEGER PRIMARY KEY, props TEXT);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (n PROPERTIES (id) DYNAMIC PROPERTIES (props))",
-    )
-    .unwrap();
-    let ok = |q: &str, params: &[(&str, Value)]| {
-        db.cypher(q, params).unwrap_or_else(|e| panic!("{q}: {e}"));
-    };
-    ok("CREATE (:n {id: 2, tags: []}), (:n {id: 3})", &[]);
-    ok(
-        "CREATE (:n {id: 1, tags: ['a', 'b', 'c']}), (:n {id: 4, tags: [true, false]})",
-        &[],
-    );
-    check(
-        &db,
-        &[
-            (
-                "MATCH (p:n) RETURN [x IN p.tags WHERE x <> 'a'] AS v ORDER BY p.id",
-                "['b','c']; []; null; [true,false]",
-            ),
-            (
-                "MATCH (p:n) WHERE size([x IN p.tags WHERE x = 'b']) = 1 RETURN p.id AS v",
-                "1",
-            ),
-            (
-                "MATCH (p:n) WITH p ORDER BY p.id RETURN collect([x IN p.tags | x]) AS v",
-                "[['a','b','c'],[],[true,false]]",
-            ),
-        ],
-    );
-    // a value read from a `DYNAMIC PROPERTIES` column is not written back, filtered or not
-    let q = "MATCH (p:n {id: 1}) SET p.tags = [x IN p.tags WHERE x <> 'a']";
-    let got = run(&db, q, &[]);
-    assert!(got.contains("write.set.property"), "{got}");
-    ok(
-        "MATCH (p:n {id: 2}) SET p.tags = [x IN $l | x * 2]",
-        &[("l", Value::List(vec![Value::Integer(4)]))],
-    );
-    ok("CREATE (:n {id: 9, tags: [x IN [1, 2] | x * 2]})", &[]);
-    check(
-        &db,
-        &[(
-            "MATCH (p:n) RETURN p.tags AS v ORDER BY p.id",
-            "['a','b','c']; [8]; null; [true,false]; [2,4]",
-        )],
-    );
-}
-
 /// A list in a JSON column of a table, filtered and mapped by a write.
 #[test]
 fn a_json_column_is_read_and_written() {
@@ -268,11 +210,6 @@ fn a_json_column_is_read_and_written() {
     db.execute_batch(
         "CREATE TABLE d(id INTEGER PRIMARY KEY, tags JSON);
          INSERT INTO d VALUES (1, '[\"a\",\"b\"]'), (2, NULL);",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (d PROPERTIES (id, CAST(tags AS JSON) AS tags))",
-        &[],
     )
     .unwrap();
     let read = "MATCH (p:d) RETURN p.tags AS v ORDER BY p.id";

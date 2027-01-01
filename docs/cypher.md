@@ -37,8 +37,6 @@ conn.executescript(
     INSERT INTO knows VALUES (1, 2), (2, 3);
     """
 )
-# create the traversal indexes of the mapping, once ("Indexes for traversals" in mapping.md)
-conn.executescript(conn.property_graph())
 
 result = conn.cypher(
     """
@@ -271,7 +269,7 @@ print(result.data())
 
 `any(x IN xs WHERE p)`, `all(...)`, `none(...)`, and `single(...)` bind their variable the same way. Each needs its `WHERE`: `any(x IN xs)` is refused, and so is `any(xs)`.
 
-A value stored in a `DYNAMIC PROPERTIES` column or in a JSON column that is no list counts as a list of that one value, with its own type, in `UNWIND`, `IN`, `any`, `all`, `none`, `single`, and comprehensions (`size()` of such a string is its length in characters):
+A value stored in a JSON column that is no list counts as a list of that one value, with its own type, in `UNWIND`, `IN`, `any`, `all`, `none`, `single`, and comprehensions (`size()` of such a string is its length in characters):
 
 | The stored value | Read as |
 |---|---|
@@ -289,8 +287,7 @@ Very long written lists and some expressions with aggregates use a temporary JSO
 |---|---|
 | `collect()` or another aggregation inside the brackets, as in `[x IN collect(n) \| x.name]` | `WITH collect(n) AS ns RETURN [x IN ns \| x.name]` |
 | a list that mixes booleans, lists, or maps with other values | a list of one kind |
-| a column that the mapping gives one value (a string, a number) as the list | a list property in a `DYNAMIC PROPERTIES` column, a list parameter, `split()`, or `collect()` |
-| writing back a value read from a `DYNAMIC PROPERTIES` column, filtered or not, as in `SET n.tags = [x IN n.tags WHERE x <> $tag]` | read the list, filter it in your code, and pass it as a parameter |
+| a column that the mapping gives one value (a string, a number) as the list | a list property in a `JSON` column, a list parameter, `split()`, or `collect()` |
 | a pattern comprehension, `[(a)-->(b) \| b.name]` | `OPTIONAL MATCH` the pattern and `collect()` in a `WITH` |
 
 ## Nodes from `collect()` and `UNWIND`
@@ -419,14 +416,6 @@ roads.executescript(
     INSERT INTO road VALUES (1, 2, 9), (1, 3, 1), (3, 2, 1);
     """
 )
-roads.execute(
-    """
-    CREATE PROPERTY GRAPH g
-        VERTEX TABLES (city)
-        EDGE TABLES (road SOURCE KEY (src) REFERENCES city (id)
-                          DESTINATION KEY (dst) REFERENCES city (id))
-    """
-)
 result = roads.cypher(
     """
     MATCH (a:city {id: 1}), (b:city {id: 2})
@@ -538,7 +527,6 @@ memory.execute(
     "CREATE TABLE remembers(user TEXT REFERENCES user(id), "
     "memory INTEGER REFERENCES memory(id), PRIMARY KEY (user, memory))"
 )
-memory.executescript(memory.property_graph())  # also makes the traversal indexes
 memory.execute("INSERT INTO user VALUES ('u1')")
 memory.execute("INSERT INTO topic VALUES (1, 'travel')")
 result = memory.cypher(
@@ -639,7 +627,6 @@ memory.execute(
     "CREATE TABLE knows(source INTEGER REFERENCES person(id), "
     "target INTEGER REFERENCES person(id), PRIMARY KEY (source, target))"
 )
-memory.executescript(memory.property_graph())
 memory.execute("INSERT INTO person(name) VALUES ('b')")
 result = memory.cypher(
     "MERGE (a:person {name: 'a'}) WITH a MATCH (b:person {name: 'b'}) "
@@ -829,10 +816,9 @@ relationship wrote year INTEGER []
 
 - **Order.** By `elementType`, then `label`, then `property`, each in byte order. Where a label has a property and a relationship type of one name, the property comes first. Two calls give the same rows in the same order.
 - **Merged rows.** Tables that share a label, or a relationship type, give one row for each name. Where their columns differ in type, the type is `ANY`, and `other` holds the end labels of all of them.
-- **Types.** `INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `DATE`, `DATE_TIME` (a datetime in UTC), `LOCAL_DATE_TIME`, `POINT`, `LIST` (a vector, or bytes), and `ANY` (a JSON column, or a column with no type). A type comes from the mapping, so a `DATE` column that the mapping does not [declare as a date](mapping.md#dates-lists-and-other-types) is a `FLOAT`.
+- **Types.** `INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `DATE`, `DATE_TIME` (a datetime in UTC), `LOCAL_DATE_TIME`, `POINT`, `LIST` (a vector, or bytes), and `ANY` (a JSON column, or a column with no type). A type comes from the mapping, so a `DATE` column of a table made with `CREATE TABLE` is a `FLOAT` ([dates, lists, and other types](mapping.md#dates-lists-and-other-types)).
 - **Differences from Neo4j.** Neo4j lists what the data holds. Here a property or a relationship type with no rows is listed too.
 - **Yield and config.** `YIELD` takes `label`, `other`, `elementType`, `type`, and `property`; APOC's other columns, such as `count`, are refused, so a `YIELD` is needed. The config takes `sample` and `maxRels`, which have nothing to sample here, and any other key is refused. In a map written in the statement, each is a number or a parameter.
-- **Refused graphs.** A table with `DYNAMIC LABEL` or `DYNAMIC PROPERTIES` keeps names in its rows. The call is refused there, naming the table and the column, rather than listing part of the schema.
 
 It only reads: `read_cypher`, a read-only transaction, and the read token of the [server](server.md) run it.
 
@@ -1018,7 +1004,7 @@ Neo.ClientError.Statement.ParameterMissing: expected parameter $id
 
 `CREATE INDEX ... IF NOT EXISTS` and a uniqueness constraint on a property of a mapped label compile to SQLite indexes. The other constraints of Neo4j on a node label (`IS NODE KEY`, `IS NOT NULL`, `IS :: TYPE`) declare the graph schema: on a label that no table carries they make its node table, see [Declaring a graph in graph terms](mapping.md#declaring-a-graph-in-graph-terms), and a uniqueness constraint takes no `IF NOT EXISTS` there. `DROP INDEX` and `DROP CONSTRAINT` drop what HumemDB created. An ordinary index that you created in SQL is yours: drop it in SQL. SQL's `DROP INDEX` drops a vector or a full-text index too.
 
-The indexes of a traversal are another matter: `CREATE PROPERTY GRAPH` makes them from the mapping, and `DROP INDEX` can drop one by its name (`humemdb_traversal_<table>_<columns>`), see [Indexes for traversals](mapping.md#indexes-for-traversals).
+The indexes of a traversal are another matter: `CREATE REL TABLE` makes them, and `DROP INDEX` can drop one by its name (`humemdb_traversal_<table>_<columns>`), see [Indexes for traversals](mapping.md#indexes-for-traversals).
 
 ```python
 conn.cypher("CREATE INDEX person_name IF NOT EXISTS FOR (p:person) ON (p.name)")
@@ -1253,9 +1239,9 @@ Up to `0.2.0` a vector under a vector index was JSON text; since `0.3.0` it is a
 3. `UPDATE note SET embedding = vector_from_json(embedding) WHERE typeof(embedding) = 'text' AND json_valid(embedding) AND json_type(embedding) = 'array'` (SQL, `execute()`)
 4. `` CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}} `` (Cypher, `cypher()`)
 
-A `STRICT` table whose vector column is declared `TEXT` refuses a blob in step 3, and its text cannot be copied into a `STRICT` `BLOB` column either, so there the conversion rebuilds the table ([SQLite's procedure](https://www.sqlite.org/lang_altertable.html#otheralter)). A rebuild removes every index and trigger on the table, HumemDB's included ([an index belongs to its table](#an-index-belongs-to-its-table)), and the drops, the rebuild, and the making again belong in one transaction: a writer that gets in between could insert a duplicate before the constraint is made again, and a failure part way would leave the table without its indexes and constraints. After step 1, open the transaction first (`BEGIN IMMEDIATE`, which both `with conn.transaction():` and `db.transaction` run, so it holds the writer from its first statement), and make reading what to restore its first step, before any drop, so that no other connection can commit a trigger between the reads and the rebuild, which `DROP TABLE` would remove for good: list HumemDB's indexes on the table with `SELECT DISTINCT name, kind FROM humemdb_objects WHERE tbl = 'note' AND kind <> 'UNIQUENESS'`; list its uniqueness constraints with `SELECT name, entity, columns FROM humemdb_objects WHERE tbl = 'note' AND kind = 'UNIQUENESS'` and keep each one's name, entity, and every property in `columns`; and save your own indexes and triggers with `SELECT sql FROM sqlite_schema WHERE tbl_name = 'note' AND type IN ('index', 'trigger') AND sql IS NOT NULL AND name NOT LIKE 'humemdb%' AND NOT ((type, name) IN (SELECT type, object FROM humemdb_objects))`. The last condition leaves out the SQLite indexes behind HumemDB's named constraints and range indexes (`humemdb_objects.object` holds the name of the SQLite object and `type` its type; SQLite lets an index and a trigger share a name, so a trigger of yours named like a HumemDB index on another table is kept), which `CREATE CONSTRAINT` and `CREATE INDEX` make again; replaying them as SQL would take their names. Then, in the same transaction (`with conn.transaction():` in Python, `db.transaction(|tx| ...)` in Rust), SQL with `execute()` and Cypher with `cypher()` on the same handle, so that an error anywhere rolls back every step (run it on a dedicated connection that no other thread uses during the migration, because a block belongs to the connection and a failure rolls back the writes of any thread that shares it, [threads and several handles](transactions.md#threads-and-several-handles)): `DROP INDEX` for each HumemDB index (Cypher) and `DROP CONSTRAINT` for each constraint (Cypher); `CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT` with the columns of `note`; `INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vector_from_json(embedding) ELSE embedding END FROM note`; `DROP TABLE note`; `ALTER TABLE note_new RENAME TO note`; the saved statements (SQL); then HumemDB's indexes again with their `CREATE ... INDEX` statements, step 4 for the vector index, and each uniqueness constraint with `CREATE CONSTRAINT <name> IF NOT EXISTS FOR (n:<entity>) REQUIRE n.<property> IS UNIQUE` for one property, or `REQUIRE (n.text, n.category) IS UNIQUE` for the two names in `columns` (Cypher). `columns` holds the SQL columns: under a [property graph](mapping.md) that gives a column another property name (`text AS body`), write the property name in `REQUIRE`, here `(n.body, n.category)`, because the column name is not a property of that graph and the constraint would not be made again.
+A `STRICT` table whose vector column is declared `TEXT` refuses a blob in step 3, and its text cannot be copied into a `STRICT` `BLOB` column either, so there the conversion rebuilds the table ([SQLite's procedure](https://www.sqlite.org/lang_altertable.html#otheralter)). A rebuild removes every index and trigger on the table, HumemDB's included ([an index belongs to its table](#an-index-belongs-to-its-table)), and the drops, the rebuild, and the making again belong in one transaction: a writer that gets in between could insert a duplicate before the constraint is made again, and a failure part way would leave the table without its indexes and constraints. After step 1, open the transaction first (`BEGIN IMMEDIATE`, which both `with conn.transaction():` and `db.transaction` run, so it holds the writer from its first statement), and make reading what to restore its first step, before any drop, so that no other connection can commit a trigger between the reads and the rebuild, which `DROP TABLE` would remove for good: list HumemDB's indexes on the table with `SELECT DISTINCT name, kind FROM humemdb_objects WHERE tbl = 'note' AND kind <> 'UNIQUENESS'`; list its uniqueness constraints with `SELECT name, entity, columns FROM humemdb_objects WHERE tbl = 'note' AND kind = 'UNIQUENESS'` and keep each one's name, entity, and every property in `columns`; and save your own indexes and triggers with `SELECT sql FROM sqlite_schema WHERE tbl_name = 'note' AND type IN ('index', 'trigger') AND sql IS NOT NULL AND name NOT LIKE 'humemdb%' AND NOT ((type, name) IN (SELECT type, object FROM humemdb_objects))`. The last condition leaves out the SQLite indexes behind HumemDB's named constraints and range indexes (`humemdb_objects.object` holds the name of the SQLite object and `type` its type; SQLite lets an index and a trigger share a name, so a trigger of yours named like a HumemDB index on another table is kept), which `CREATE CONSTRAINT` and `CREATE INDEX` make again; replaying them as SQL would take their names. Then, in the same transaction (`with conn.transaction():` in Python, `db.transaction(|tx| ...)` in Rust), SQL with `execute()` and Cypher with `cypher()` on the same handle, so that an error anywhere rolls back every step (run it on a dedicated connection that no other thread uses during the migration, because a block belongs to the connection and a failure rolls back the writes of any thread that shares it, [threads and several handles](transactions.md#threads-and-several-handles)): `DROP INDEX` for each HumemDB index (Cypher) and `DROP CONSTRAINT` for each constraint (Cypher); `CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT` with the columns of `note`; `INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vector_from_json(embedding) ELSE embedding END FROM note`; `DROP TABLE note`; `ALTER TABLE note_new RENAME TO note`; the saved statements (SQL); then HumemDB's indexes again with their `CREATE ... INDEX` statements, step 4 for the vector index, and each uniqueness constraint with `CREATE CONSTRAINT <name> IF NOT EXISTS FOR (n:<entity>) REQUIRE n.<property> IS UNIQUE` for one property, or `REQUIRE (n.text, n.category) IS UNIQUE` for the two names in `columns` (Cypher).
 
-The check and the conversion were run on the code of this release with a column that held a JSON array of 3 values, a JSON array of 2, the text `unknown`, and `NULL`: the check returned the `unknown` row and the array of 2, and the conversion turned only the array of 3 into a blob once those two were set to `NULL`. The `STRICT` rebuild was run the same way on a table that also had a full-text index and a plain SQLite index: after it, the plain index was back, and a row inserted afterwards was found by both the full-text and the vector search. The drop and the index steps were run on a file made by `0.2.0`. The whole recipe, with the drops, the rebuild, and the recreation in one `db.transaction`, was run on a `STRICT` table under a property graph with `text AS body`, a named composite constraint, a named range index, a full-text index, a SQL index of its own, and a vector index (`crates/humemdb/tests/strict_recipe_transaction.rs`): its vector column was already `BLOB`, so the `CASE` passed the blobs through; it committed with the same indexes (the full-text index included, which found a known row afterwards), constraint, and `humemdb_objects` rows as before, and an error after the last step rolled back the table, the indexes, the constraint, and the catalog rows. That test was run in Rust only; the Python block is the same transaction, and was not run for this recipe.
+The check and the conversion were run on the code of this release with a column that held a JSON array of 3 values, a JSON array of 2, the text `unknown`, and `NULL`: the check returned the `unknown` row and the array of 2, and the conversion turned only the array of 3 into a blob once those two were set to `NULL`. The `STRICT` rebuild was run the same way on a table that also had a full-text index and a plain SQLite index: after it, the plain index was back, and a row inserted afterwards was found by both the full-text and the vector search. The drop and the index steps were run on a file made by `0.2.0`. The whole recipe, with the drops, the rebuild, and the recreation in one `db.transaction`, was run on a `STRICT` table with a named composite constraint, a named range index, a full-text index, a SQL index of its own, and a vector index (`crates/humemdb/tests/strict_recipe_transaction.rs`): its vector column was already `BLOB`, so the `CASE` passed the blobs through; it committed with the same indexes (the full-text index included, which found a known row afterwards), constraint, and `humemdb_objects` rows as before, and an error after the last step rolled back the table, the indexes, the constraint, and the catalog rows. That test was run in Rust only; the Python block is the same transaction, and was not run for this recipe.
 
 ### An index belongs to its table
 
@@ -1353,24 +1339,20 @@ In one [transaction](transactions.md), run `DROP INDEX name` and repeat the orig
 
 ### A vector index on relationships
 
-An agent that stores each fact as an edge between two entities searches the facts by an embedding on the edge. The same index works on an edge table, with Neo4j's syntax: the relationship type of an `EDGE TABLES` entry of [`CREATE PROPERTY GRAPH`](mapping.md), whose vector is a column of the edge table.
+An agent that stores each fact as an edge between two entities searches the facts by an embedding on the edge. The same index works on an edge table, with Neo4j's syntax: the relationship type that [`CREATE REL TABLE`](mapping.md#declaring-a-graph-in-graph-terms) declares, whose vector is a column of the edge table.
 
 ```python
 # a graph of its own, in a database of its own (a database holds one graph)
 facts = humemdb.connect(":memory:")
 facts.executescript(
     """
-    CREATE TABLE entity(id INTEGER PRIMARY KEY, name TEXT);
-    INSERT INTO entity VALUES (1, 'Ada'), (2, 'Tea'), (3, 'Jazz');
-    CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding BLOB);
-    INSERT INTO fact VALUES
+    CREATE NODE TABLE Entity(id INT64 PRIMARY KEY, name STRING);
+    CREATE REL TABLE LIKES(FROM Entity TO Entity, id INT64, owner STRING, embedding BLOB);
+    INSERT INTO Entity VALUES (1, 'Ada'), (2, 'Tea'), (3, 'Jazz');
+    INSERT INTO LIKES(id, src, dst, owner, embedding) VALUES
         (1, 1, 2, 'ada', vector_from_json('[1.0, 0.0]')),
         (2, 1, 3, 'ada', vector_from_json('[0.0, 1.0]')),
         (3, 2, 3, 'bob', vector_from_json('[0.9, 0.1]'));
-    CREATE PROPERTY GRAPH g
-        VERTEX TABLES (entity LABEL Entity)
-        EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
-                     DESTINATION KEY (dst) REFERENCES entity (id) LABEL LIKES);
     """
 )
 facts.cypher(
@@ -1404,15 +1386,14 @@ print(inside.data())
 
 The index is the node index with the edge table in place of the node table: its tables, three triggers on the edge table, and, for a key that is not an integer, the key table of [Text keys](#text-keys). Rows follow every write to the edge table, through Cypher or through SQL, and `DROP INDEX fact_embedding` removes it. `queryRelationships(name, k, vector)` yields `relationship` and `score`, with the scores of `queryNodes`. The `SEARCH` form is `MATCH ()-[r:TYPE]-() SEARCH r IN (VECTOR INDEX name FOR $vector [WHERE filter] LIMIT k) [SCORE AS s]`: Neo4j's grammar takes a relationship variable there, and the filter reads the properties of `r`.
 
-- The relationship type must be the one of an edge table of the mapping, with a key of one column. A relationship that is a foreign key of a node table has no table of its own and holds no properties, so the command is refused with that fix, as is a type that no table carries, a type on several tables, and an edge table with a composite key.
+- The relationship type must be the one of an edge table of the mapping, with a key of one column, as every table that `CREATE REL TABLE` declares has. A relationship that is a foreign key of a node table has no table of its own and holds no properties, so the command is refused with that fix, as is a type that no table carries, and an edge table with a composite key, such as one that inference maps from a table keyed by its two foreign keys.
 - Only the edges that `MATCH ()-[r:TYPE]-()` binds are hits. The search leaves out a row of the edge table whose `src` or `dst` is `NULL` or has no node before it takes the nearest `k`, so it returns `k` hits when the table holds that many valid edges, and a node deleted later takes its edges out of the results at once. The search first takes the plain nearest `k`, and keeps them when every one has both ends; only when one does not, it ranks the rows that pass, which reads the whole table. Such a row can only exist when a column allows `NULL`, a foreign key is not enforced, or a row already breaks it; with `NOT NULL` on both columns, enforced foreign keys, and no existing violation, the check removes nothing.
-- The table of the edges must not also be a node table: `VERTEX TABLES fact` with `EDGE TABLES fact AS fact_edge` is refused at `CREATE VECTOR INDEX ... FOR ()-[r:FACT]-()`, because an index on a node table ranks its rows as nodes. Give the edges a table of their own. A script that replays `CREATE VECTOR INDEX IF NOT EXISTS` for such a type after an upgrade stops at this error: an index of that name that already exists is a node index, and it stays when the statement is removed from the script (or `DROP INDEX name` removes it).
 - The check looks up each end by the column that `REFERENCES` names in the node table, so that column needs an index, as it has when it is the primary key (the usual mapping) or carries a `UNIQUE` constraint. Without one, each lookup scans the node table: `2 * k` lookups when every nearest hit has both ends, and up to two for each row of the edge table in the fallback of the bullet above. Measured for `queryRelationships(name, 10, vector)` on 10,000 edges and 100,000 nodes, release build, median of 30 calls: 2.31 ms with a unique index on the referenced column, 35.36 ms without one. A `MATCH` through that column scans the node table in the same way. `CREATE INDEX node_table_column ON node_table (column)` removes the cost; `CREATE UNIQUE INDEX` does too, but fails when the values repeat.
 - The relationship is yielded alone: `startNode(r)` and `endNode(r)` of it are not supported, and the pattern of the `SEARCH` has bare nodes at both ends. Match the relationship by its key afterwards to reach its ends.
 
 ### Similarity of two vectors in a query
 
-`vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)` are the functions of Neo4j. They give the score that a vector index gives (`(1 + cos) / 2` for cosine, `1 / (1 + d^2)` for euclidean, where `d` is the distance), so a statement can order or filter by the similarity of a column, a parameter, or a list, with or without an index. Each argument is a list of numbers: a list literal, a parameter, or a property that holds a vector (a column under a vector index, or a column that the mapping declares as `json`). The example is the table of [the search above](#keyword-and-vector-search):
+`vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)` are the functions of Neo4j. They give the score that a vector index gives (`(1 + cos) / 2` for cosine, `1 / (1 + d^2)` for euclidean, where `d` is the distance), so a statement can order or filter by the similarity of a column, a parameter, or a list, with or without an index. Each argument is a list of numbers: a list literal, a parameter, or a property that holds a vector (a column under a vector index, or a `JSON` column). The example is the table of [the search above](#keyword-and-vector-search):
 
 ```python
 ranked = conn.cypher(

@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchIndex, SearchKind, ValueType};
-use crate::render::quote;
 use crate::syntax::{self, Span, ast};
 use crate::temporal::Form;
 use crate::{Error, Message, Semantic, VectorType};
@@ -203,7 +202,7 @@ pub struct Var {
     /// A key of a JSON column projected unchanged (`WITH n.flag AS f`), or such a value passed on:
     /// the planner carries its `json_type` beside it, so that true stays true.
     pub open_key: bool,
-    /// Holds what a table or an open graph stored, itself or in a list or a map: `size()` of a
+    /// Holds what a table stored, itself or in a list or a map: `size()` of a
     /// number or a boolean out of it is 0, where one that is not stored raises.
     pub stored: bool,
     /// A named path (`MATCH path = ...`). The variable holds the number of relationships of
@@ -332,15 +331,6 @@ pub struct NewNode {
     /// A property that is written as the literal null, or that the mapping does not have and
     /// is written as null, is left out: Neo4j sets neither.
     pub properties: Vec<(usize, Expr)>,
-    /// On a table with `DYNAMIC PROPERTIES`: the properties written that the mapping does not
-    /// list, each with its value. They go into the JSON column, as one key each.
-    pub open: Vec<(String, Expr)>,
-    /// The first `pattern_open` of `open` are of the pattern of a `MERGE`, which finds a row by
-    /// them; the rest are of its `ON CREATE SET`, written only into a new row.
-    pub pattern_open: usize,
-    /// On a table with `DYNAMIC LABEL`: the label written that the mapping does not list. It
-    /// goes into the label column.
-    pub kind: Option<String>,
     pub span: Span,
 }
 
@@ -356,9 +346,6 @@ pub struct NewRel {
     pub to: VarId,
     /// The properties written, as in [`NewNode::properties`].
     pub properties: Vec<(usize, Expr)>,
-    /// On an edge table with `DYNAMIC PROPERTIES` (the open graph): the properties written that
-    /// the mapping does not list, each with its value, as in [`NewNode::open`].
-    pub open: Vec<(String, Expr)>,
     pub span: Span,
 }
 
@@ -448,7 +435,6 @@ pub enum Expr {
 pub enum Func {
     /// `(n:Label)` on a table whose label is a column: a test of that column, written by the
     /// resolver, never by a statement.
-    HasLabel,
     /// `COUNT { }`: the matches of its one argument, an [`Expr::Exists`].
     CountMatches,
     /// Internal only. The optional path's presence predicate and its ordered bindings.
@@ -556,7 +542,7 @@ pub enum Notice {
         omitted: usize,
     },
     /// A relationship type that is the label of a node table (#797): the table is a node here, so the type matches
-    /// nothing. The table, for the `CREATE PROPERTY GRAPH` that makes it a relationship.
+    /// nothing. The table, for the notice.
     NodeLabelAsType {
         name: String,
         table: String,
@@ -708,8 +694,8 @@ impl Bound {
         })
     }
 
-    /// Whether `e` reads a property that no source of its variable lists and a JSON column of
-    /// properties holds: its value is read as JSON text, so that a boolean stays one.
+    /// Whether `e` reads a value that keeps its JSON type: it is read as JSON text, so that a
+    /// boolean stays one.
     pub fn is_open_key(&self, m: &Mapping, e: &Expr) -> bool {
         open_key(&self.vars, m, e)
     }
@@ -880,16 +866,16 @@ fn vector_read(vars: &[Var], m: &Mapping, e: &Expr) -> Option<VectorRead> {
     }
 }
 
-/// Whether `e` reads a key of a JSON column of properties, or a value made from one.
+/// Whether `e` reads a value out of a JSON column, a map, a list, or a parameter with no type, or
+/// a value made from one: its JSON type travels with it.
 fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
-    let (v, name) = match e {
-        Expr::Var(v) => return vars[*v].open_key,
-        Expr::Prop(v, name) => (v, name),
+    match e {
+        Expr::Var(v) => vars[*v].open_key,
         // a value out of a map, a list, or a parameter that the query gives no type for, and a
         // value of a JSON column out of one: its JSON type travels with it, as a key of a JSON
         // column's does (#820, #1034)
         Expr::Field(..) | Expr::Index(..) | Expr::Call(Func::Head | Func::Last, _) => {
-            return matches!(type_of(m, vars, e), Type::Any | Type::Json);
+            matches!(type_of(m, vars, e), Type::Any | Type::Json)
         }
         // branches of several types: each branch tells its own type
         Expr::Case(..) | Expr::Call(Func::Coalesce, _) => {
@@ -909,36 +895,16 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
             if whole == Type::Json && !open.contains(&true) {
                 return false;
             }
-            return branches.iter().zip(open).all(|(b, open)| {
+            branches.iter().zip(open).all(|(b, open)| {
                 open || match type_of(m, vars, b) {
                     Type::Null | Type::Boolean | Type::Integer | Type::Float => true,
                     Type::String | Type::List(_) | Type::Map => true,
                     Type::Json => vector(vars, m, b).is_none(),
                     _ => false,
                 }
-            });
+            })
         }
-        _ => return false,
-    };
-    match &vars[*v].kind {
-        VarKind::Node { labels } => {
-            labels
-                .iter()
-                .any(|&i| m.dynamic_of(i).is_some_and(|d| d.properties.is_some()))
-                && !labels
-                    .iter()
-                    .any(|&i| m.nodes[i].properties.iter().any(|p| &p.name == name))
-        }
-        VarKind::Relationship { sources, .. } => {
-            sources.iter().any(|&i| opens_properties(m, i))
-                && !sources.iter().any(|&i| {
-                    m.relationships[i]
-                        .properties
-                        .iter()
-                        .any(|p| &p.name == name)
-                })
-        }
-        VarKind::Value(_) => false,
+        _ => false,
     }
 }
 
@@ -974,28 +940,6 @@ fn every_column(
         VarKind::Value(_) => false,
     };
     all && found
-}
-
-/// Whether a node variable may stand for a table with a `DYNAMIC PROPERTIES` column.
-fn open_node(m: &Mapping, vars: &[Var], v: VarId) -> bool {
-    match &vars[v].kind {
-        VarKind::Node { labels } => labels
-            .iter()
-            .any(|&i| m.dynamic_of(i).is_some_and(|d| d.properties.is_some())),
-        VarKind::Relationship { sources, .. } => sources.iter().any(|&i| opens_properties(m, i)),
-        _ => false,
-    }
-}
-
-/// Whether the rows of this relationship source keep the properties the mapping does not list
-/// in a JSON column.
-fn opens_properties(m: &Mapping, source: usize) -> bool {
-    match &m.relationships[source].origin {
-        RelationshipOrigin::Table { table, .. } => {
-            m.dynamic.get(table).is_some_and(|d| d.properties.is_some())
-        }
-        RelationshipOrigin::ForeignKey { .. } => false,
-    }
 }
 
 fn properties(m: &Mapping, vars: &[Var], v: VarId) -> Vec<(String, Type)> {
@@ -1167,17 +1111,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
         Expr::Prop(v, name) => properties(m, vars, *v)
             .into_iter()
             .find(|(n, _)| n == name)
-            .map_or_else(
-                // a property the mapping does not list, in a JSON column: any value
-                || {
-                    if open_node(m, vars, *v) {
-                        Type::Any
-                    } else {
-                        Type::Null
-                    }
-                },
-                |(_, t)| t,
-            ),
+            .map_or(Type::Null, |(_, t)| t),
         // the type of the base once: asking for it in the guard and again in the arm made a chain
         // of n subscripts cost 2^n (#406)
         Expr::Index(base, key) => {
@@ -1238,7 +1172,6 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
             Func::PathList => t(&args[1]),
-            Func::HasLabel => Type::Boolean,
             Func::Id => Type::Any,
             Func::Properties => Type::Map,
             Func::Apoc(Apoc::RemoveKeys | Apoc::Clean) => Type::Map,
@@ -1366,7 +1299,6 @@ fn resolve_clauses(
         presence: false,
         mixed_vars: BTreeSet::new(),
         dated_vars: BTreeSet::new(),
-        dynamic_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
         bare_vars: BTreeSet::new(),
         path_values: BTreeMap::new(),
@@ -1572,14 +1504,6 @@ const MERGE_READS_FIX: &str = "a value of a new row cannot read what a MERGE of 
 
 /// The fix of a property that the table has no column for.
 pub(crate) fn no_column(m: &Mapping, tree: &ast::Query, table: &str, name: &str) -> String {
-    if let Some(column) = m.dynamic.get(table).and_then(|d| d.properties.as_ref()) {
-        return format!(
-            "the table {table} keeps a property it does not list in its JSON column {column}, and this write does not set one there yet (CREATE, and SET n.{name} = value, do): write {name} with CREATE or SET n.{name} = value, list it in the mapping (PROPERTIES), or write it in SQL, as in UPDATE {} SET {} = json_set({}, '$.{name}', value)",
-            quote(table),
-            quote(column),
-            quote(column),
-        );
-    }
     crate::declare::fix(
         m,
         tree,
@@ -1812,8 +1736,6 @@ struct Resolver<'a> {
     /// Variables whose value is a date on some rows and a datetime on others (or their
     /// elements are), which their type `Any` does not say (#966).
     dated_vars: BTreeSet<VarId>,
-    /// Values passed through a binding from a dynamic property.
-    dynamic_vars: BTreeSet<VarId>,
     /// The value variables that hold a node or a relationship, in a list or a map.
     entity_vars: BTreeSet<VarId>,
     /// The value variables that hold a date or datetime in a list beside other values, which
@@ -1880,7 +1802,7 @@ impl Resolver<'_> {
                 n.span,
             ));
         }
-        let (source, kind) = self.written_source(np, MERGE_NODE)?;
+        let source = self.written_source(np, MERGE_NODE)?;
         let entries = match &np.properties {
             None => &[][..],
             Some(ast::Properties::Map(entries)) => entries.as_slice(),
@@ -1895,7 +1817,6 @@ impl Resolver<'_> {
         let m: &Mapping = self.m;
         let node = &m.nodes[source];
         let mut properties: Vec<(usize, Expr)> = Vec::new();
-        let mut open: Vec<(String, Expr)> = Vec::new();
         let mut seen = BTreeSet::new();
         for (key, written) in entries {
             if !seen.insert(key.text.as_str()) {
@@ -1903,11 +1824,6 @@ impl Resolver<'_> {
             }
             let value = self.created_value(MERGE_NODE, written, &[])?;
             let Some(i) = node.properties.iter().position(|p| p.name == key.text) else {
-                // a property that the table keeps in its JSON column is matched there
-                if m.dynamic_of(source).is_some_and(|d| d.properties.is_some()) {
-                    open.push((key.text.clone(), value));
-                    continue;
-                }
                 return Err(self.refuse_with(
                     MERGE_NODE,
                     key.span,
@@ -1917,7 +1833,6 @@ impl Resolver<'_> {
             properties.push((i, value));
         }
         let pattern = properties.len();
-        let pattern_open = open.len();
         let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
         let var = self.push(
             name,
@@ -1935,19 +1850,12 @@ impl Resolver<'_> {
             var,
             (&node.properties, &node.table),
             &mut properties,
-            (
-                &mut open,
-                m.dynamic_of(source).is_some_and(|d| d.properties.is_some()),
-            ),
             &mut seen,
         )?;
         let new = NewNode {
             var,
             source,
             properties,
-            open,
-            pattern_open,
-            kind,
             span: np.span,
         };
         let on_match = self.merge_on_match(MERGE_NODE, c, var)?;
@@ -2001,13 +1909,6 @@ impl Resolver<'_> {
                 "a foreign key relationship holds no property, so ON CREATE SET and ON MATCH SET have nothing to write: use an edge table, or leave them out",
             ));
         }
-        if !rel.open.is_empty() {
-            return Err(self.refuse(
-                MERGE_REL,
-                rp.span,
-                "MERGE of an open relationship finds it by its ends and its type: write its properties in ON CREATE SET, as in MERGE (a)-[r:KNOWS]->(b) ON CREATE SET r.since = $since",
-            ));
-        }
         let pattern = rel.properties.len();
         let mut seen: BTreeSet<&str> = rp
             .properties
@@ -2024,7 +1925,6 @@ impl Resolver<'_> {
             rel.var,
             (&source.properties, table),
             &mut rel.properties,
-            (&mut rel.open, opens_properties(m, rel.source)),
             &mut seen,
         )?;
         let on_match = self.merge_on_match(MERGE_REL, c, rel.var)?;
@@ -2049,14 +1949,12 @@ impl Resolver<'_> {
         var: VarId,
         (mapped, table): (&[Property], &str),
         properties: &mut Vec<(usize, Expr)>,
-        (open, dynamic): (&mut Vec<(String, Expr)>, bool),
         seen: &mut BTreeSet<&'x str>,
     ) -> Result<(), Error> {
         // what the new row holds, property by property, as `ON CREATE SET` reads it
         let mut holds: BTreeMap<String, Expr> = properties
             .iter()
             .map(|(i, value)| (mapped[*i].name.clone(), value.clone()))
-            .chain(open.iter().cloned())
             .collect();
         for item in &c.on_create {
             let ast::SetItem::Property {
@@ -2103,19 +2001,6 @@ impl Resolver<'_> {
                 return Err(self.refuse(feature, *span, MERGE_READS_FIX));
             }
             let Some(i) = mapped.iter().position(|p| p.name == key.text) else {
-                // a property that the table keeps in its JSON column goes there, as in the pattern
-                if dynamic && !seen.insert(key.text.as_str()) {
-                    return Err(self.refuse(
-                        feature,
-                        key.span,
-                        "ON CREATE SET writes a property that the pattern or an earlier item gives: write each property once",
-                    ));
-                }
-                if dynamic && value != Expr::Null {
-                    holds.insert(key.text.clone(), value.clone());
-                    open.push((key.text.clone(), value));
-                    continue;
-                }
                 if value != Expr::Null {
                     return Err(self.refuse_with(
                         feature,
@@ -2251,7 +2136,7 @@ impl Resolver<'_> {
                 )),
             };
         }
-        let (source, kind) = self.written_source(np, CREATE_NODE)?;
+        let source = self.written_source(np, CREATE_NODE)?;
         let entries = match &np.properties {
             None => &[][..],
             Some(ast::Properties::Map(entries)) => entries.as_slice(),
@@ -2265,8 +2150,6 @@ impl Resolver<'_> {
         };
         let m: &Mapping = self.m;
         let node = &m.nodes[source];
-        let mut open = Vec::new();
-        let opens = m.dynamic_of(source).is_some_and(|d| d.properties.is_some());
         let properties = self.created_properties(
             CREATE_NODE,
             entries,
@@ -2275,7 +2158,6 @@ impl Resolver<'_> {
             np.variable.as_ref(),
             (nodes, relationships),
             false,
-            opens.then_some(&mut open),
         )?;
         let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
         let var = self.push(
@@ -2292,9 +2174,6 @@ impl Resolver<'_> {
             var,
             source,
             properties,
-            pattern_open: open.len(),
-            open,
-            kind,
             span: np.span,
         });
         Ok(var)
@@ -2451,8 +2330,6 @@ impl Resolver<'_> {
         let r = &m.relationships[source];
         let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
             &r.origin;
-        let mut open: Vec<(String, Expr)> = Vec::new();
-        let dynamic = opens_properties(m, source);
         let properties = self.created_properties(
             feature,
             entries,
@@ -2461,7 +2338,6 @@ impl Resolver<'_> {
             rp.variable.as_ref(),
             (nodes, relationships),
             merging,
-            dynamic.then_some(&mut open),
         )?;
         if matches!(r.origin, RelationshipOrigin::ForeignKey { .. }) && !properties.is_empty() {
             return Err(self.refuse(
@@ -2489,7 +2365,6 @@ impl Resolver<'_> {
             from,
             to,
             properties,
-            open,
             span: rp.span,
         })
     }
@@ -2506,7 +2381,6 @@ impl Resolver<'_> {
         variable: Option<&ast::Name>,
         clause: (&[NewNode], &[NewRel]),
         merging: bool,
-        mut open: Option<&mut Vec<(String, Expr)>>,
     ) -> Result<Vec<(usize, Expr)>, Error> {
         let mut properties = Vec::new();
         let mut seen = BTreeSet::new();
@@ -2532,16 +2406,13 @@ impl Resolver<'_> {
                     }
                 }
                 Some(i) => properties.push((i, value)),
-                None => match open.as_deref_mut() {
-                    Some(open) => open.push((key.text.clone(), value)),
-                    None => {
-                        return Err(self.refuse_with(
-                            feature,
-                            key.span,
-                            no_column(self.m, self.tree, table, &key.text),
-                        ));
-                    }
-                },
+                None => {
+                    return Err(self.refuse_with(
+                        feature,
+                        key.span,
+                        no_column(self.m, self.tree, table, &key.text),
+                    ));
+                }
             }
         }
         Ok(properties)
@@ -2675,11 +2546,7 @@ impl Resolver<'_> {
 
     /// The one node source whose labels are exactly the labels written, for the write
     /// `feature`.
-    fn written_source(
-        &self,
-        np: &ast::NodePattern,
-        feature: &'static str,
-    ) -> Result<(usize, Option<String>), Error> {
+    fn written_source(&self, np: &ast::NodePattern, feature: &'static str) -> Result<usize, Error> {
         let written: BTreeSet<&str> = np.labels.iter().map(|l| l.text.as_str()).collect();
         let m: &Mapping = self.m;
         let set = |i: usize| labels_of(m, i);
@@ -2701,7 +2568,7 @@ impl Resolver<'_> {
             .filter(|&i| set(i) == written)
             .collect();
         let fix = match exact.as_slice() {
-            [one] if !written.is_empty() => return Ok((*one, None)),
+            [one] if !written.is_empty() => return Ok(*one),
             [_, _, ..] => format!(
                 "the tables {} all have the labels {}: insert into the one you mean in SQL",
                 exact
@@ -2730,45 +2597,7 @@ impl Resolver<'_> {
                     .copied()
                     .filter(|&i| written.is_subset(&set(i)))
                     .collect();
-                let open: Vec<usize> = every
-                    .iter()
-                    .copied()
-                    .filter(|&i| self.m.dynamic_of(i).is_some_and(|d| d.label.is_some()))
-                    .collect();
-                if wider.is_empty() && !open.is_empty() {
-                    // a label the mapping does not list goes into the label column of the
-                    // table that has one: the listed labels written are the table's, and one
-                    // more is the row's kind
-                    let kinds: Vec<(usize, Vec<&str>)> = open
-                        .iter()
-                        .map(|&i| {
-                            let have = set(i);
-                            (i, written.difference(&have).copied().collect())
-                        })
-                        .collect();
-                    match kinds.as_slice() {
-                        [(i, extra)] if extra.len() == 1 => {
-                            return Ok((*i, Some(extra[0].to_owned())));
-                        }
-                        [(i, extra)] => {
-                            let t = &self.m.nodes[*i].table;
-                            format!(
-                                "the table {t} keeps one label in a column, and the pattern writes {} labels the mapping does not list ({}): write one of them, with the labels of the mapping ({})",
-                                extra.len(),
-                                extra.join(", "),
-                                listed(&[*i])
-                            )
-                        }
-                        _ => format!(
-                            "more than one table takes its label from a column ({}), so the table for the label cannot be told: insert the row in SQL",
-                            kinds
-                                .iter()
-                                .map(|(i, _)| self.m.nodes[*i].table.as_str())
-                                .collect::<Vec<_>>()
-                                .join(" and ")
-                        ),
-                    }
-                } else if wider.is_empty() {
+                if wider.is_empty() {
                     let there = if every.is_empty() {
                         String::new()
                     } else {
@@ -2828,7 +2657,7 @@ impl Resolver<'_> {
     fn label_sources(&mut self, labels: &[ast::Name]) -> BTreeSet<usize> {
         let mut out: Option<BTreeSet<usize>> = None;
         for l in labels {
-            let set: BTreeSet<usize> = self.m.sources_reading(&l.text).collect();
+            let set: BTreeSet<usize> = self.m.sources_of(&l.text).collect();
             if set.is_empty() {
                 let hint = self
                     .m
@@ -3245,7 +3074,6 @@ impl Resolver<'_> {
         let mut labels: Labels = BTreeMap::new();
         let mut fresh: Vec<(VarId, Span)> = Vec::new();
         let mut maps: Vec<(VarId, &ast::Properties)> = Vec::new();
-        let mut written: Vec<(VarId, Vec<String>)> = Vec::new();
         let mut paths = Vec::new();
         for p in patterns {
             let start = self.node(&p.start, predicate, &mut labels, &mut fresh);
@@ -3263,10 +3091,6 @@ impl Resolver<'_> {
                 }
                 other => other?,
             };
-            written.push((
-                start,
-                p.start.labels.iter().map(|l| l.text.clone()).collect(),
-            ));
             if let Some(props) = &p.start.properties {
                 maps.push((start, props));
             }
@@ -3285,7 +3109,6 @@ impl Resolver<'_> {
                 }
                 let choices = self.choices(rp)?;
                 let node = self.node(np, predicate, &mut labels, &mut fresh)?;
-                written.push((node, np.labels.iter().map(|l| l.text.clone()).collect()));
                 if let Some(props) = &np.properties {
                     maps.push((node, props));
                 }
@@ -3390,35 +3213,6 @@ impl Resolver<'_> {
             }
         }
         let mut filter = Vec::new();
-        // a label that a table gives in a column is a test of that column
-        for (v, names) in written {
-            let VarKind::Node { labels: sources } = &self.vars[v].kind else {
-                continue;
-            };
-            for name in names {
-                let open = sources.iter().any(|&i| {
-                    self.m.dynamic_of(i).is_some_and(|d| d.label.is_some())
-                        && !self.m.nodes[i].labels.contains(&name)
-                });
-                let fixed = sources.iter().any(|&i| {
-                    self.m.dynamic_of(i).is_some_and(|d| d.label.is_some())
-                        && self.m.nodes[i].labels.contains(&name)
-                });
-                if open && fixed {
-                    return Err(self.refuse_with(
-                        "read.match.multi_label",
-                        Span::default(),
-                        format!("the label {name} is a fixed label of one table and a dynamic label of another: match the tables in separate statements, or give them different fixed labels"),
-                    ));
-                }
-                if open {
-                    filter.push(Expr::Call(
-                        Func::HasLabel,
-                        vec![Expr::Var(v), Expr::Str(name)],
-                    ));
-                }
-            }
-        }
         for (v, props) in maps {
             match props {
                 ast::Properties::Parameter(p) => {
@@ -3736,12 +3530,6 @@ impl Resolver<'_> {
         }
     }
 
-    /// Whether a node variable may stand for a table with a `DYNAMIC PROPERTIES` column, which
-    /// holds the properties that the mapping does not list.
-    fn reads_open(&self, v: VarId) -> bool {
-        open_node(self.m, &self.vars, v)
-    }
-
     /// The notice for a relationship type that the mapping does not have.
     fn unknown_type(&self, name: &str) -> Notice {
         // bounded, so that a large schema does not give a huge notice
@@ -3787,7 +3575,6 @@ impl Resolver<'_> {
         if properties(self.m, &self.vars, v)
             .iter()
             .any(|(n, _)| n == name)
-            || self.reads_open(v)
         {
             Expr::Prop(v, name.to_string())
         } else {
@@ -4103,11 +3890,8 @@ impl Resolver<'_> {
                     {
                         return Err(self.refuse("ext.call_subquery", span, "return matching scalar types or nodes from the same single table in every part"));
                     }
-                    // A stored or dynamic value can come from any branch, not just the first.
+                    // A stored value can come from any branch, not just the first.
                     self.vars[first].stored |= v.stored;
-                    if self.dynamic_vars.contains(&item.var) {
-                        self.dynamic_vars.insert(first);
-                    }
                     if self.mixed_vars.contains(&item.var) {
                         self.mixed_vars.insert(first);
                     }
@@ -4433,9 +4217,6 @@ impl Resolver<'_> {
             self.vars[var].vector = vector(&self.vars, self.m, &expr);
             self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
             self.vars[var].stored = stored(self.m, &self.vars, &expr);
-            if self.carries_dynamic(&expr) {
-                self.dynamic_vars.insert(var);
-            }
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
             }
@@ -4634,9 +4415,6 @@ impl Resolver<'_> {
                             self.vars[h].vector = self.vars[v].vector;
                             self.vars[h].open_key = self.vars[v].open_key;
                             self.vars[h].stored = self.vars[v].stored;
-                            if self.dynamic_vars.contains(&v) {
-                                self.dynamic_vars.insert(h);
-                            }
                             if self.dated_vars.contains(&v) {
                                 self.dated_vars.insert(h);
                             }
@@ -5044,10 +4822,7 @@ impl Resolver<'_> {
                             {
                                 (false, true)
                             }
-                            Some((x, _))
-                                if type_of(self.m, &self.vars, x).is_temporal()
-                                    && !self.carries_dynamic(x) =>
-                            {
+                            Some((x, _)) if type_of(self.m, &self.vars, x).is_temporal() => {
                                 (true, false)
                             }
                             _ => (temporal, other),
@@ -5316,9 +5091,6 @@ impl Resolver<'_> {
         let var = self.push(name, VarKind::Value(t), hidden);
         self.vars[var].open_key = open;
         self.vars[var].stored = stored(self.m, &self.vars, list);
-        if self.carries_dynamic(list) {
-            self.dynamic_vars.insert(var);
-        }
         if self.dated(list) == (true, false) {
             self.dated_vars.insert(var);
         }
@@ -5770,39 +5542,10 @@ impl Resolver<'_> {
         }
     }
 
-    /// Whether `e` is a date or a datetime wherever it is not null. A dynamic property under a
-    /// name that a table declares as a date may hold anything.
+    /// Whether `e` is a date or a datetime wherever it is not null.
     fn only_dates(&self, e: &Expr) -> bool {
         // (`dated` speaks of the elements of a list too)
-        self.dated(e) == (true, false)
-            && !matches!(type_of(self.m, &self.vars, e), Type::List(_))
-            && !self.carries_dynamic(e)
-    }
-
-    fn carries_dynamic(&self, value: &Expr) -> bool {
-        !self.m.dynamic.is_empty()
-            && carries(self.m, &self.vars, value, &|x| match x {
-                Expr::Prop(v, name) => {
-                    self.may_be_dynamic(*v, name) || self.dynamic_vars.contains(v)
-                }
-                Expr::Var(v) => self.dynamic_vars.contains(v),
-                _ => false,
-            })
-    }
-
-    /// Whether `v` may be on a table that does not declare `name` and keeps dynamic properties.
-    fn may_be_dynamic(&self, v: VarId, name: &str) -> bool {
-        let lacks = |ps: &[crate::mapping::Property]| !ps.iter().any(|p| p.name == name);
-        match &self.vars[v].kind {
-            VarKind::Node { labels } => labels.iter().any(|&i| {
-                self.m.dynamic_of(i).is_some_and(|d| d.properties.is_some())
-                    && lacks(&self.m.nodes[i].properties)
-            }),
-            VarKind::Relationship { sources, .. } => sources.iter().any(|&i| {
-                opens_properties(self.m, i) && lacks(&self.m.relationships[i].properties)
-            }),
-            VarKind::Value(_) => false,
-        }
+        self.dated(e) == (true, false) && !matches!(type_of(self.m, &self.vars, e), Type::List(_))
     }
 
     /// `date(value)`, `datetime(value)`, or `localdatetime(value)`, with Neo4j's answers: null
@@ -5816,9 +5559,8 @@ impl Resolver<'_> {
         };
         match t {
             Type::Null => return Ok(Expr::Null),
-            // unchanged, unless a table may keep the name among its dynamic properties, with
-            // any value: then each row is looked at
-            _ if t == target && !self.carries_dynamic(&value) => return Ok(value),
+            // unchanged
+            _ if t == target => return Ok(value),
             // a date written in the statement or passed to it is never null: refuse it now.
             // One read from a row is looked at row by row, and null gives null
             Type::Date if to != Form::Date && matches!(value, Expr::Param(..)) => {
@@ -6905,28 +6647,20 @@ fn clause_uses(c: &Clause, v: VarId, uses: fn(&Expr, VarId) -> bool) -> bool {
             nodes,
             relationships,
         } => {
-            nodes.iter().any(|n| {
-                n.var == v
-                    || n.properties.iter().any(|(_, e)| m(e))
-                    || n.open.iter().any(|(_, e)| m(e))
-            }) || relationships.iter().any(|r| {
-                r.from == v
-                    || r.to == v
-                    || r.properties.iter().any(|(_, e)| m(e))
-                    || r.open.iter().any(|(_, e)| m(e))
-            })
+            nodes
+                .iter()
+                .any(|n| n.var == v || n.properties.iter().any(|(_, e)| m(e)))
+                || relationships
+                    .iter()
+                    .any(|r| r.from == v || r.to == v || r.properties.iter().any(|(_, e)| m(e)))
         }
         Clause::Merge { node, on_match, .. } => {
-            node.var == v
-                || node.properties.iter().any(|(_, e)| m(e))
-                || node.open.iter().any(|(_, e)| m(e))
-                || set(on_match)
+            node.var == v || node.properties.iter().any(|(_, e)| m(e)) || set(on_match)
         }
         Clause::MergeRelationship { rel, on_match, .. } => {
             rel.from == v
                 || rel.to == v
                 || rel.properties.iter().any(|(_, e)| m(e))
-                || rel.open.iter().any(|(_, e)| m(e))
                 || set(on_match)
         }
         Clause::Set(ops) => set(ops),

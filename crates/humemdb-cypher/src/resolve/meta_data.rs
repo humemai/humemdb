@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Clause, Expr, Resolver, Type, VarId, VarKind};
 use crate::Error;
 use crate::mapping::{Property, ValueType, json_strings};
-use crate::render::quote;
 use crate::syntax::ast;
 
 /// The rows of the procedure, and the variables that `YIELD` binds to their columns.
@@ -144,7 +143,6 @@ impl Resolver<'_> {
             Some(a) => self.meta_config(a)?,
             None => None,
         };
-        self.names_in_the_mapping(c)?;
         if c.yields.is_empty() {
             return Err(self.refuse(FEATURE, c.span, YIELD_FIX));
         }
@@ -222,42 +220,6 @@ impl Resolver<'_> {
             }
             _ => Err(self.refuse(FEATURE, e.span, CONFIG_FIX)),
         }
-    }
-
-    /// Refuses a graph that keeps labels, types, or property names in its rows.
-    fn names_in_the_mapping(&self, c: &ast::Call) -> Result<(), Error> {
-        let Some((table, columns)) = self
-            .m
-            .dynamic
-            .iter()
-            .find(|(_, d)| d.label.is_some() || d.properties.is_some())
-        else {
-            return Ok(());
-        };
-        let (clause, column, read) = match (&columns.label, &columns.properties) {
-            (Some(column), _) => (
-                "DYNAMIC LABEL",
-                column,
-                format!("SELECT DISTINCT {} FROM {}", quote(column), quote(table)),
-            ),
-            (None, Some(column)) => (
-                "DYNAMIC PROPERTIES",
-                column,
-                format!(
-                    "SELECT DISTINCT j.key FROM {} AS t, json_each(t.{}) AS j",
-                    quote(table),
-                    quote(column)
-                ),
-            ),
-            (None, None) => return Ok(()),
-        };
-        Err(self.refuse_with(
-            FEATURE,
-            c.span,
-            format!(
-                "apoc.meta.data lists names from the mapping, and the table {table} keeps names in its column {column} ({clause}): read them with {read}"
-            ),
-        ))
     }
 
     fn meta_rows(&self) -> String {

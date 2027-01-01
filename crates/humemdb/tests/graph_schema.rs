@@ -2,7 +2,8 @@
 //! TABLE`, and the Neo4j constraints compile to the tables, their foreign keys, the traversal
 //! indexes of #510, and the record of the mapping, in one transaction.
 
-use humemdb::{Database, Error, Value};
+use humemdb::{Database, Error, Mapping, Options, Value};
+use humemdb_cypher::mapping::{NodeSource, Property, ValueType};
 
 fn db() -> Database {
     Database::open_in_memory().unwrap()
@@ -64,6 +65,15 @@ fn count(db: &Database, sql: &str) -> i64 {
         Value::Integer(i) => i,
         ref other => panic!("{other:?}"),
     }
+}
+
+/// The declarations of the graph as the record holds them, one element for each table.
+fn declarations(db: &Database) -> String {
+    texts(
+        db,
+        "SELECT sql FROM humemdb_objects WHERE kind = 'GRAPH TABLE' ORDER BY name",
+    )
+    .join("; ")
 }
 
 fn schema_dump(db: &Database) -> Vec<String> {
@@ -133,13 +143,13 @@ fn a_script_of_graph_statements_makes_tables_keys_indexes_and_the_mapping() {
         .cypher("MATCH (p:person) RETURN p.born AS b", &[])
         .unwrap();
     assert_eq!(born.to_values(), [vec![Value::Text("1815-12-10".into())]]);
-    // the mapping read back names every label and type
-    let graph = db.property_graph().unwrap();
+    // the record declares every label and type
+    let graph = declarations(&db);
     for want in [
-        "person",
-        "city",
-        "lives_in",
-        "knows",
+        "person KEY",
+        "city KEY",
+        "lives_in KEY",
+        "knows KEY",
         "CAST(born AS DATE) AS born",
     ] {
         assert!(graph.contains(want), "{want}: {graph}");
@@ -205,7 +215,7 @@ fn every_type_has_a_sqlite_column_and_a_property_type() {
     ] {
         assert!(sql.contains(want), "{want}: {sql}");
     }
-    let graph = db.property_graph().unwrap();
+    let graph = declarations(&db);
     for want in [
         "CAST(e AS DATE) AS e",
         "CAST(f AS TIMESTAMP) AS f",
@@ -295,11 +305,7 @@ fn alter_table_adds_drops_and_renames_a_property_and_keeps_the_mapping() {
         .unwrap()
         .to_values();
     assert_eq!(r, [vec![Value::Integer(40)]]);
-    assert!(
-        db.property_graph()
-            .unwrap()
-            .contains("CAST(joined AS DATE) AS joined")
-    );
+    assert!(declarations(&db).contains("CAST(joined AS DATE) AS joined"));
     db.cypher("ALTER TABLE person RENAME age TO years", &[])
         .unwrap();
     let r = db
@@ -321,7 +327,7 @@ fn alter_table_adds_drops_and_renames_a_property_and_keeps_the_mapping() {
         .unwrap();
     db.cypher("ALTER TABLE lives_in RENAME note TO remark", &[])
         .unwrap();
-    assert!(db.property_graph().unwrap().contains("remark"));
+    assert!(declarations(&db).contains("remark"));
     // SQL entry points take the graph form for a declared table, and SQLite's own form too
     db.execute("ALTER TABLE person ADD COLUMN nick TEXT", &[])
         .unwrap();
@@ -632,9 +638,9 @@ fn a_uniqueness_constraint_on_an_undeclared_label_allows_null_and_gets_a_made_ke
     // the property is a property, the made key is not
     let r = db.cypher("MATCH (u:User {email: 'a@x'}) RETURN u.email AS e", &[]);
     assert!(r.is_ok());
-    let graph = db.property_graph().unwrap();
+    let graph = declarations(&db);
     assert!(
-        !graph.contains("humemdb_id") || graph.contains("KEY (humemdb_id)"),
+        graph.contains("KEY (humemdb_id) PROPERTIES (email)"),
         "{graph}"
     );
     // the constraint is a Cypher constraint: DROP CONSTRAINT works on it
@@ -904,7 +910,7 @@ fn a_write_with_an_undeclared_relationship_type_names_the_rel_table() {
 }
 
 #[test]
-fn a_stored_graph_survives_close_and_open() {
+fn a_declared_graph_survives_close_and_open() {
     let dir = std::env::temp_dir().join(format!("humemdb-hdb511-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("g.db");
@@ -936,13 +942,13 @@ fn a_stored_graph_survives_close_and_open() {
         .unwrap()
         .to_values();
     assert_eq!(r, [vec![Value::Text("Ada".into()), Value::Integer(1)]]);
-    let graph = db.property_graph().unwrap();
+    let graph = declarations(&db);
     for want in [
-        "person",
-        "city",
-        "lives_in",
-        "knows",
-        "Tag",
+        "person KEY",
+        "city KEY",
+        "lives_in KEY",
+        "knows KEY",
+        "Tag KEY",
         "CAST(born AS DATE) AS born",
     ] {
         assert!(graph.contains(want), "{want}: {graph}");
@@ -964,27 +970,28 @@ fn a_stored_graph_survives_close_and_open() {
 }
 
 #[test]
-fn explain_and_a_user_graph_coexist_with_declared_tables() {
+fn explain_and_a_table_of_the_user_coexist_with_declared_tables() {
     let db = db();
     db.execute_batch(SCHEMA).unwrap();
+    // a table of the user's does not lose the declared tables or their indexes
     db.execute(
         "CREATE TABLE plain(id INTEGER PRIMARY KEY, label TEXT)",
         &[],
     )
     .unwrap();
-    // a graph of the user on top does not lose the declared tables or their indexes
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (plain LABEL Plain)",
-        &[],
-    )
-    .unwrap();
-    assert!(db.property_graph().unwrap().contains("lives_in"));
+    let r = db
+        .cypher(
+            "MATCH (:person)-[:lives_in]->(c:city), (x:plain) RETURN c.id",
+            &[],
+        )
+        .unwrap();
+    assert!(r.notices.is_empty(), "{:?}", r.notices);
     let p = plan(&db, "SELECT * FROM lives_in WHERE dst = 1");
     assert!(p.contains("humemdb_traversal_"), "{p}");
-    db.execute("DROP PROPERTY GRAPH g", &[]).unwrap();
+    db.execute("DROP TABLE plain", &[]).unwrap();
     let p = plan(&db, "SELECT * FROM knows WHERE dst = 1");
     assert!(p.contains("humemdb_traversal_"), "{p}");
-    assert!(db.property_graph().unwrap().contains("knows"));
+    assert!(declarations(&db).contains("knows KEY"));
     let explained = db
         .explain("CREATE NODE TABLE z(id INT64, PRIMARY KEY (id))", &[])
         .unwrap();
@@ -1065,25 +1072,6 @@ fn a_declared_table_that_is_gone_can_be_dropped_to_forget_it() {
 }
 
 #[test]
-fn a_table_declaration_does_not_replace_a_named_property_graph() {
-    let db = db();
-    db.execute("CREATE TABLE things(id INTEGER PRIMARY KEY)", &[])
-        .unwrap();
-    db.execute("CREATE PROPERTY GRAPH people VERTEX TABLES (things)", &[])
-        .unwrap();
-    db.cypher("CREATE NODE TABLE people(id INT64, PRIMARY KEY (id))", &[])
-        .unwrap();
-    assert_eq!(
-        count(
-            &db,
-            "SELECT count(*) FROM humemdb_objects WHERE kind = 'PROPERTY GRAPH'"
-        ),
-        1
-    );
-    assert!(db.property_graph().unwrap().contains("things"));
-}
-
-#[test]
 fn a_remake_keeps_nothing_it_cannot_and_says_so() {
     let db = db();
     db.execute_batch(SCHEMA).unwrap();
@@ -1140,14 +1128,19 @@ fn completing_a_declaration_applies_the_default() {
 
 #[test]
 fn a_relationship_ends_at_declared_node_tables_only() {
-    let db = db();
+    // a mapping declared in code keys `Tag` by `code`, which its keys do not say
+    let options = Options::with_mapping(Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["Tag".into()],
+            table: "tags".into(),
+            key: vec!["code".into()],
+            properties: Vec::new(),
+        }],
+        ..Mapping::default()
+    });
+    let db = Database::open_in_memory_with(options).unwrap();
     db.execute("CREATE TABLE tags(id INTEGER PRIMARY KEY, code TEXT)", &[])
         .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (tags KEY (code) LABEL Tag PROPERTIES (code))",
-        &[],
-    )
-    .unwrap();
     db.cypher("CREATE NODE TABLE person(id INT64, PRIMARY KEY (id))", &[])
         .unwrap();
     let e = db
@@ -1286,15 +1279,38 @@ fn a_temp_table_of_the_same_name_is_never_reached_by_a_declared_table_statement(
 
 // ---- #521: a property is the column its mapping says ----------------------------------------
 
-fn renamed() -> Database {
-    let db = db();
-    db.execute_batch(
-        "CREATE NODE TABLE person(id INT64 PRIMARY KEY, email STRING, handle STRING);
-         CREATE PROPERTY GRAPH g VERTEX TABLES
-           (person KEY (id) LABEL Person PROPERTIES (email AS handle, handle AS other));",
-    )
-    .unwrap();
+/// `person` under the label `Person`, its properties `(name, column, type)` given at open.
+fn mapped(columns: &str, properties: &[(&str, &str, ValueType)]) -> Database {
+    let options = Options::with_mapping(Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["Person".into()],
+            table: "person".into(),
+            key: vec!["id".into()],
+            properties: properties
+                .iter()
+                .map(|&(name, column, value_type)| Property {
+                    name: name.into(),
+                    column: column.into(),
+                    value_type,
+                })
+                .collect(),
+        }],
+        ..Mapping::default()
+    });
+    let db = Database::open_in_memory_with(options).unwrap();
+    db.execute_batch(&format!("CREATE TABLE person({columns})"))
+        .unwrap();
     db
+}
+
+fn renamed() -> Database {
+    mapped(
+        "id INTEGER PRIMARY KEY, email TEXT, handle TEXT NOT NULL",
+        &[
+            ("handle", "email", ValueType::String),
+            ("other", "handle", ValueType::String),
+        ],
+    )
 }
 
 fn unique_columns(db: &Database) -> Vec<String> {
@@ -1323,22 +1339,19 @@ fn a_uniqueness_constraint_on_a_renamed_property_indexes_the_mapped_column() {
 #[test]
 fn a_node_key_and_not_null_on_a_renamed_property_use_the_mapped_column() {
     let db = renamed();
+    // `other` is the column `handle`, which holds no NULL
     db.cypher(
         "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.other IS NODE KEY",
         &[],
     )
     .unwrap();
     assert_eq!(unique_columns(&db), ["handle"]);
-    // NOT NULL landed on the column `handle`, not on `email`
-    let sql = sql_of(&db, "person");
-    assert!(sql.contains("\"handle\" TEXT NOT NULL"), "{sql}");
-    assert!(!sql.contains("\"email\" TEXT NOT NULL"), "{sql}");
-    db.cypher(
+    // `handle` is the column `email`, which may hold NULL, and SQLite cannot change that in place
+    let e = cypher_error(
+        &db,
         "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.handle IS NOT NULL",
-        &[],
-    )
-    .unwrap();
-    assert!(sql_of(&db, "person").contains("\"email\" TEXT NOT NULL"));
+    );
+    assert!(e.contains("Person.handle may hold NULL"), "{e}");
 }
 
 #[test]
@@ -1349,11 +1362,7 @@ fn a_property_the_mapping_lacks_is_refused_with_the_fix() {
         &db,
         "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.email IS UNIQUE",
     );
-    assert!(e.contains("no property email in its mapping"), "{e}");
-    assert!(
-        e.contains("column email exists") || e.contains("ALTER TABLE Person ADD email"),
-        "{e}"
-    );
+    assert!(e.contains("no property email"), "{e}");
     assert!(unique_columns(&db).is_empty());
 }
 
@@ -1371,19 +1380,19 @@ fn an_index_on_a_renamed_property_is_on_the_mapped_column() {
 
 #[test]
 fn a_type_constraint_on_a_mapped_property_checks_the_mapped_type() {
-    let db = db();
-    db.execute_batch(
-        "CREATE NODE TABLE person(id INT64 PRIMARY KEY, stamp STRING);
-         CREATE PROPERTY GRAPH g VERTEX TABLES
-           (person KEY (id) LABEL Person PROPERTIES (CAST (stamp AS DATE) AS born));",
-    )
-    .unwrap();
+    let db = mapped(
+        "id INTEGER PRIMARY KEY, stamp TEXT",
+        &[("born", "stamp", ValueType::Date)],
+    );
     // the column is TEXT, the property is a DATE
     let e = cypher_error(
         &db,
         "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.born IS :: STRING",
     );
-    assert!(e.contains("as Date and the statement says STRING"), "{e}");
+    assert!(
+        e.contains("Date") && e.contains("the constraint says STRING"),
+        "{e}"
+    );
     db.cypher(
         "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.born IS :: DATE",
         &[],
@@ -1393,18 +1402,30 @@ fn a_type_constraint_on_a_mapped_property_checks_the_mapped_type() {
 
 #[test]
 fn a_column_that_exists_but_is_not_mapped_is_not_told_to_be_added() {
-    let db = renamed();
+    let path = std::env::temp_dir().join(format!("humemdb-hdb521-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    Database::open(&path)
+        .unwrap()
+        .execute_batch("CREATE NODE TABLE Person(id INT64 PRIMARY KEY)")
+        .unwrap();
+    // a column added behind HumemDB's back is not a property of the declared table
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("ALTER TABLE Person ADD COLUMN email TEXT")
+        .unwrap();
+    let db = Database::open(&path).unwrap();
     let e = cypher_error(
         &db,
         "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.email IS UNIQUE",
     );
     assert!(e.contains("column email exists"), "{e}");
-    assert!(e.contains("CREATE PROPERTY GRAPH"), "{e}");
-    assert!(!e.contains("ALTER TABLE Person ADD email"), "{e}");
+    assert!(!e.contains("add it first"), "{e}");
     // a column that is truly missing is still told to be added
     let e = cypher_error(
         &db,
         "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.age IS UNIQUE",
     );
     assert!(e.contains("ALTER TABLE Person ADD age"), "{e}");
+    drop(db);
+    std::fs::remove_file(path).unwrap();
 }

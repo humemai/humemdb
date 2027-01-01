@@ -2,7 +2,10 @@
 //! from the carried nodes only, not from every node of the table: the same rows in the same order
 //! as the walk from everywhere, the bounded form, and a plain walk in Rust.
 
-use humemdb::{Database, Value};
+use humemdb::{Database, Options, Value};
+use humemdb_cypher::mapping::{
+    End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
 use humemdb_cypher::plan::read_patterns_whole;
 use rusqlite::Connection;
 
@@ -35,21 +38,129 @@ CREATE TABLE on_comment(src INTEGER PRIMARY KEY REFERENCES comment(id), dst INTE
 CREATE INDEX knows_src ON knows(src); CREATE INDEX knows_dst ON knows(dst);
 CREATE INDEX wrote_post_dst ON wrote_post(dst); CREATE INDEX wrote_comment_dst ON wrote_comment(dst);
 CREATE INDEX on_post_dst ON on_post(dst); CREATE INDEX on_comment_dst ON on_comment(dst);
-CREATE PROPERTY GRAPH g
-  VERTEX TABLES (person, post LABEL post LABEL message, comment LABEL comment LABEL message)
-  EDGE TABLES (
-    knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id),
-    wrote_post SOURCE KEY (src) REFERENCES post (id) DESTINATION KEY (dst) REFERENCES person (id) LABEL has_creator,
-    wrote_comment SOURCE KEY (src) REFERENCES comment (id) DESTINATION KEY (dst) REFERENCES person (id) LABEL has_creator,
-    on_post SOURCE KEY (src) REFERENCES comment (id) DESTINATION KEY (dst) REFERENCES post (id) LABEL reply_of,
-    on_comment SOURCE KEY (src) REFERENCES comment (id) DESTINATION KEY (dst) REFERENCES comment (id) LABEL reply_of);
 ";
+
+/// A relationship of [`mapping`]: `(type, table, [column of the start, node table there],
+/// [column of the end, node table there])`.
+type Edge<'a> = (&'a str, &'a str, [&'a str; 2], [&'a str; 2]);
+
+/// The mapping of the tables at `path` that gives `nodes`, as `(table, labels)`, and `edges`: a
+/// node table with several labels, and a relationship that no key of its table says, which only a
+/// mapping given at open can express. Each column is a property of its table.
+fn mapping(path: &std::path::Path, nodes: &[(&str, &[&str])], edges: &[Edge]) -> Mapping {
+    let db = Connection::open(path).unwrap();
+    // the columns of a table: name, declared type, and place in the primary key
+    let columns = |table: &str| -> Vec<(String, String, i64)> {
+        db.prepare("SELECT name, type, pk FROM pragma_table_info(?1)")
+            .unwrap()
+            .query_map([table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let properties = |table: &str| -> Vec<Property> {
+        columns(table)
+            .into_iter()
+            .map(|(name, declared, _)| Property {
+                column: name.clone(),
+                value_type: ValueType::from_declared(&declared),
+                name,
+            })
+            .collect()
+    };
+    let key = |table: &str| -> Vec<String> {
+        let mut key: Vec<_> = columns(table).into_iter().filter(|c| c.2 > 0).collect();
+        key.sort_by_key(|c| c.2);
+        key.into_iter().map(|c| c.0).collect()
+    };
+    let enforced = |table: &str, end: [&str; 2]| -> bool {
+        let sql = "SELECT count(*) FROM pragma_foreign_key_list(?1) \
+                   WHERE \"from\" = ?2 AND \"table\" = ?3";
+        let found: i64 = db
+            .query_row(sql, [table, end[0], end[1]], |r| r.get(0))
+            .unwrap();
+        found > 0
+    };
+    let end = |[column, table]: [&str; 2]| End {
+        table: table.into(),
+        columns: vec![column.into()],
+        referenced: key(table),
+    };
+    Mapping {
+        nodes: nodes
+            .iter()
+            .map(|(table, labels)| NodeSource {
+                labels: labels.iter().map(|l| (*l).into()).collect(),
+                table: (*table).into(),
+                key: key(table),
+                properties: properties(table),
+            })
+            .collect(),
+        relationships: edges
+            .iter()
+            .map(|&(rel_type, table, from, to)| {
+                // a column of a node table that refers from its own row
+                let own = from[1] == table && key(table) == [from[0]];
+                RelationshipSource {
+                    rel_type: rel_type.into(),
+                    origin: if own {
+                        RelationshipOrigin::ForeignKey {
+                            table: table.into(),
+                        }
+                    } else {
+                        RelationshipOrigin::Table {
+                            table: table.into(),
+                            key: key(table),
+                        }
+                    },
+                    from: end(from),
+                    to: end(to),
+                    properties: if own { Vec::new() } else { properties(table) },
+                    enforced: (own || enforced(table, from)) && enforced(table, to),
+                }
+            })
+            .collect(),
+        ..Mapping::default()
+    }
+}
+
+const NODES: &[(&str, &[&str])] = &[
+    ("person", &["person"]),
+    ("post", &["post", "message"]),
+    ("comment", &["comment", "message"]),
+];
+const EDGES: &[Edge] = &[
+    ("knows", "knows", ["src", "person"], ["dst", "person"]),
+    (
+        "has_creator",
+        "wrote_post",
+        ["src", "post"],
+        ["dst", "person"],
+    ),
+    (
+        "has_creator",
+        "wrote_comment",
+        ["src", "comment"],
+        ["dst", "person"],
+    ),
+    ("reply_of", "on_post", ["src", "comment"], ["dst", "post"]),
+    (
+        "reply_of",
+        "on_comment",
+        ["src", "comment"],
+        ["dst", "comment"],
+    ),
+];
 
 fn open(name: &str) -> (Database, std::path::PathBuf) {
     let path = std::env::temp_dir().join(format!("humemdb-carried-{}-{name}", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let db = Database::open(&path).unwrap();
-    db.execute_batch(SCHEMA).unwrap();
+    Database::open(&path)
+        .unwrap()
+        .execute_batch(SCHEMA)
+        .unwrap();
+    let options = Options::with_mapping(mapping(&path, NODES, EDGES));
+    let db = Database::open_with(&path, options).unwrap();
     let mut sql = String::from("BEGIN;");
     for i in 1..=PEOPLE {
         sql += &format!("INSERT INTO person VALUES ({i});");

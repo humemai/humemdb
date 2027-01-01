@@ -35,8 +35,8 @@ import humemdb
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_BASE = os.environ.get("AUDIT_DATA", os.path.expanduser("~/build-scratch/hdb-audit-data"))
 DATA = None  # a unique subdirectory of DATA_BASE, created by main() and the only thing it deletes
-SCHEMA = "create table m(id integer primary key, a integer, b real, s text)"
-GRAPH = "CREATE PROPERTY GRAPH g VERTEX TABLES (m LABEL M)"
+# the table name is the node label as written in the Cypher of these lines; SQL reads it as `m` too
+SCHEMA = "create table M(id integer primary key, a integer, b real, s text)"
 SYNC = {"relaxed": "NORMAL", "strict": "FULL"}
 
 
@@ -619,7 +619,7 @@ def op_ddl(rec, sc):
         def run_drop(k, a):
             a.conn.execute("drop table m")
 
-        h, b = bulk(make, run_drop, 3, check=rows_of("select count(*) from sqlite_master where name='m'"))
+        h, b = bulk(make, run_drop, 3, check=rows_of("select count(*) from sqlite_master where name='M'"))
         rec.add(result("drop_table", n, h, b, "DROP TABLE of N rows"))
 
     def make(k):
@@ -639,7 +639,6 @@ def op_ddl(rec, sc):
 def op_cypher(rec, sc):
     n = sc["cypher"]
     arms = fresh_pair("cy", n)
-    arms[0].conn.execute(GRAPH)
     nxt = {"hdb": n, "sqlite3": n}
 
     def point(a, i):
@@ -771,22 +770,23 @@ def op_dates(rec, sc):
     bounds = ("2026-03-01", "2026-03-02")
     arms = [Arm(k, "date_range") for k in ("hdb", "sqlite3")]
     try:
+        # HumemDB's table is declared, so that `at` is a datetime: the same columns as the plain side's
+        tables = {
+            "hdb": "CREATE NODE TABLE Event(id INT64, at TIMESTAMPTZ, PRIMARY KEY (id))",
+            "sqlite3": "CREATE TABLE Event(id INTEGER PRIMARY KEY, at TEXT)",
+        }
         for a in arms:
-            a.conn.execute("CREATE TABLE event(id INTEGER PRIMARY KEY, at TEXT)")
+            a.conn.execute(tables[a.kind])
             a.conn.execute("CREATE INDEX event_at ON event(at)")
             a.conn.execute("INSERT INTO event VALUES (1, '2026-03-01T10:00:00+00:00')")
         db = arms[0].conn
-        db.execute(
-            "CREATE PROPERTY GRAPH g VERTEX TABLES "
-            "(event LABEL Event PROPERTIES (id, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at))"
-        )
         direct = "MATCH (e:Event) WHERE date(e.at) = $day RETURN e.id AS id"
         try:
             db.cypher(direct, day=day).single()
         except humemdb.NotSupportedError as error:
             # Only the standard-form index on this fixture, outside the clock.
             ddl = str(error).partition("run: ")[2]
-            if not ddl.startswith('CREATE INDEX "humemdb_form_event.at"'):
+            if not ddl.startswith('CREATE INDEX "humemdb_form_Event.at"'):
                 raise
             db.execute(ddl)
         size = 1
@@ -828,7 +828,6 @@ def op_point(rec, sc):
     arms = fresh_pair("point", n)
     db = arms[0].conn
     try:
-        db.execute(GRAPH)
         keys = [(i * 7919 + 1) % n for i in range(min(n, 3000))]
         if len(set(keys)) != len(keys):
             sys.exit("point: expected distinct keys")
@@ -884,7 +883,6 @@ def op_cypher2(rec, sc):
     """Cypher writes, scaling with the table and with the schema, and the cost of a new query text."""
     n = sc["cypher"]
     arms = fresh_pair("cy2", n)
-    arms[0].conn.execute(GRAPH)
     nxt = {"hdb": n, "sqlite3": n}
 
     def create_txn(a, i):
@@ -990,7 +988,6 @@ def op_cypher2(rec, sc):
         a.close()
     # the usual way to load or update a graph: a list of rows merged on the key, or matched by it
     ten = fresh_pair("um", 10000)
-    ten[0].conn.execute(GRAPH)
     # every sample writes values that differ from the ones stored: the arms count the samples
     # and add the count to each value
     upd = [(i, i + 1) for i in range(10_000)]
@@ -1090,17 +1087,15 @@ def op_cypher2(rec, sc):
     refd = []
     for k in ("hdb", "sqlite3"):
         a = Arm(k, "refd")
-        a.conn.execute("create table n(id integer primary key, v integer)")
-        a.conn.execute("create table r1(id integer primary key, nid integer references n(id))")
+        a.conn.execute("create table N(id integer primary key, v integer)")
+        a.conn.execute("create table R1(id integer primary key, nid integer references N(id))")
         a.conn.execute("create index r1_nid on r1(nid)")
-        a.conn.execute("create table r2(id integer primary key, nid integer references n(id))")
+        a.conn.execute("create table R2(id integer primary key, nid integer references N(id))")
         a.conn.execute("create index r2_nid on r2(nid)")
         with a.txn():
             a.conn.executemany("insert into n values (?,?)", [(i, i) for i in range(1000)])
             a.conn.executemany("insert into r1 values (?,?)", [(i, i) for i in range(1000)])
             a.conn.executemany("insert into r2 values (?,?)", [(i, i) for i in range(1000)])
-        if k == "hdb":
-            a.conn.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (n LABEL N, r1 LABEL R1, r2 LABEL R2)")
         refd.append(a)
     fresh = {"hdb": 0, "sqlite3": 0}
 
@@ -1140,11 +1135,10 @@ def op_cypher2(rec, sc):
         pair = []
         for k in ("hdb", "sqlite3"):
             a = Arm(k, "tk%d" % size)
-            a.conn.execute("create table t(k text primary key, v integer)")
+            a.conn.execute("create table T(k text primary key, v integer)")
             with a.txn():
                 a.conn.executemany("insert into t values (?,?)", [("k%d" % i, i) for i in range(size)])
             pair.append(a)
-        pair[0].conn.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (t LABEL T)")
 
         def mergek(a, i):
             key = "k%d" % (i * 7919 % size)
@@ -1182,7 +1176,6 @@ def op_cypher2(rec, sc):
     # schema size: does a write pay for the number of tables?
     for tables in sc["schema_tables"]:
         pair = fresh_pair("sch%d" % tables, 1000)
-        pair[0].conn.execute(GRAPH)
         for a in pair:
             with a.txn():
                 for t in range(tables):
@@ -1867,29 +1860,23 @@ def op_document(rec, sc):
         a.close()
 
 
-KNOWS = "create table knows(src integer not null references person(id), dst integer not null references person(id), since integer, primary key(src, dst))"
+KNOWS = "create table KNOWS(src integer not null references Person(id), dst integer not null references Person(id), since integer, primary key(src, dst))"
 
 
 def graph_pair(name, people):
-    """People and about five relationships each; the plain side gets the indexes that HumemDB made."""
+    """People and about five relationships each, with the same index on both sides for the way back."""
 
     def setup(a):
-        a.conn.execute("create table person(id integer primary key, name text)")
+        a.conn.execute("create table Person(id integer primary key, name text)")
         a.conn.execute(KNOWS)
+        a.conn.execute("create index knows_dst_src on knows(dst, src)")
         a.conn.executemany("insert into person values (?,?)", [(i, "p%d" % i) for i in range(people)])
         a.conn.executemany(
             "insert into knows values (?,?,1)", [(i, (i + d) % people) for i in range(people) for d in (1, 2, 3, 5, 8)]
         )
 
     arms = pair_of(name, setup)
-    hdb, base = arms
-    hdb.conn.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person) EDGE TABLES (knows SOURCE KEY (src) "
-        "REFERENCES person DESTINATION KEY (dst) REFERENCES person LABEL KNOWS)"
-    )
-    made = "select sql from sqlite_master where type in ('index','trigger') and tbl_name in ('person','knows') and sql is not null"
-    for (sql,) in hdb.conn.execute(made).fetchall():
-        base.conn.execute(sql)
+    _, base = arms
     base.conn.execute("pragma foreign_keys=on")  # HumemDB checks them; stdlib sqlite3 does not by default
     return arms
 

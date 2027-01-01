@@ -7,25 +7,16 @@ use humemdb::{Database, Value};
 fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, score REAL,
-                             nick TEXT COLLATE NOCASE, born DATE, vip BOOLEAN);
+        "CREATE NODE TABLE person(id INT64, name STRING, age INT64, score DOUBLE, nick STRING,
+                                  born DATE, vip BOOL, PRIMARY KEY (id));
          CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE knows(k INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id),
-                            dst INTEGER NOT NULL REFERENCES person(id));
+         CREATE REL TABLE knows(FROM person TO person);
+         CREATE TABLE alias(id INTEGER PRIMARY KEY, nick TEXT COLLATE NOCASE);
+         INSERT INTO alias VALUES (1, 'x'), (2, 'X'), (3, NULL);
          INSERT INTO person VALUES (1, 'Ann', 30, 30.0, 'x', '2020-01-01', 1),
              (2, 'Bob', 25, 2.5, 'X', '2021-02-03', 0), (3, 'Cid', NULL, NULL, NULL, NULL, NULL);
          INSERT INTO topic VALUES (1, 'rust'), (2, 'Ann');
          INSERT INTO knows(src, dst) VALUES (1, 2), (2, 3), (1, 3);",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g
-             VERTEX TABLES (person PROPERTIES (id, name, age, score, nick,
-                                               CAST(born AS DATE) AS born, vip),
-                            topic)
-             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                                DESTINATION KEY (dst) REFERENCES person (id))",
-        &[],
     )
     .unwrap();
     // a date is compared only where an index finds the values stored in another form
@@ -121,11 +112,11 @@ fn union_removes_the_duplicate_rows_of_the_whole_result_and_union_all_keeps_them
         ("RETURN 1 AS v UNION RETURN '1' AS v", "1; 1"),
         // a column declared NOCASE is compared as Cypher compares strings
         (
-            "MATCH (p:person) WHERE p.id < 3 RETURN p.nick AS v UNION RETURN 'x' AS v",
+            "MATCH (p:alias) WHERE p.id < 3 RETURN p.nick AS v UNION RETURN 'x' AS v",
             "X; x",
         ),
         (
-            "RETURN 'x' AS v UNION MATCH (p:person) WHERE p.id < 3 RETURN p.nick AS v",
+            "RETURN 'x' AS v UNION MATCH (p:alias) WHERE p.id < 3 RETURN p.nick AS v",
             "X; x",
         ),
         (
@@ -433,30 +424,6 @@ fn what_is_refused_names_the_fix() {
     }
 }
 
-/// A `DYNAMIC PROPERTIES` column gives a property as JSON text, where 1 and 1.0, and null and a missing key, are
-/// written in two ways.
-#[test]
-fn union_of_dynamic_properties_compares_the_values() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE A(id INTEGER PRIMARY KEY, props TEXT); CREATE TABLE B(id INTEGER PRIMARY KEY, props TEXT);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (A PROPERTIES (id) DYNAMIC PROPERTIES (props), B PROPERTIES (id) DYNAMIC PROPERTIES (props))",
-    )
-    .unwrap();
-    db.cypher(
-        "CREATE (:A {k: 'a', v: 1}), (:A {k: 'b', v: 'x'}), (:A {k: 'c', v: true}), (:A {k: 'd'}),
-                (:B {v: 1.0}), (:B {v: 'x'}), (:B {v: 1.5}), (:B {v: '1'}), (:B {k: 'e'})",
-        &[],
-    )
-    .unwrap();
-    let q = "MATCH (a:A) RETURN a.v AS v UNION MATCH (b:B) RETURN b.v AS v";
-    let mut got: Vec<String> = run(&db, q, &[]).1.iter().map(|r| cell(&r[0])).collect();
-    got.sort();
-    // 1 or 1.0, whichever row the group keeps
-    let one = got.iter().filter(|v| *v == "1" || *v == "1.0").count();
-    assert_eq!((got.len(), one), (6, 2), "{got:?}");
-}
-
 /// The read has no form for the DuckDB copy, so it runs on SQLite.
 #[cfg(feature = "analytics")]
 #[test]
@@ -517,14 +484,17 @@ fn a_leading_call_exports_only_its_return_and_preserves_rows() {
 #[test]
 fn a_leading_call_keeps_node_identity_through_union_and_an_outer_filter() {
     let db = Database::open_in_memory().unwrap();
+    for (property, ty) in [
+        ("name_key", "STRING"),
+        ("type", "STRING"),
+        ("merged_into", "INTEGER"),
+    ] {
+        let q = format!("CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.{property} IS :: {ty}");
+        db.cypher(&q, &[]).unwrap();
+    }
     db.execute_batch(
-        "CREATE TABLE Entity(id INTEGER PRIMARY KEY, name_key TEXT, type TEXT, merged_into INTEGER);
-         INSERT INTO Entity VALUES (1,'ana','person',NULL), (2,'ana','person',NULL),
-             (3,'ava','person',9), (4,'ada','other',NULL);",
-    ).unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (Entity PROPERTIES (name_key, type, merged_into))",
-        &[],
+        "INSERT INTO Entity(name_key, type, merged_into) VALUES ('ana','person',NULL),
+             ('ana','person',NULL), ('ava','person',9), ('ada','other',NULL);",
     )
     .unwrap();
     let (columns, rows) = run(
@@ -542,7 +512,7 @@ fn a_leading_call_keeps_node_identity_through_union_and_an_outer_filter() {
         ],
     );
     assert_eq!(columns, ["e"]);
-    // Both branches find both people. The key is hidden from the returned properties.
+    // Both branches find both people. The key that HumemDB made is no property.
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], rows[1]);
 }

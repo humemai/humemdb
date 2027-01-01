@@ -67,18 +67,12 @@ fn read(db: &Database, query: &str, params: &[(&str, Value)]) -> Vec<Vec<Json>> 
 fn a_map_without_its_embedding_in_a_collected_list() {
     let db = file("971");
     db.execute_batch(
-        "CREATE TABLE Entity(id TEXT PRIMARY KEY, name TEXT, embedding TEXT, created_at TEXT);
-         CREATE TABLE Preference(id TEXT PRIMARY KEY);
-         CREATE TABLE Fact(id TEXT PRIMARY KEY);
-         CREATE TABLE RELATED_TO(k INTEGER PRIMARY KEY, src TEXT REFERENCES Entity(id),
-                                 dst TEXT REFERENCES Entity(id), confidence REAL);
-         INSERT INTO Entity VALUES ('e1', 'Alice', '[0.5,1.0]', '2026-01-01T00:00:00+00:00');
-         CREATE PROPERTY GRAPH g
-             VERTEX TABLES (Entity PROPERTIES (id, name, CAST(embedding AS JSON) AS embedding,
-                                               CAST(created_at AS TIMESTAMP WITH TIME ZONE) AS created_at),
-                            Preference, Fact)
-             EDGE TABLES (RELATED_TO SOURCE KEY (src) REFERENCES Entity (id)
-                                     DESTINATION KEY (dst) REFERENCES Entity (id));",
+        "CREATE NODE TABLE Entity(id STRING, name STRING, embedding STRING, created_at TIMESTAMPTZ,
+                                  PRIMARY KEY (id));
+         CREATE NODE TABLE Preference(id STRING, PRIMARY KEY (id));
+         CREATE NODE TABLE Fact(id STRING, PRIMARY KEY (id));
+         CREATE REL TABLE RELATED_TO(FROM Entity TO Entity, confidence DOUBLE);
+         INSERT INTO Entity VALUES ('e1', 'Alice', '[0.5,1.0]', '2026-01-01T00:00:00+00:00');",
     )
     .unwrap();
     let query = statement("agent-memory.module.971");
@@ -106,12 +100,9 @@ fn set_adds_a_row_of_a_parameter_without_its_empty_values() {
     db.execute_batch(
         "CREATE TABLE __Covariate__(id TEXT PRIMARY KEY, subject TEXT, object TEXT);
          CREATE TABLE __Chunk__(id TEXT PRIMARY KEY);
-         CREATE TABLE HAS_COVARIATE(k INTEGER PRIMARY KEY, src TEXT REFERENCES __Chunk__(id),
-                                    dst TEXT REFERENCES __Covariate__(id), UNIQUE (src, dst));
-         INSERT INTO __Chunk__ VALUES ('t1');
-         CREATE PROPERTY GRAPH g VERTEX TABLES (__Covariate__, __Chunk__)
-             EDGE TABLES (HAS_COVARIATE SOURCE KEY (src) REFERENCES __Chunk__ (id)
-                          DESTINATION KEY (dst) REFERENCES __Covariate__ (id));",
+         CREATE TABLE HAS_COVARIATE(src TEXT REFERENCES __Chunk__(id),
+                                    dst TEXT REFERENCES __Covariate__(id), PRIMARY KEY (src, dst));
+         INSERT INTO __Chunk__ VALUES ('t1');",
     )
     .unwrap();
     let row = map(&[
@@ -156,9 +147,8 @@ fn another_apoc_name_is_refused_with_a_fix() {
 fn a_key_that_is_removed_may_hold_bytes() {
     let db = file("bytes");
     db.execute_batch(
-        "CREATE TABLE memo (id INTEGER PRIMARY KEY, name TEXT, photo BLOB);
-         INSERT INTO memo VALUES (1, 'a', x'0102');
-         CREATE PROPERTY GRAPH g VERTEX TABLES (memo LABEL Memo);",
+        "CREATE TABLE Memo (id INTEGER PRIMARY KEY, name TEXT, photo BLOB);
+         INSERT INTO Memo VALUES (1, 'a', x'0102');",
     )
     .unwrap();
     for query in [

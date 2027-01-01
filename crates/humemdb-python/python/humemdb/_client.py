@@ -1010,9 +1010,6 @@ class RemoteConnection:
     def executescript(self, sql_script):
         raise _unsupported("executescript()", f"{_USE_BATCH}, or {_USE_EMBEDDED}")
 
-    def property_graph(self) -> str:
-        return self._request("GET", "v1/schema")["graph"]
-
     def advise(self, statement, parameters=None, **kwparameters):
         raise _unsupported("advise()", _USE_EMBEDDED)
 

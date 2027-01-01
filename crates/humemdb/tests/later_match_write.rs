@@ -13,7 +13,8 @@ fn a_write_sets_what_the_restricted_pattern_matched() {
          INSERT INTO knows VALUES (1, 2), (2, 3), (2, 4), (5, 4);",
     )
     .unwrap();
-    db.execute_batch(&db.property_graph().unwrap()).unwrap();
+    db.execute_batch("CREATE INDEX knows_dst_src ON knows(dst, src)")
+        .unwrap();
     let query = "MATCH (a:person {id: $id}) OPTIONAL MATCH (a)-[:knows]->(b)-[:knows]->(c) SET c.seen = a.id RETURN c.id AS c ORDER BY c";
     let id: &[(&str, Value)] = &[("id", 1.into())];
     let sql = db.explain(query, id).unwrap().steps;
@@ -45,7 +46,8 @@ fn a_chain_over_wide_tables_still_runs() {
         columns.join(", ")
     ))
     .unwrap();
-    db.execute_batch(&db.property_graph().unwrap()).unwrap();
+    db.execute_batch("CREATE INDEX knows_dst_src ON knows(dst, src)")
+        .unwrap();
     let mut query = "MATCH (n0:person {id: 1})".to_owned();
     for i in 0..7 {
         query += &format!(" OPTIONAL MATCH (n{i})-[:knows]->(n{}:person)", i + 1);

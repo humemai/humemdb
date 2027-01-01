@@ -16,6 +16,57 @@ use humemdb_cypher::mapping::{
 };
 use serde_json::{Value as Json, json};
 
+/// A node table of a mapping given at open, with its properties under the names of the columns.
+fn node(table: &str, label: &str, key: &str, columns: &[(&str, ValueType)]) -> NodeSource {
+    NodeSource {
+        labels: vec![label.into()],
+        table: table.into(),
+        key: vec![key.into()],
+        properties: properties(columns),
+    }
+}
+
+fn properties(columns: &[(&str, ValueType)]) -> Vec<Property> {
+    columns
+        .iter()
+        .map(|&(name, value_type)| Property {
+            name: name.into(),
+            column: name.into(),
+            value_type,
+        })
+        .collect()
+}
+
+/// A database with the mapping of `entity` and of `fact`, whose ends have no foreign keys.
+fn entity_fact_database(id: ValueType, end: ValueType) -> Database {
+    let edge_end = |column: &str| End {
+        table: "entity".into(),
+        columns: vec![column.into()],
+        referenced: vec!["id".into()],
+    };
+    let mapping = Mapping {
+        nodes: vec![node(
+            "entity",
+            "Entity",
+            "id",
+            &[("id", id), ("name", ValueType::String)],
+        )],
+        relationships: vec![RelationshipSource {
+            rel_type: "FACT".into(),
+            origin: RelationshipOrigin::Table {
+                table: "fact".into(),
+                key: vec!["id".into()],
+            },
+            from: edge_end("src"),
+            to: edge_end("dst"),
+            properties: properties(&[("id", ValueType::Integer), ("src", end), ("dst", end)]),
+            enforced: false,
+        }],
+        ..Mapping::default()
+    };
+    Database::open_in_memory_with(Options::with_mapping(mapping)).unwrap()
+}
+
 /// A database file of its own, removed when dropped.
 struct TempFile(PathBuf);
 
@@ -540,11 +591,8 @@ fn a_with_between_writes_refuses_what_it_cannot_pass_on() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE p(id INTEGER PRIMARY KEY, born DATE);
-         CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), \
-         b INTEGER REFERENCES p(id), since INTEGER);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL p PROPERTIES ALL COLUMNS) \
-         EDGE TABLES (knows SOURCE KEY (a) REFERENCES p DESTINATION KEY (b) REFERENCES p \
-         LABEL knows PROPERTIES ALL COLUMNS)",
+         CREATE TABLE knows(a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id), \
+         since INTEGER, PRIMARY KEY (a, b))",
     )
     .unwrap();
     for query in [
@@ -662,12 +710,27 @@ fn a_null_in_a_key_refuses_only_what_would_read_it() {
 /// unique would give a row for each node that shares it, and so write too often.
 #[test]
 fn a_node_whose_key_nothing_keeps_unique_does_not_pass_a_with_after_a_write() {
-    let db = Database::open_in_memory().unwrap();
+    let declared = Mapping {
+        nodes: vec![
+            node(
+                "t",
+                "t",
+                "k",
+                &[("k", ValueType::String), ("x", ValueType::Integer)],
+            ),
+            node(
+                "log",
+                "log",
+                "id",
+                &[("id", ValueType::Integer), ("x", ValueType::Integer)],
+            ),
+        ],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(Options::with_mapping(declared)).unwrap();
     db.execute_batch(
         "CREATE TABLE t(k TEXT, x INTEGER);
          CREATE TABLE log(id INTEGER PRIMARY KEY, x INTEGER);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (t KEY (k) LABEL t PROPERTIES ALL COLUMNS, \
-         log LABEL log PROPERTIES ALL COLUMNS);
          INSERT INTO t VALUES ('a', 1), ('a', 2)",
     )
     .unwrap();
@@ -685,14 +748,9 @@ fn a_node_whose_key_nothing_keeps_unique_does_not_pass_a_with_after_a_write() {
 fn a_node_or_relationship_that_was_not_found_passes_on_as_null() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE p(id INTEGER PRIMARY KEY, x INTEGER);
-         CREATE TABLE c(k1 TEXT, k2 INTEGER, PRIMARY KEY (k1, k2));
-         CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), \
-         b INTEGER REFERENCES p(id));
-         CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL p PROPERTIES ALL COLUMNS, \
-         c LABEL c PROPERTIES ALL COLUMNS) \
-         EDGE TABLES (knows SOURCE KEY (a) REFERENCES p DESTINATION KEY (b) REFERENCES p \
-         LABEL knows PROPERTIES ALL COLUMNS);
+        "CREATE NODE TABLE p(id INT64 PRIMARY KEY, x INT64);
+         CREATE NODE TABLE c(k1 STRING, k2 INT64, PRIMARY KEY (k1, k2));
+         CREATE REL TABLE knows(FROM p TO p);
          INSERT INTO p VALUES (1, 0)",
     )
     .unwrap();
@@ -2420,15 +2478,12 @@ fn a_merge_that_would_add_a_second_relationship_to_a_table_that_holds_one_is_ref
 #[test]
 fn delete_keeps_the_node_type_when_checking_remaining_references() {
     for verb in ["DELETE", "DETACH DELETE"] {
-        let db = Database::open_in_memory().unwrap();
+        let db = entity_fact_database(ValueType::String, ValueType::Integer);
         db.execute_batch(
             "CREATE TABLE entity(id TEXT PRIMARY KEY, name TEXT);
              CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER);
              INSERT INTO entity VALUES ('1','a'), ('01','x'), ('2','b');
-             INSERT INTO fact VALUES (1, 1, 2);
-             CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity)
-                 EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
-                     DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT);",
+             INSERT INTO fact VALUES (1, 1, 2);",
         )
         .unwrap();
         db.cypher(&format!("MATCH (n:Entity {{name:'x'}}) {verb} n"), &[])
@@ -2444,15 +2499,12 @@ fn delete_keeps_the_node_type_when_checking_remaining_references() {
 
 #[test]
 fn delete_distinguishes_text_and_integer_keys_in_a_strict_any_column() {
-    let db = Database::open_in_memory().unwrap();
+    let db = entity_fact_database(ValueType::Any, ValueType::String);
     db.execute_batch(
         "CREATE TABLE entity(id ANY PRIMARY KEY, name TEXT) STRICT;
          CREATE TABLE fact(id INTEGER PRIMARY KEY, src TEXT, dst TEXT);
          INSERT INTO entity VALUES (1,'x'),('1','a'),('2','b');
-         INSERT INTO fact VALUES (1,'1','2');
-         CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity)
-             EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
-                 DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT);",
+         INSERT INTO fact VALUES (1,'1','2');",
     )
     .unwrap();
     db.cypher("MATCH (n:Entity {name:'x'}) DELETE n", &[])
@@ -2468,17 +2520,17 @@ fn a_trigger_cannot_restore_an_edge_by_spelling_a_deleted_key_differently() {
         ("TEXT", "", "'1'", "1"),
         ("TEXT COLLATE NOCASE", "TEXT", "'One'", "'one'"),
     ] {
-        let db = Database::open_in_memory().unwrap();
+        let db = entity_fact_database(
+            ValueType::from_declared(key),
+            ValueType::from_declared(reference),
+        );
         db.execute_batch(&format!(
             "CREATE TABLE entity(id {key} PRIMARY KEY, name TEXT);
              CREATE TABLE fact(id INTEGER PRIMARY KEY, src {reference}, dst {reference});
              INSERT INTO entity VALUES ({value}, 'x'), (2, 'b');
              CREATE TRIGGER restore AFTER DELETE ON entity BEGIN
                  INSERT INTO fact VALUES (1, {spelling}, 2);
-             END;
-             CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity)
-                 EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
-                     DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT);"
+             END;"
         ))
         .unwrap();
         let err = db

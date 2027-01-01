@@ -24,6 +24,8 @@ import features as F  # noqa: E402
 import split  # noqa: E402
 
 PENDING = (0, 100, 10_000)
+FORCED = "forced"
+REPS = 3
 NOW = {"lite": (30_000.0, 450.0, 4.0), "duck": (500_000.0, 8.0), "catch": (300_000.0, 2.3, 5_000.0)}
 # what the model may be where HumemDB runs: a small table of numbers or plain code on a CPU with no AVX, on 2 cores
 MAX_KB, MAX_NS = 64.0, 5_000.0
@@ -68,13 +70,19 @@ def load(hosts):
     return raw, stats, extra
 
 
-def cells(raw, stats):
+def cells(raw, stats, keep, reps):
     out, counts, refused = [], defaultdict(int), []
     for (host, kind, data, threads, query), rs in sorted(raw.items()):
+        # without --final nothing of the test set or of what was held out is even looked at
+        if not keep(host, split.part(rs[0]["family"], rs[0]["text"], rs[0]["rows"])):
+            continue
         counts["statements"] += 1
-        good = [r for r in rs if "error" not in r]
+        good = list({r["rep"]: r for r in rs if "error" not in r}.values())
         if not good:
             counts["failed (" + kind + ")"] += 1
+            continue
+        if len(good) < reps:
+            counts["fewer than 3 runs, left out"] += 1
             continue
         if not all(r["equal"] for r in good):
             counts["another answer"] += 1
@@ -132,7 +140,7 @@ def fit_catchup(records):
 
     pts = [r for r in records if r.get("kind") == "catchup"]
     if len(pts) < 3:
-        return NOW["catch"]
+        return None
     a = np.array([[1.0, r["rows"], r["pending"]] for r in pts])
     t = np.array([max(r["catchup_ns"], 1.0) for r in pts])
     return tuple(lsq_linear(a / t[:, None], np.ones(len(t)), bounds=(0, np.inf)).x)
@@ -142,16 +150,37 @@ def wait(k, rows, pending):
     return k[0] + k[1] * rows + k[2] * pending if pending else 0.0
 
 
+def inference_ns(family, name, n_train, n_features, infer):
+    """What one choice costs: the walk that `infer.py` timed for at least as many trees and levels, and for the
+    others their multiply-adds at 1 ns each. None where nothing was timed."""
+    if family == "linear":
+        return 2.0 * n_features
+    if family == "net":
+        return 2.0 * (n_features * 16 + 16 * 16 + 16)
+    if family == "nearest":
+        return 2.0 * n_train * n_features
+    trees, depth = (int(v) for v in name.split()[-1].split("x"))
+    timed = [r for r in infer if r["trees"] >= trees and r["depth"] >= depth]
+    if not timed:
+        return None
+    least = min((r["trees"], r["depth"]) for r in timed)
+    ns = statistics.median(r["ns_per_choice"] for r in timed if (r["trees"], r["depth"]) == least)
+    return ns / 2 if name.startswith("ratio") else ns
+
+
 def outcome(c, pred_lite, pred_duck, pending, measured_catch):
     """(picks DuckDB, time it takes, best time) for a rule that predicts these two times."""
     rows = __import__("math").expm1(c["rows_read"])
     duck = c["duck"] + wait(measured_catch, rows, pending)
     best = min(c["lite"], duck)
+    if pred_lite == FORCED:
+        return (True, duck, best) if pred_duck else (False, c["lite"], best)
     predicted = pred_duck + wait(NOW["catch"], rows, pending)
     if c["x"]["formula", "f_whole_table"] or pred_lite <= predicted:
         return False, c["lite"], best
     if c["x"]["formula", "f_may_end_early"]:
-        first = max(predicted * 0.25, 100_000.0)
+        # as the router: a share of DuckDB's own time, not of the wait
+        first = max(pred_duck * 0.25, 100_000.0)
         if c["lite"] <= first:
             return False, c["lite"], best
         return True, first + duck, best
@@ -182,10 +211,7 @@ def score(cs, preds, pending, catch):
 
 
 def fixed(cs, name):
-    big = 1e18
-    return [
-        {"always SQLite": (0.0, big), "always DuckDB": (big, 0.0), "best": (c["lite"], c["duck"])}[name] for c in cs
-    ]
+    return [(FORCED, name == "always DuckDB") for _ in cs]
 
 
 def refit(train):
@@ -391,8 +417,10 @@ def verdict(groups, chosen, rules, catch):
     ok = chosen[1] <= MAX_KB and len(held) == 3
     for name, cs in held:
         refit_lost = sum(score(cs, by_name["formula refitted"](cs), p, catch)[1] for p in PENDING)
-        model_lost = sum(score(cs, by_name["model"](cs), p, catch)[1] for p in PENDING)
-        now, new = by_name["formula today"](cs), by_name["model"](cs)
+        # the policy that validation chose, fallback and all
+        model = by_name["model, formula when unsure"]
+        model_lost = sum(score(cs, model(cs), p, catch)[1] for p in PENDING)
+        now, new = by_name["formula today"](cs), model(cs)
         moved = sum(
             outcome(c, *new[i], 0, catch)[0] and not outcome(c, *now[i], 0, catch)[0]
             for i, c in enumerate(cs)
@@ -409,14 +437,22 @@ def verdict(groups, chosen, rules, catch):
 
 def main(args):
     final = "--final" in args
-    hosts = [a.split("=", 1) for a in args if a != "--final"]
+    # a smoke has one run of each statement and says nothing
+    smoke = "--smoke" in args
+    hosts = [a.split("=", 1) for a in args if not a.startswith("--")]
     raw, stats, extra = load(hosts)
-    cs, counts, refused = cells(raw, stats)
     main_host = hosts[0][0]
+
+    def keep(host, part):
+        return final or (host == main_host and part in ("train", "val"))
+
+    cs, counts, refused = cells(raw, stats, keep, 1 if smoke else REPS)
     here = [c for c in cs if c["host"] == main_host]
     train = [c for c in here if c["part"] == "train"]
     val = [c for c in here if c["part"] == "val"]
-    catch = fit_catchup(extra.get((main_host, "catchup.jsonl"), []))
+    measured = fit_catchup(extra.get((main_host, "catchup.jsonl"), []))
+    catch = measured or NOW["catch"]
+    infer = extra.get((main_host, "infer.jsonl"), [])
     print("# The engine choice, its regret, and models for it (humemdb#616)\n")
     print("| count | value |\n|---|---:|")
     for k, v in sorted(counts.items()):
@@ -424,7 +460,8 @@ def main(args):
     for p in sorted({c["part"] for c in cs}):
         part = [c for c in here if c["part"] == p]
         print(f"| {p}: statements with sizes, shapes | {len(part)}, {len({c['shape'] for c in part})} |")
-    print(f"\ncatch-up used in the truth: {catch[0]:,.0f} ns + {catch[1]:.2f} a row + {catch[2]:,.0f} a change")
+    source = "measured" if measured else "NOT MEASURED, the constants of worth.rs: no verdict"
+    print(f"\ncatch-up in the truth ({source}): {catch[0]:,.0f} ns + {catch[1]:.2f} a row + {catch[2]:,.0f} a change")
     if len(train) < 20 or len(val) < 5:
         sys.exit("too few statements to fit anything")
 
@@ -439,26 +476,33 @@ def main(args):
         preds = predict(val)
         return sum(score(val, preds, p, catch)[1] for p in PENDING)
 
-    found = [(lost(formula_now), 0.0, "formula today", "-", formula_now, None, None)]
-    found.append((lost(predict_refit), refit_kb, "formula refitted", "-", predict_refit, None, None))
+    found = [(lost(formula_now), 0.0, "formula today", "-", formula_now, None, None, 0.0)]
+    found.append((lost(predict_refit), refit_kb, "formula refitted", "-", predict_refit, None, None, 0.0))
     every = sorted({k for c in train for k in c["x"]})
     for set_name, groups in F.SETS.items():
         columns = [k for k in every if k[0] in groups]
         for name, family, make, scale in candidates():
             predict, models = train_model(make, scale, train, columns)
             kb = size_kb(models, family, len(train), len(columns))
-            found.append((lost(predict), kb, name, set_name, predict, models, columns))
+            ns = inference_ns(family, name, len(train), len(columns), infer)
+            found.append((lost(predict), kb, name, set_name, predict, models, columns, ns))
             if family == "tree":
                 predict, models, _ = train_ratio(make, train, columns, predict_refit)
                 kb = size_kb(models, family, len(train), len(columns)) + refit_kb
-                found.append((lost(predict), kb, "ratio: " + name, set_name, predict, models, columns))
+                ns = inference_ns(family, "ratio: " + name, len(train), len(columns), infer)
+                found.append((lost(predict), kb, "ratio: " + name, set_name, predict, models, columns, ns))
     print("\n## Every candidate on validation\n")
-    print(f"Budget: at most {MAX_KB:.0f} KB; `after_a_run` needs a result and is not eligible for a first run.\n")
-    print("| model | features | KB | time lost, ms | eligible |\n|---|---|---:|---:|---|")
+    print(
+        f"Budget: at most {MAX_KB:.0f} KB and {MAX_NS:,.0f} ns a choice; `after_a_run` needs a result and is not eligible for a first run.\n"
+    )
+    print("| model | features | KB | ns a choice | time lost, ms | eligible |\n|---|---|---:|---:|---:|---|")
     ok = []
     for f in sorted(found, key=lambda f: f[0]):
-        eligible = f[1] <= MAX_KB and f[3] != "after_a_run"
-        print(f"| {f[2]} | {f[3]} | {f[1]:.1f} | {f[0]:,.1f} | {'yes' if eligible else 'no'} |")
+        ns = f[7]
+        fast = ns <= MAX_NS if ns is not None else not infer
+        eligible = f[1] <= MAX_KB and fast and f[3] != "after_a_run"
+        cost = "not timed" if ns is None else f"{ns:,.0f}"
+        print(f"| {f[2]} | {f[3]} | {f[1]:.1f} | {cost} | {f[0]:,.1f} | {'yes' if eligible else 'no'} |")
         if eligible and f[5] is not None:
             ok.append(f)
     # the smallest model within 5% of the best one
@@ -492,7 +536,10 @@ def main(args):
         for host, _ in hosts[1:]:
             groups.append((f"test on {host}", [c for c in cs if c["host"] == host and c["part"] == "test"]))
         table("Test and what was held out (read once)", groups, rules, catch)
-        verdict(groups, chosen, rules, catch)
+        if measured and infer and not smoke:
+            verdict(groups, chosen, rules, catch)
+        else:
+            print("\n## Adoption\n\nNo verdict: the catch-up and the inference must both be measured.")
 
     print("\n## The router as it is on a repeated statement (its memory of earlier times), no change waiting\n")
     print("| part | statements | time lost, ms |\n|---|---:|---:|")

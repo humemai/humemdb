@@ -57,7 +57,7 @@ def main(work, out):
         for trees in TREES:
             for depth in DEPTHS:
                 # 600 trees of 256 leaves is more code than any router would carry
-                if trees * 2**depth > 20_000:
+                if trees * 2**depth > 30_000:
                     continue
                 src, binary = work / f"m{trees}x{depth}.rs", work / f"m{trees}x{depth}"
                 src.write_text(source(trees, depth, 616), encoding="utf-8")

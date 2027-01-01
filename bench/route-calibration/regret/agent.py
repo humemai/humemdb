@@ -17,6 +17,9 @@ import sys
 TYPES = {"text": "STRING", "integer": "INT64", "datetime": "TIMESTAMPTZ", "vector4": "BLOB"}
 READ = re.compile(r"^\s*(SELECT|WITH|MATCH)\b", re.I)
 WRITE = re.compile(r"\b(CREATE|MERGE|SET|DELETE|INSERT|UPDATE|CALL)\b", re.I)
+QUOTED = re.compile(r"'(?:\\.|''|[^'\\])*'")
+# the replies were written when these two tables had other names
+RENAMED = {"user_account": "User", "history_entry": "HistoryEntry"}
 
 
 def jsonl(path):
@@ -96,7 +99,11 @@ def main(tasks, out):
                     for s in statements:
                         text = " ".join(inline(s["text"], s.get("params")).split()).rstrip("; ")
                         d = domain_of[reply["task_id"]]
-                        if READ.match(text) and not WRITE.search(text) and (d, text) not in seen:
+                        for old, new in RENAMED.items():
+                            text = re.sub(rf"\b{old}\b", new, text)
+                        # a vector search stays on SQLite: there is no choice to study
+                        read = READ.match(text) and not WRITE.search(QUOTED.sub("''", text)) and "vec1_" not in text
+                        if read and (d, text) not in seen:
                             seen.add((d, text))
                             found[d].append(f"agent\t{part}-{d}-{reply['task_id']}-{len(found[d])}\t{text}")
                 except (KeyError, ValueError, TypeError, IndexError):

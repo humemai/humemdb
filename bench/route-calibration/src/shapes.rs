@@ -789,10 +789,25 @@ fn call(db: &Database, shape: &Shape, forced: Option<Engine>) -> R<Answer> {
     })
 }
 
+/// Whether the order of the rows is part of the answer: an `ORDER BY` outside every pair of parentheses (that of a
+/// window or a subquery orders no result).
+fn ordered(text: &str) -> bool {
+    let (mut outer, mut depth) = (String::new(), 0_i32);
+    for c in text.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            c if depth == 0 => outer.push(c),
+            _ => {}
+        }
+    }
+    outer.contains("ORDER BY")
+}
+
 /// The rows as the statement promises them: in order with `ORDER BY`, as a set without.
 fn answer(shape: &Shape, rows: &[String]) -> Vec<String> {
     let mut rows = rows.to_vec();
-    if !shape.text.contains("ORDER BY") {
+    if !ordered(&shape.text) {
         rows.sort();
     }
     rows
@@ -1016,19 +1031,15 @@ fn measure(path: &str, shape: &Shape, threads: u32) -> R<String> {
     let want = answer(shape, &first.rows);
     let bytes: usize = first.rows.iter().map(String::len).sum();
     let routed = arm(&db, shape, None, &want)?;
-    let lite = arm(&db, shape, Some(Engine::Sqlite), &want)?;
-    let probe = call(&db, shape, Some(Engine::DuckDb))?;
-    let eligible = probe.engine == "duckdb";
-    let duck = if eligible {
-        Some(arm(&db, shape, Some(Engine::DuckDb), &want)?)
-    } else {
-        None
-    };
-    let equal = routed.same
-        && lite.same
-        && duck
-            .as_ref()
-            .is_none_or(|d| d.same && answer(shape, &probe.rows) == want);
+    // each forced engine on a handle of its own, so that its first call is the first of the statement there
+    let lite = arm(&open(path, threads)?, shape, Some(Engine::Sqlite), &want)?;
+    let other = open(path, threads)?;
+    let tried = arm(&other, shape, Some(Engine::DuckDb), &want)?;
+    // a read that the copy refuses runs on SQLite, whatever was asked for
+    let eligible = tried.engine == "duckdb";
+    let duck = eligible.then_some(tried);
+    let why = call(&other, shape, Some(Engine::DuckDb))?.reason;
+    let equal = routed.same && lite.same && duck.as_ref().is_none_or(|d| d.same);
     let counters = work(path, &sql, params.len());
     let refused = if eligible {
         "null".to_string()
@@ -1040,20 +1051,19 @@ fn measure(path: &str, shape: &Shape, threads: u32) -> R<String> {
         .as_ref()
         .map_or_else(|| "\"duckdb_ns\":null".to_string(), |d| d.json("duckdb"));
     Ok(format!(
-        "\"eligible\":{eligible},\"equal\":{equal},\"work\":{counters},\"refused_duckdb\":{refused},{},{duck_json},{},\"engine\":\"{}\",\"first_engine\":\"{}\",\"first_ns\":{:.0},\"duckdb_probe_ns\":{:.0},\"plan_first_ns\":{plan_first:.0},\"plan_ns\":{plan_ns:.0},\"estimate_first_ns\":{estimate_first:.0},\"estimate_ns\":{estimate_ns:.0},\"result_rows\":{},\"result_cols\":{},\"result_bytes\":{bytes},\"sql\":{},\"plan\":[{}],\"estimate\":{},\"first_reason\":{},\"duckdb_reason\":{}",
+        "\"eligible\":{eligible},\"equal\":{equal},\"work\":{counters},\"refused_duckdb\":{refused},{},{duck_json},{},\"engine\":\"{}\",\"first_engine\":\"{}\",\"first_ns\":{:.0},\"plan_first_ns\":{plan_first:.0},\"plan_ns\":{plan_ns:.0},\"estimate_first_ns\":{estimate_first:.0},\"estimate_ns\":{estimate_ns:.0},\"result_rows\":{},\"result_cols\":{},\"result_bytes\":{bytes},\"sql\":{},\"plan\":[{}],\"estimate\":{},\"first_reason\":{},\"duckdb_reason\":{}",
         lite.json("sqlite"),
         routed.json("routed"),
         routed.engine,
         first.engine,
         first.ns,
-        probe.ns,
         first.rows.len(),
         first.cols,
         json(&sql),
         plan.join(","),
         json(&estimate),
         json(&first.reason),
-        json(&probe.reason),
+        json(&why),
     ))
 }
 

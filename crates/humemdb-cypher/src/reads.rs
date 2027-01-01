@@ -76,8 +76,19 @@ impl Reads {
                 self.read(&Expr::Var(*v));
                 resolve::children(e).into_iter().for_each(|x| self.read(x));
             }
+            Expr::Exists(paths, filter) => {
+                self.hop_tests(paths);
+                filter.iter().for_each(|x| self.read(x));
+            }
             e => resolve::children(e).into_iter().for_each(|x| self.read(x)),
         }
+    }
+
+    fn hop_tests(&mut self, paths: &[resolve::Path]) {
+        let steps = paths.iter().flat_map(|p| &p.steps);
+        steps
+            .filter_map(|s| s.test.as_ref())
+            .for_each(|e| self.read(e));
     }
 
     /// The length of a list is read, not its elements; the length of bytes reads the bytes.
@@ -198,7 +209,10 @@ impl Reads {
 
     fn clause(&mut self, clause: &Clause) {
         match clause {
-            Clause::Match { filter, .. } => filter.iter().for_each(|e| self.read(e)),
+            Clause::Match { filter, paths, .. } => {
+                self.hop_tests(paths);
+                filter.iter().for_each(|e| self.read(e));
+            }
             Clause::Unwind { list, var } => self.element(*var, list),
             Clause::Project(p) => self.project(p),
             Clause::Dijkstra(d) => d.filter.iter().for_each(|e| self.read(e)),

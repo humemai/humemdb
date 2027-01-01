@@ -65,7 +65,14 @@ pub(crate) fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
                 .chain(std::iter::once(body.as_mut()))
                 .collect(),
         ),
-        Plan::Reach { reach, .. } => (reach.stop.iter_mut().collect(), vec![reach.seed.as_mut()]),
+        Plan::Reach { reach, .. } => (
+            reach
+                .stop
+                .iter_mut()
+                .chain(reach.edges.iter_mut().filter_map(|e| e.test.as_mut()))
+                .collect(),
+            vec![reach.seed.as_mut()],
+        ),
         Plan::Walk { walk, .. } => (
             Vec::new(),
             std::iter::once(&mut walk.seed)

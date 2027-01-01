@@ -708,6 +708,7 @@ impl Renderer {
             if r.hi != Length::UNBOUNDED {
                 present.push(format!("{at} < {}", r.hi));
             }
+            present.extend(e.test.iter().map(|t| self.expr(t)));
             text.push_str(&format!(
                 " UNION SELECT {}, {}, {}, {}, {} FROM {cte} JOIN {} AS {} ON {} WHERE {}",
                 carried.join(", "),

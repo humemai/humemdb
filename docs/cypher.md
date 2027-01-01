@@ -466,6 +466,7 @@ print(result.data())
 
 - **Where it goes.** The condition is the whole `WHERE`, or is joined to the rest of it by `AND`. `p` is a path of the same `MATCH`. Several conditions all apply.
 - **What it reads.** The relationship, values, and parameters. A map takes values and parameters too.
+- **Types that disagree.** Where two relationship types of the pattern give a property that the condition reads different types, as `BOOL` and `INT64`, `all()` and `none()` over a path with an upper bound read its list, and a map, `shortestPath()`, and a path without an upper bound are refused.
 - **How it runs.** As a test in each step of the search, which still finds the relationships of a node by their [traversal index](mapping.md#indexes-for-traversals). The condition itself needs no index.
 - **Not supported.** A variable on a variable-length relationship (`-[r:knows*]->`): name the path instead. `any()`, `single()`, `NOT all(...)`, a condition under `OR`, and a condition that reads a node or another variable are not applied while a path is searched: `shortestPath()` and a path without an upper bound refuse them, and a path with an upper bound reads them from its list, as before.
 

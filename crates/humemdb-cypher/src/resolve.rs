@@ -974,6 +974,34 @@ fn properties(m: &Mapping, vars: &[Var], v: VarId) -> Vec<(String, Type)> {
     out
 }
 
+const MIXED_HOP_FIX: &str = "the relationship types give this property different types: name one type, or types that agree, or read a path with an upper bound with all(r IN relationships(p) WHERE ...)";
+
+/// Whether `e` reads, of the relationship `v`, a property that its tables give different types.
+fn mixed_types(m: &Mapping, vars: &[Var], e: &Expr, v: VarId) -> bool {
+    let VarKind::Relationship { sources, .. } = &vars[v].kind else {
+        return false;
+    };
+    let mixed = |name: Option<&str>| {
+        let mut seen: BTreeMap<&str, Type> = BTreeMap::new();
+        sources
+            .iter()
+            .flat_map(|&i| &m.relationships[i].properties)
+            .filter(|p| name.is_none_or(|n| p.name == n))
+            .any(|p| {
+                let t = Type::of(p.value_type);
+                *seen.entry(&p.name).or_insert_with(|| t.clone()) != t
+            })
+    };
+    match e {
+        Expr::Prop(x, name) if *x == v => mixed(Some(name)),
+        // which type or which relationship it is says nothing of a property
+        Expr::Call(Func::Type | Func::Id, _) => false,
+        // the relationship as a whole may read any of them
+        Expr::Var(x) | Expr::MapProjection(x, ..) if *x == v => mixed(None),
+        _ => children(e).into_iter().any(|c| mixed_types(m, vars, c, v)),
+    }
+}
+
 /// Which expression supplies the value, without skipping evaluation of the rest.
 fn literal_list_end(e: &Expr) -> Option<(&Expr, &[Expr])> {
     let Expr::Call(f, args) = e else { return None };
@@ -3153,10 +3181,23 @@ impl Resolver<'_> {
                     Ok(test)
                 });
             match test {
-                Ok(test) if crate::plan::reads_only(&test, rel) => tests.push(match kind {
-                    QuantKind::None => Expr::Unary(UnaryOp::Not, Box::new(test)),
-                    _ => test,
-                }),
+                Ok(test) if crate::plan::reads_only(&test, rel) => {
+                    // one hop test would compare the stored values, so that 1 equals true
+                    if mixed_types(self.m, &self.vars, &test, rel) {
+                        if listed {
+                            return Ok(false);
+                        }
+                        return Err(self.refuse(
+                            "read.var_length.properties",
+                            condition.span,
+                            MIXED_HOP_FIX,
+                        ));
+                    }
+                    tests.push(match kind {
+                        QuantKind::None => Expr::Unary(UnaryOp::Not, Box::new(test)),
+                        _ => test,
+                    })
+                }
                 Err(e) if !listed => return Err(e),
                 _ => return Ok(false),
             }
@@ -3341,6 +3382,13 @@ impl Resolver<'_> {
                                 .find(|s| s.rel == v && (shortest || s.length.is_some()))
                         });
                         match hop {
+                            Some(_) if mixed_types(self.m, &self.vars, &test, v) => {
+                                return Err(self.refuse(
+                                    "read.var_length.properties",
+                                    e.span,
+                                    MIXED_HOP_FIX,
+                                ));
+                            }
                             Some(step) if reads_own => step.require(test),
                             Some(_) => {
                                 return Err(self.refuse(

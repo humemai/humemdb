@@ -216,6 +216,36 @@ fn a_condition_keeps_the_checks_of_a_where() {
 }
 
 #[test]
+fn types_that_give_a_property_different_types_are_not_tested_hop_by_hop() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE n(id INT64 PRIMARY KEY);
+         CREATE REL TABLE a(FROM n TO n, flag BOOL, w INT64);
+         CREATE REL TABLE b(FROM n TO n, flag INT64, w INT64);",
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (x:n {id: 1}), (y:n {id: 2}), (x)-[:b {flag: 1, w: 1}]->(y)",
+        &[],
+    )
+    .unwrap();
+    // an integer 1 is not true: the list of a bounded path says so
+    let q = "MATCH p = (x:n)-[:a|b*1..2]->(y) WHERE all(r IN relationships(p) WHERE r.flag = true) RETURN y.id";
+    assert_eq!(ints(&db, q), [0i64; 0], "{q}");
+    for q in [
+        "MATCH p = (x:n)-[:a|b*]->(y) WHERE all(r IN relationships(p) WHERE r.flag = true) RETURN y.id",
+        "MATCH p = shortestPath((x:n {id: 1})-[:a|b*]->(y:n {id: 2})) WHERE none(r IN relationships(p) WHERE r.flag = true) RETURN length(p)",
+        "MATCH (x:n)-[:a|b*1..2 {flag: true}]->(y) RETURN y.id",
+    ] {
+        let e = db.cypher(q, &[]).unwrap_err().to_string();
+        assert!(e.contains("different types"), "{q}: {e}");
+    }
+    // a property that the types agree on is tested as the path is searched
+    let q = "MATCH p = shortestPath((x:n {id: 1})-[:a|b*]->(y:n {id: 2})) WHERE all(r IN relationships(p) WHERE r.w = 1) RETURN length(p)";
+    assert_eq!(ints(&db, q), [1], "{q}");
+}
+
+#[test]
 fn a_search_with_a_condition_uses_the_traversal_indexes() {
     let db = db();
     let q = format!(

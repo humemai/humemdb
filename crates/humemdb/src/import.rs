@@ -2546,8 +2546,15 @@ fn pair_table<H: Host>(
             _ => None,
         })
         .collect();
-    if !graph_schema::joins_several(&declared, name) {
+    let Some(spelled) = graph_schema::declared_spelling(&declared, name) else {
         return Ok(None);
+    };
+    // Cypher's types differ by case
+    if spelled != name {
+        return Err(Error::Misuse(crate::Message::with_fix(
+            format!("the relationship type is {spelled}, not {name}: "),
+            format!("write relationship='{spelled}'"),
+        )));
     }
     match (source, target) {
         (Some(from), Some(to)) => match graph_schema::pair_table(&declared, name, from, to) {

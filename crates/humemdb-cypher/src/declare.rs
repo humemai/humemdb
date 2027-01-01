@@ -523,7 +523,11 @@ fn alter(
             .is_some_and(|f| f.columns.iter().any(|c| c.name.eq_ignore_ascii_case(key)));
         // the table of one pair of a type is changed by the type's name
         let name = m.pair_of(table).unwrap_or(table);
-        if exists || !plain(name) || !plain(key) {
+        let another = name != table
+            && m.schema
+                .as_ref()
+                .is_some_and(|s| s.names.contains(&name.to_ascii_lowercase()));
+        if exists || another || !plain(name) || !plain(key) {
             return Err(None);
         }
         run.push(format!("ALTER TABLE {name} ADD {key} {ty}"));

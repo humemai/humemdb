@@ -578,3 +578,61 @@ fn a_drop_of_an_attached_table_and_a_pragma_name_leave_the_graph_alone() {
         "hides the SQLite pragma",
     );
 }
+
+#[test]
+fn a_node_table_is_not_taken_for_one_whose_name_starts_with_its_name() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE Person(id INT64, PRIMARY KEY (id));
+         CREATE NODE TABLE PersonArchive(id INT64, PRIMARY KEY (id));
+         CREATE NODE TABLE Post(id INT64, PRIMARY KEY (id));
+         CREATE REL TABLE R(FROM Person TO Post, FROM PersonArchive TO Post);",
+    )
+    .unwrap();
+    // only the pair that ends at Person is in the way: the other stays
+    refused(
+        db.cypher("DROP TABLE Person", &[]),
+        "DROP TABLE R_Person_Post first",
+    );
+}
+
+#[test]
+fn a_write_of_a_new_property_does_not_say_to_alter_a_table_of_sql_of_the_types_name() {
+    let db = db();
+    db.execute("CREATE TABLE LIKES(x)", &[]).unwrap();
+    let e = db
+        .cypher(
+            "MATCH (a:Person {id: 1}), (p:Post {id: 1}) CREATE (a)-[:LIKES {stars: 5}]->(p)",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(!e.contains("ALTER TABLE LIKES"), "{e}");
+}
+
+#[test]
+fn a_type_of_one_pair_may_start_with_pragma_() {
+    let db = db();
+    db.cypher("CREATE REL TABLE pragma_mentions(FROM Person TO Post)", &[])
+        .unwrap();
+}
+
+#[test]
+fn an_import_takes_the_type_as_it_is_spelled() {
+    let db = db();
+    let csv = std::env::temp_dir().join(format!("humemdb-spelled-{}.csv", std::process::id()));
+    std::fs::write(&csv, "src,dst\n1,1\n").unwrap();
+    let options = ImportOptions {
+        kind: ImportKind::Relationship {
+            name: "likes".into(),
+            source: Some("Person".into()),
+            target: Some("Post".into()),
+            source_key: "src".into(),
+            target_key: "dst".into(),
+        },
+        format: None,
+        on_conflict: OnConflict::Fail,
+    };
+    refused(db.import_file(&csv, &options), "is LIKES, not likes");
+    std::fs::remove_file(csv).unwrap();
+}

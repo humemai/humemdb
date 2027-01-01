@@ -1853,6 +1853,15 @@ pub fn pair_table<'a>(
     })
 }
 
+/// The relationship type that joins several pairs and is `name` but for the case of its letters,
+/// as it is declared.
+pub fn declared_spelling(declared: &[Declared], name: &str) -> Option<String> {
+    declared
+        .iter()
+        .filter(|d| !d.node)
+        .find_map(|d| pair_type(d).filter(|t| eq(t, name)))
+}
+
 /// Whether `name` is a relationship type that joins several pairs of labels.
 pub fn joins_several(declared: &[Declared], name: &str) -> bool {
     declared
@@ -1939,8 +1948,12 @@ fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program
     for d in tables {
         if d.node {
             let at_node = |r: &Declared| {
-                r.text
-                    .contains(&format!("REFERENCES {}", element::ident(&d.table)))
+                element::parse(&r.text).ok().is_some_and(|e| {
+                    [e.source, e.destination]
+                        .into_iter()
+                        .flatten()
+                        .any(|end| eq(&end.table, &d.table))
+                })
             };
             // a type is named where all its pairs end at the node table, and else the tables of
             // the pairs that do, so that the other pairs stay
@@ -2336,6 +2349,7 @@ fn create_rel(
     // such a table is read in place of the pragma of the name, as `rename_table` says
     if let Some(table) = tables
         .iter()
+        .filter(|_| pairs.len() > 1)
         .find(|t| t.to_ascii_lowercase().starts_with("pragma_"))
     {
         return Err(fail(

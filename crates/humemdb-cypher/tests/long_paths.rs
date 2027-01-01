@@ -2,7 +2,7 @@
 //! a pattern that fits once the planner has dropped the joins to nodes it does not need stays
 //! accepted, up to the exact limit of 64 tables.
 
-use humemdb_cypher::graph_ddl::{self, Statement};
+use humemdb_cypher::element;
 use humemdb_cypher::mapping::*;
 use humemdb_cypher::{Dialect, Error, Options, Step, compile, plan};
 
@@ -43,13 +43,15 @@ fn mapping() -> Mapping {
         tables: vec![person, knows],
     };
     let inferred = Mapping::infer(&catalog).unwrap().mapping;
-    let ddl = "CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person) \
-        EDGE TABLES (knows SOURCE KEY (a) REFERENCES person (id) \
-        DESTINATION KEY (b) REFERENCES person (id) LABEL KNOWS)";
-    let Statement::Create { graph, .. } = graph_ddl::parse(ddl).unwrap() else {
-        panic!("not a CREATE PROPERTY GRAPH");
-    };
-    graph_ddl::resolve(&graph, &catalog, &inferred).unwrap()
+    let knows = element::parse(
+        "knows KEY (id) SOURCE KEY (a) REFERENCES person (id) \
+         DESTINATION KEY (b) REFERENCES person (id) PROPERTIES (id, a, b)",
+    )
+    .unwrap();
+    let mut m = element::resolve(&[], &[knows], &catalog, &inferred).unwrap();
+    m.nodes[0].labels = vec!["Person".into()];
+    m.relationships[0].rel_type = "KNOWS".into();
+    m
 }
 
 fn run(m: &Mapping, query: &str) -> Result<(), Error> {
@@ -234,13 +236,22 @@ fn items() -> Mapping {
         ],
     };
     let inferred = Mapping::infer(&catalog).unwrap().mapping;
-    let ddl = "CREATE PROPERTY GRAPH g VERTEX TABLES (a LABEL Item, b LABEL Item, c LABEL Item) \
-        EDGE TABLES (bb SOURCE KEY (x) REFERENCES b (id) DESTINATION KEY (y) REFERENCES b (id) LABEL LINK, \
-        ca SOURCE KEY (x) REFERENCES c (id) DESTINATION KEY (y) REFERENCES a (id) LABEL LINK)";
-    let Statement::Create { graph, .. } = graph_ddl::parse(ddl).unwrap() else {
-        panic!("not a CREATE PROPERTY GRAPH")
+    let link = |table: &str, from: &str, to: &str| {
+        element::parse(&format!(
+            "{table} KEY (id) SOURCE KEY (x) REFERENCES {from} (id) \
+             DESTINATION KEY (y) REFERENCES {to} (id) PROPERTIES (id, x, y)"
+        ))
+        .unwrap()
     };
-    graph_ddl::resolve(&graph, &catalog, &inferred).unwrap()
+    let links = [link("bb", "b", "b"), link("ca", "c", "a")];
+    let mut m = element::resolve(&[], &links, &catalog, &inferred).unwrap();
+    for node in &mut m.nodes {
+        node.labels = vec!["Item".into()];
+    }
+    for relationship in &mut m.relationships {
+        relationship.rel_type = "LINK".into();
+    }
+    m
 }
 
 /// `b.name` keeps the table of `b` only where `b` is a row of `a`: the 64 links that end in a row

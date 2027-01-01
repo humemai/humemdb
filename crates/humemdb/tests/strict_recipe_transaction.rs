@@ -22,10 +22,9 @@ const SEARCH: &str = "CALL db.index.vector.queryNodes('note_embedding', 3, [1.0,
 fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE note (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT;
+        "CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT, category TEXT, embedding BLOB) STRICT;
          CREATE TABLE other (id INTEGER PRIMARY KEY, label TEXT);
-         CREATE TABLE log (id INTEGER);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (note PROPERTIES (id, text AS body, category, embedding) LABEL note, other LABEL other);",
+         CREATE TABLE log (id INTEGER);",
     )
     .unwrap();
     db.cypher(INDEX, &[]).unwrap();
@@ -65,7 +64,7 @@ fn state(db: &Database) -> Vec<Vec<Vec<Value>>> {
         "SELECT name, kind, tbl, entity, columns, object FROM humemdb_objects WHERE tbl = 'note' ORDER BY name, kind, columns",
         "SELECT type, name FROM sqlite_schema WHERE tbl_name LIKE 'note%' ORDER BY type, name",
         "SELECT strict FROM pragma_table_list WHERE name = 'note'",
-        "SELECT id, text, category, length(embedding) FROM note ORDER BY id",
+        "SELECT id, body, category, length(embedding) FROM note ORDER BY id",
     ]
     .iter()
     .map(|q| db.query(q, &[]).unwrap().to_values())
@@ -97,8 +96,8 @@ fn recipe(tx: &humemdb::Transaction<'_>) -> humemdb::Result<()> {
     tx.cypher("DROP INDEX note_category_idx", &[])?;
     tx.cypher("DROP INDEX note_ft", &[])?;
     tx.execute_batch(
-        "CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT;
-         INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vector_from_json(embedding) ELSE embedding END FROM note;
+        "CREATE TABLE note_new (id INTEGER PRIMARY KEY, body TEXT, category TEXT, embedding BLOB) STRICT;
+         INSERT INTO note_new SELECT id, body, category, CASE WHEN typeof(embedding) = 'text' THEN vector_from_json(embedding) ELSE embedding END FROM note;
          DROP TABLE note;
          ALTER TABLE note_new RENAME TO note;",
     )?;
@@ -130,7 +129,7 @@ fn the_recipe_commits_in_one_transaction() {
     );
     // the user's trigger is back and fires
     db.execute(
-        "INSERT INTO note (id, text, category) VALUES (9, 'cherry', 'z')",
+        "INSERT INTO note (id, body, category) VALUES (9, 'cherry', 'z')",
         &[],
     )
     .unwrap();

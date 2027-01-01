@@ -3,7 +3,10 @@
 //! as `WITH DISTINCT n` for `collect(DISTINCT n)`. A list that something else reads stays a list, and so does one
 //! whose elements are read as values only.
 
-use humemdb::{Database, Value};
+use humemdb::{Database, Mapping, Options, Value};
+use humemdb_cypher::mapping::{
+    NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
 use rusqlite::Connection;
 
 const SCHEMA: &str = "
@@ -22,16 +25,115 @@ CREATE TABLE idea(id INTEGER PRIMARY KEY, n INTEGER);
 CREATE TABLE thinks(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES idea(id), dst INTEGER NOT NULL REFERENCES idea(id));
 ";
 
-const GRAPH: &str = "
-CREATE PROPERTY GRAPH g
-  VERTEX TABLES (person, post LABEL post LABEL Message, comment LABEL comment LABEL Message, tag, idea)
-  EDGE TABLES (
-    thinks SOURCE KEY (src) REFERENCES idea (id) DESTINATION KEY (dst) REFERENCES idea (id),
-    knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id),
-    wrote_post SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES post (id) LABEL wrote,
-    wrote_comment SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES comment (id) LABEL wrote,
-    tagged SOURCE KEY (src) REFERENCES post (id) DESTINATION KEY (dst) REFERENCES tag (id));
-";
+const NODES: &[Node] = &[
+    ("person", "person", "id"),
+    ("post", "post Message", "id"),
+    ("comment", "comment Message", "id"),
+    ("tag", "tag", "id"),
+    ("idea", "idea", "id"),
+];
+
+const EDGES: &[Edge] = &[
+    (
+        "thinks",
+        "thinks",
+        "id",
+        ("src", "idea", "id"),
+        ("dst", "idea", "id"),
+    ),
+    (
+        "knows",
+        "knows",
+        "id",
+        ("src", "person", "id"),
+        ("dst", "person", "id"),
+    ),
+    (
+        "wrote_post",
+        "wrote",
+        "src dst",
+        ("src", "person", "id"),
+        ("dst", "post", "id"),
+    ),
+    (
+        "wrote_comment",
+        "wrote",
+        "src dst",
+        ("src", "person", "id"),
+        ("dst", "comment", "id"),
+    ),
+    (
+        "tagged",
+        "tagged",
+        "src dst",
+        ("src", "post", "id"),
+        ("dst", "tag", "id"),
+    ),
+];
+
+/// The mapping given at open, for what the tables cannot say (a label on two tables, a type on
+/// two tables): the nodes as `(table, labels, key)` and the relationships as
+/// `(table, type, key, from, to)`, an end as `(columns, node table, columns)`. Columns are
+/// separated by spaces, and every column of the tables of `schema` is a property.
+fn mapping(schema: &[&str], nodes: &[Node], edges: &[Edge]) -> Mapping {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    for sql in schema {
+        db.execute_batch(sql).unwrap();
+    }
+    let properties = |table: &str| -> Vec<Property> {
+        db.prepare("SELECT name, type FROM pragma_table_info(?1)")
+            .unwrap()
+            .query_map([table], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .map(|c| {
+                let (name, declared) = c.unwrap();
+                Property {
+                    column: name.clone(),
+                    value_type: ValueType::from_declared(&declared),
+                    name,
+                }
+            })
+            .collect()
+    };
+    let words = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let end = |(columns, table, referenced): End| humemdb_cypher::mapping::End {
+        table: table.to_owned(),
+        columns: words(columns),
+        referenced: words(referenced),
+    };
+    Mapping {
+        nodes: nodes
+            .iter()
+            .map(|&(table, labels, key)| NodeSource {
+                labels: words(labels),
+                table: table.to_owned(),
+                key: words(key),
+                properties: properties(table),
+            })
+            .collect(),
+        relationships: edges
+            .iter()
+            .map(|&(table, rel_type, key, from, to)| RelationshipSource {
+                rel_type: rel_type.to_owned(),
+                origin: RelationshipOrigin::Table {
+                    table: table.to_owned(),
+                    key: words(key),
+                },
+                from: end(from),
+                to: end(to),
+                properties: properties(table),
+                enforced: true,
+            })
+            .collect(),
+        ..Mapping::default()
+    }
+}
+
+type Node = (&'static str, &'static str, &'static str);
+type End = (&'static str, &'static str, &'static str);
+type Edge = (&'static str, &'static str, &'static str, End, End);
 
 struct Rng(u64);
 
@@ -59,7 +161,8 @@ impl Drop for Graph {
 fn open(name: &str) -> Graph {
     let dir = std::env::temp_dir().join(format!("humemdb-unwind-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let db = Database::open(dir.join("g.db")).unwrap();
+    let options = Options::with_mapping(mapping(&[SCHEMA], NODES, EDGES));
+    let db = Database::open_with(dir.join("g.db"), options).unwrap();
     db.execute_batch(SCHEMA).unwrap();
     Graph { db, dir }
 }
@@ -104,7 +207,6 @@ fn random(seed: u64) -> Graph {
     }
     sql += "COMMIT;";
     g.db.execute_batch(&sql).unwrap();
-    g.db.execute_batch(GRAPH).unwrap();
     for i in 0..rng.next(7) {
         g.db.cypher(&format!("CREATE (:idea {{n: {i}}})"), &[])
             .unwrap();
@@ -269,7 +371,6 @@ fn small(name: &str) -> Graph {
          INSERT INTO wrote_post VALUES (2, 10); INSERT INTO wrote_comment VALUES (3, 10);",
     )
     .unwrap();
-    g.db.execute_batch(GRAPH).unwrap();
     g
 }
 

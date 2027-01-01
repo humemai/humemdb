@@ -1,5 +1,5 @@
-//! The traversal indexes follow from the schema (#510): `CREATE PROPERTY GRAPH` makes them, the
-//! SQL a refusal hands out includes them, an inferred mapping gets one notice, and a traversal
+//! The traversal indexes follow from the schema (#510): `CREATE REL TABLE` makes those of its
+//! table, an inferred mapping gets one notice that names the missing ones as SQL, and a traversal
 //! runs by an index in both directions.
 
 use humemdb::{Database, Value};
@@ -21,20 +21,6 @@ fn name(table: &str, columns: &[&str]) -> String {
         rel_types: Vec::new(),
     }
     .name()
-}
-
-fn knows_dst() -> String {
-    name("knows", &["dst", "src"])
-}
-
-fn person_city() -> String {
-    name("person", &["city_id"])
-}
-
-fn traversals() -> Vec<String> {
-    let mut v = vec![knows_dst(), person_city()];
-    v.sort();
-    v
 }
 
 fn database() -> Database {
@@ -91,101 +77,62 @@ fn plan(db: &Database, sql: &str) -> String {
         .join(" | ")
 }
 
-fn pin(db: &Database) {
-    let statement = db.property_graph().unwrap();
-    db.execute(&statement, &[]).unwrap();
+/// The `CREATE INDEX` statements that the notice of the inferred mapping names.
+fn named(db: &Database) -> Vec<String> {
+    let notices = db
+        .explain("MATCH (c:city) RETURN c.name AS n", &[])
+        .unwrap()
+        .notices
+        .join(" ");
+    notices
+        .split_once("run as SQL: ")
+        .map_or("", |(_, rest)| rest)
+        .split("; ")
+        .take_while(|s| s.starts_with("CREATE INDEX"))
+        .map(str::to_owned)
+        .collect()
 }
 
-#[test]
-fn create_property_graph_makes_exactly_the_missing_traversal_indexes() {
-    let db = database();
-    assert!(made(&db).is_empty(), "a plain table gets no index");
-    pin(&db);
-    // the foreign key, and the second column of the composite key with the first after it; the
-    // key itself leads with both ends, and the primary and referenced keys are indexed already
-    assert_eq!(made(&db), traversals());
-    assert_eq!(recorded(&db), traversals());
-    // CREATE OR REPLACE makes none twice
-    let statement = db.property_graph().unwrap();
-    db.execute(
-        &statement.replace("CREATE PROPERTY", "CREATE OR REPLACE PROPERTY"),
-        &[],
+/// Run what the notice names.
+fn index(db: &Database) {
+    let statements = named(db);
+    assert!(!statements.is_empty());
+    for statement in statements {
+        db.execute(&statement, &[]).unwrap();
+    }
+}
+
+fn indexed(db: &Database) -> Vec<String> {
+    column(
+        db,
+        "SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
     )
-    .unwrap();
-    assert_eq!(made(&db), traversals());
-    assert_eq!(recorded(&db), traversals());
 }
 
-#[test]
-fn an_index_the_user_has_on_the_column_is_used_not_repeated() {
-    let db = database();
-    db.execute_batch("CREATE INDEX knows_by_dst ON knows(dst, src)")
-        .unwrap();
-    pin(&db);
-    assert_eq!(made(&db), [person_city()]);
-    assert_eq!(recorded(&db), [person_city()]);
-    // and the one the user made is not HumemDB's: dropping the graph leaves it
-    db.execute("DROP PROPERTY GRAPH inferred", &[]).unwrap();
-    assert!(made(&db).is_empty());
-    assert_eq!(
-        column(
-            &db,
-            "SELECT name FROM sqlite_schema WHERE name = 'knows_by_dst'"
-        ),
-        ["knows_by_dst"]
-    );
-}
+const GRAPH: &str = "
+CREATE NODE TABLE person(id INT64 PRIMARY KEY);
+CREATE REL TABLE knows(FROM person TO person, since INT64);
+";
 
-#[test]
-fn an_index_on_one_end_of_an_edge_table_does_not_stand_for_both() {
-    let db = database();
-    db.execute_batch("CREATE INDEX knows_by_dst ON knows(dst)")
-        .unwrap();
-    pin(&db);
-    assert_eq!(made(&db), traversals());
-}
-
-#[test]
-fn create_or_replace_renews_the_one_column_indexes_of_an_older_version() {
+fn declared() -> Database {
     let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY);
-         CREATE TABLE likes(src INTEGER NOT NULL REFERENCES person(id),
-                            dst INTEGER NOT NULL REFERENCES person(id));",
-    )
-    .unwrap();
-    pin(&db);
-    let new = made(&db);
-    // the database as 0.5 left it: one column each, recorded as HumemDB's own
-    for index in &new {
-        db.execute_batch(&format!("DROP INDEX \"{index}\""))
-            .unwrap();
-    }
-    db.execute_batch("DELETE FROM humemdb_objects WHERE kind = 'TRAVERSAL'")
-        .unwrap();
-    for column in ["src", "dst"] {
-        let old = name("likes", &[column]);
-        db.execute_batch(&format!(
-            "CREATE INDEX \"{old}\" ON likes({column});
-             INSERT INTO humemdb_objects (name, kind, entity, tbl, columns, type, object, sql)
-             VALUES ('{old}', 'TRAVERSAL', 'likes', 'likes', '[\"{column}\"]', 'index', '{old}', '')"
-        ))
-        .unwrap();
-    }
-    let statement = db.property_graph().unwrap();
-    db.execute(
-        &statement.replace("CREATE PROPERTY", "CREATE OR REPLACE PROPERTY"),
-        &[],
-    )
-    .unwrap();
-    assert_eq!(made(&db), new);
-    assert_eq!(recorded(&db), new);
+    db.execute_batch(GRAPH).unwrap();
+    db
+}
+
+/// The two indexes of the relationship table `knows`.
+fn knows() -> Vec<String> {
+    let mut v = vec![
+        name("knows", &["dst", "src"]),
+        name("knows", &["src", "dst"]),
+    ];
+    v.sort();
+    v
 }
 
 #[test]
 fn a_pattern_that_closes_a_cycle_searches_by_both_ends() {
-    let db = database();
-    pin(&db);
+    let db = declared();
     for q in [
         "SELECT dst FROM knows WHERE src = 1 AND dst = 2",
         "SELECT src FROM knows WHERE dst = 2",
@@ -196,49 +143,11 @@ fn a_pattern_that_closes_a_cycle_searches_by_both_ends() {
 }
 
 #[test]
-fn a_traversal_index_does_not_stand_in_the_way_of_a_constraint_on_the_same_columns() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE student(id INTEGER PRIMARY KEY);
-         CREATE TABLE course(id INTEGER PRIMARY KEY);
-         CREATE TABLE enrollment(id INTEGER PRIMARY KEY, student_id INTEGER REFERENCES student(id),
-                                 course_id INTEGER REFERENCES course(id));
-         CREATE PROPERTY GRAPH g
-           VERTEX TABLES (student, course, enrollment)
-           EDGE TABLES (enrollment AS took
-             SOURCE KEY (student_id) REFERENCES student (id)
-             DESTINATION KEY (course_id) REFERENCES course (id));",
-    )
-    .unwrap();
-    assert!(made(&db).contains(&name("enrollment", &["student_id", "course_id"])));
-    db.cypher(
-        "CREATE CONSTRAINT once FOR (e:enrollment) REQUIRE (e.student_id, e.course_id) IS UNIQUE",
-        &[],
-    )
-    .unwrap();
-}
-
-#[test]
-fn an_edge_table_whose_end_is_its_own_key_gets_no_index_of_both_ends() {
-    let db = database();
-    db.execute_batch(
-        "CREATE PROPERTY GRAPH g
-           VERTEX TABLES (city, person)
-           EDGE TABLES (person AS lives_in
-             SOURCE KEY (id) REFERENCES person (id)
-             DESTINATION KEY (city_id) REFERENCES city (id));",
-    )
-    .unwrap();
-    // `lives_in` needs `person(city_id)` alone; `knows` is inferred as before
-    assert_eq!(made(&db), traversals());
-}
-
-#[test]
-fn dropping_the_graph_drops_its_traversal_indexes() {
-    let db = database();
-    pin(&db);
-    assert_eq!(made(&db), traversals());
-    db.execute("DROP PROPERTY GRAPH inferred", &[]).unwrap();
+fn dropping_the_relationship_table_drops_its_traversal_indexes() {
+    let db = declared();
+    assert_eq!(made(&db), knows());
+    assert_eq!(recorded(&db), knows());
+    db.execute("DROP TABLE knows", &[]).unwrap();
     assert!(made(&db).is_empty());
     assert!(recorded(&db).is_empty());
 }
@@ -254,7 +163,7 @@ fn a_traversal_in_each_direction_runs_by_an_index() {
     let before: Vec<String> = queries.iter().map(|q| plan(&db, q)).collect();
     assert!(before[0].contains("SCAN person"), "{}", before[0]);
     assert!(before[2].contains("SCAN knows"), "{}", before[2]);
-    pin(&db);
+    index(&db);
     for q in queries {
         let p = plan(&db, q);
         assert!(
@@ -302,10 +211,6 @@ fn a_relationship_table_between_sql_tables_is_made_with_its_indexes() {
         let p = plan(&db, q);
         assert!(p.contains("INDEX") && !p.contains("SCAN"), "{q}: {p}");
     }
-    // the graph over these tables has nothing left to make
-    let before = made(&db);
-    pin(&db);
-    assert_eq!(made(&db), before);
 }
 
 #[test]
@@ -335,8 +240,9 @@ fn an_inferred_mapping_gives_one_notice_and_an_indexed_one_none() {
     assert!(again.notices.is_empty(), "{:?}", again.notices);
     let other = db.cypher("MATCH (c:city) RETURN c.name AS n", &[]).unwrap();
     assert!(other.notices.is_empty(), "{:?}", other.notices);
-    // running the statement that was named fixes it
-    pin(&db);
+    // running the statements that were named fixes it
+    index(&db);
+    assert_eq!(indexed(&db), ["knows_dst_src", "person_city_id"]);
     let fixed = db
         .cypher("MATCH (p:person) RETURN p.name AS n", &[])
         .unwrap();
@@ -378,74 +284,39 @@ fn a_referenced_key_that_is_not_unique_gets_the_constraint_in_the_same_notice() 
 }
 
 #[test]
-fn the_indexes_share_the_transaction_of_the_graph_whichever_it_is() {
-    // inside a caller's transaction that rolls back: neither the graph nor its indexes remain
-    let db = database();
-    let statement = db.property_graph().unwrap();
+fn the_indexes_share_the_transaction_of_the_table_whichever_it_is() {
+    let create = "CREATE REL TABLE knows(FROM person TO person)";
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE NODE TABLE person(id INT64 PRIMARY KEY)")
+        .unwrap();
+    // inside a caller's transaction that rolls back: neither the table nor its indexes remain
     let rolled = db.transaction(|tx| {
-        tx.execute(&statement, &[])?;
+        tx.execute(create, &[])?;
         Err::<(), _>(humemdb::Error::Rollback("undo".into()))
     });
     assert!(rolled.is_err());
     assert!(made(&db).is_empty());
-    assert!(
-        db.property_graph()
-            .unwrap()
-            .starts_with("CREATE PROPERTY GRAPH inferred")
-    );
-    assert!(
-        column(
-            &db,
-            "SELECT name FROM sqlite_schema WHERE name = 'humemdb_objects'"
-        )
-        .is_empty()
-            || recorded(&db).is_empty()
-    );
-    // a graph that is refused in autocommit leaves no index either
-    let refused = db.execute(
-        "CREATE PROPERTY GRAPH bad VERTEX TABLES (nothing_here)",
-        &[],
-    );
-    assert!(refused.is_err());
-    assert!(made(&db).is_empty());
+    assert!(recorded(&db).is_empty());
     // inside a transaction that commits: both
     db.transaction(|tx| {
-        tx.execute(&statement, &[])?;
+        tx.execute(create, &[])?;
         Ok(())
     })
     .unwrap();
-    assert_eq!(made(&db), traversals());
-    // and dropping the graph in a transaction that rolls back keeps both
+    assert_eq!(made(&db), knows());
+    // and dropping the table in a transaction that rolls back keeps both
     let rolled = db.transaction(|tx| {
-        tx.execute("DROP PROPERTY GRAPH inferred", &[])?;
+        tx.execute("DROP TABLE knows", &[])?;
         Err::<(), _>(humemdb::Error::Rollback("undo".into()))
     });
     assert!(rolled.is_err());
-    assert_eq!(made(&db), traversals());
-    assert_eq!(recorded(&db), traversals());
+    assert_eq!(made(&db), knows());
+    assert_eq!(recorded(&db), knows());
 }
 
 #[test]
-fn names_do_not_collide_and_a_users_index_of_the_same_name_in_any_case_is_never_ours() {
+fn names_of_traversal_indexes_do_not_collide() {
     assert_ne!(name("a_b", &["c"]), name("a", &["b_c"]));
-    let db = database();
-    // the user's own unique index, named like ours in capitals: pinning leaves it, and the
-    // graph's drop never removes it
-    let upper = person_city().to_uppercase();
-    db.execute_batch(&format!("CREATE UNIQUE INDEX {upper} ON person(name)"))
-        .unwrap();
-    pin(&db);
-    assert!(!recorded(&db).contains(&person_city()));
-    db.execute("DROP PROPERTY GRAPH inferred", &[]).unwrap();
-    assert_eq!(
-        column(
-            &db,
-            "SELECT name FROM sqlite_schema WHERE name = '{}' COLLATE NOCASE"
-                .replace("{}", &upper)
-                .as_str()
-        ),
-        [upper]
-    );
 }
 
 #[test]
@@ -459,8 +330,8 @@ fn an_index_of_another_collation_or_an_expression_does_not_cover_the_column() {
         .notices
         .join(" ");
     assert!(text.contains("person(city_id)"), "{text}");
-    pin(&db);
-    assert!(made(&db).contains(&person_city()));
+    index(&db);
+    assert!(indexed(&db).contains(&"person_city_id".to_owned()));
     // a unique index on a key and an expression does not make the key unique
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
@@ -479,22 +350,23 @@ fn an_index_of_another_collation_or_an_expression_does_not_cover_the_column() {
 }
 
 #[test]
-fn a_failed_index_step_leaves_nothing_of_the_graph_in_the_callers_transaction() {
-    let db = database();
-    // a table of the name of an index that the graph would make: the step fails
-    db.execute_batch(&format!("CREATE TABLE \"{}\"(x)", person_city()))
+fn a_failed_index_step_leaves_nothing_of_the_table_in_the_callers_transaction() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE NODE TABLE person(id INT64 PRIMARY KEY)")
         .unwrap();
-    let statement = db.property_graph().unwrap();
+    // a table of the name of an index that the statement would make: the step fails
+    let taken = name("knows", &["src", "dst"]);
+    db.execute_batch(&format!("CREATE TABLE \"{taken}\"(x)"))
+        .unwrap();
     db.transaction(|tx| {
-        assert!(tx.execute(&statement, &[]).is_err());
+        assert!(
+            tx.execute("CREATE REL TABLE knows(FROM person TO person)", &[])
+                .is_err()
+        );
         Ok(())
     })
     .unwrap();
-    assert!(
-        db.property_graph()
-            .unwrap()
-            .starts_with("CREATE PROPERTY GRAPH inferred")
-    );
+    assert!(column(&db, "SELECT name FROM sqlite_schema WHERE name = 'knows'").is_empty());
     assert!(recorded(&db).is_empty());
     assert!(made(&db).is_empty());
 }
@@ -510,8 +382,8 @@ fn explain_carries_the_warning_and_a_stale_one_is_not_told() {
         "{:?}",
         plan.notices
     );
-    // pinned before any statement carried it: nothing is told afterwards
-    pin(&db);
+    // indexed before any statement carried it: nothing is told afterwards
+    index(&db);
     let rows = db
         .cypher("MATCH (p:person) RETURN p.name AS n", &[])
         .unwrap();
@@ -529,8 +401,11 @@ fn a_temp_table_of_the_same_name_does_not_give_its_collation_to_the_main_column(
         "CREATE TEMP TABLE person(id INTEGER PRIMARY KEY, city_id INTEGER COLLATE NOCASE)",
     )
     .unwrap();
-    pin(&db);
-    assert!(made(&db).contains(&person_city()), "{:?}", made(&db));
+    let statements = named(&db);
+    assert!(
+        statements.iter().any(|s| s.contains("ON person (city_id)")),
+        "{statements:?}"
+    );
 }
 
 #[test]
@@ -539,24 +414,28 @@ fn an_explain_in_a_rolled_back_transaction_leaves_the_notice_state_of_the_held_m
     let q = "MATCH (p:person) RETURN p.name AS n";
     // 1. a statement reads the mapping and carries its notice
     assert_eq!(db.cypher(q, &[]).unwrap().notices.len(), 1);
-    // 2. an explain in a transaction that makes the graph sees no gap; the transaction is undone
-    let statement = db.property_graph().unwrap();
+    // 2. an explain in a transaction that makes the indexes sees no gap; the transaction is undone
+    let statements = named(&db);
     let undone = db.transaction(|tx| {
-        tx.execute(&statement, &[])?;
+        for statement in &statements {
+            tx.execute(statement, &[])?;
+        }
         let plan = tx.explain(q, &[])?;
         assert!(plan.notices.is_empty(), "{:?}", plan.notices);
         Err::<(), _>(humemdb::Error::Rollback("undo".into()))
     });
     assert!(undone.is_err());
-    assert!(made(&db).is_empty());
+    assert!(indexed(&db).is_empty());
     // 3. the mapping is the one of step 1 and was told: a schema change that leaves the same gap
     //    does not tell it again
     db.execute_batch("CREATE TABLE other(x)").unwrap();
     let rows = db.cypher(q, &[]).unwrap();
     assert!(rows.notices.is_empty(), "{:?}", rows.notices);
     // and a committed fix still clears the state: the gap comes back, it is told again
-    pin(&db);
+    index(&db);
     assert!(db.cypher(q, &[]).unwrap().notices.is_empty());
-    db.execute("DROP PROPERTY GRAPH inferred", &[]).unwrap();
+    for index in indexed(&db) {
+        db.execute(&format!("DROP INDEX {index}"), &[]).unwrap();
+    }
     assert_eq!(db.cypher(q, &[]).unwrap().notices.len(), 1);
 }

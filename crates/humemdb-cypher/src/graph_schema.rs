@@ -5,8 +5,8 @@
 //! Each statement compiles to one [`Program`] of `Execute` and `Check` steps, which the runner
 //! runs in the transaction of the caller (its own, in autocommit): the SQLite table, its foreign
 //! keys, the traversal indexes of #510, and a row of `humemdb_objects` of the kind [`KIND`] that
-//! holds the element of the table in the form of `CREATE PROPERTY GRAPH`, so that the mapping
-//! includes the label or the type. The crate does no I/O: the runner passes what it read.
+//! holds the element of the table ([`crate::element`]), so that the mapping includes the label
+//! or the type. The crate does no I/O: the runner passes what it read.
 //!
 //! The type names are LadybugDB's. The SQL types follow SQLite's affinity, and the dates and
 //! datetimes are text that the element casts (`docs/dates.md`):
@@ -22,7 +22,7 @@
 //! | `TIMESTAMP` | `TEXT` | local datetime |
 //! | `TIMESTAMPTZ` | `TEXT` | datetime |
 
-use crate::graph_ddl::{self, Element, EndRef, LabelDef, PropertyDef, PropertyList};
+use crate::element::{self, Element, EndRef, PropertyDef};
 use crate::mapping::{Catalog, Mapping, Recorded, Table, ValueType};
 use crate::render::quote;
 use crate::schema;
@@ -45,7 +45,7 @@ pub struct Declared {
     pub node: bool,
     /// Made by a constraint: the table is open, so a later constraint may add a column to it.
     pub by_constraint: bool,
-    /// The element, as [`graph_ddl::element_text`] writes it.
+    /// The element, as [`Element::text`] writes it.
     pub text: String,
 }
 
@@ -894,21 +894,10 @@ struct MCol {
 
 impl Model {
     fn prop(&self, column: &str) -> Option<&PropertyDef> {
-        match self.element.labels.first()?.properties.as_ref()? {
-            PropertyList::Columns(items) => items.iter().find(|p| eq(&p.column, column)),
-            _ => None,
-        }
-    }
-
-    fn props_mut(&mut self) -> &mut Vec<PropertyDef> {
-        let label = &mut self.element.labels[0];
-        if !matches!(label.properties, Some(PropertyList::Columns(_))) {
-            label.properties = Some(PropertyList::Columns(Vec::new()));
-        }
-        match label.properties.as_mut() {
-            Some(PropertyList::Columns(items)) => items,
-            _ => unreachable!("set above"),
-        }
+        self.element
+            .properties
+            .iter()
+            .find(|p| eq(&p.column, column))
     }
 
     fn col(&self, name: &str) -> Option<&MCol> {
@@ -931,9 +920,8 @@ impl Model {
 
     fn add_property(&mut self, column: &str, ty: Option<Ty>) {
         let cast = ty.and_then(Ty::cast);
-        self.props_mut().push(PropertyDef {
+        self.element.properties.push(PropertyDef {
             column: column.to_owned(),
-            name: column.to_owned(),
             cast,
         });
     }
@@ -986,13 +974,7 @@ impl Model {
         [&self.element.source, &self.element.destination]
             .into_iter()
             .flatten()
-            .map(|e| {
-                (
-                    e.key.clone().unwrap_or_default(),
-                    e.element.clone(),
-                    e.referenced.clone().unwrap_or_default(),
-                )
-            })
+            .map(|e| (e.key.clone(), e.table.clone(), e.referenced.clone()))
             .collect()
     }
 }
@@ -1022,18 +1004,8 @@ fn model_of(q: &str, w: &World, d: &Declared) -> Result<Model, Error> {
             }
         })
         .collect();
-    let elements = graph_ddl::parse_declared(&if d.node {
-        format!("VERTEX TABLES ({})", d.text)
-    } else {
-        format!("EDGE TABLES ({})", d.text)
-    })
-    .map_err(|e| fail(q, format!("the record of {} does not parse ({e})", d.table)))?;
-    let element = elements
-        .vertex_tables
-        .into_iter()
-        .chain(elements.edge_tables)
-        .next()
-        .ok_or_else(|| fail(q, format!("the record of {} is empty", d.table)))?;
+    let element = element::parse(&d.text)
+        .map_err(|e| fail(q, format!("the record of {} does not parse ({e})", d.table)))?;
     Ok(Model {
         name: t.name.clone(),
         node: d.node,
@@ -1051,16 +1023,10 @@ fn model_of(q: &str, w: &World, d: &Declared) -> Result<Model, Error> {
 fn new_element(name: &str, key: Vec<String>) -> Element {
     Element {
         table: name.to_owned(),
-        alias: None,
-        key: Some(key),
+        key,
         source: None,
         destination: None,
-        labels: vec![LabelDef {
-            name: None,
-            properties: Some(PropertyList::Columns(Vec::new())),
-        }],
-        dynamic_label: None,
-        dynamic_properties: None,
+        properties: Vec::new(),
     }
 }
 
@@ -1179,7 +1145,7 @@ impl Model {
             self.cols.retain(|c| c.name != MADE_KEY);
         }
         self.key = key.to_vec();
-        self.element.key = Some(key.to_vec());
+        self.element.key = key.to_vec();
         if was_made && self.exists {
             self.remake = Some(format!("make {} the key", key.join(", ")));
             self.rekey = true;
@@ -1205,9 +1171,9 @@ fn put(m: &Model, by_constraint: bool) -> Vec<Step> {
             lit(KIND),
             lit(entity),
             lit(&m.name),
-            // not the table name alone: a stored property graph keys its row by its name
+            // the kind and the table name: the row's object, as database files hold it
             lit(&format!("{KIND} {}", m.name)),
-            lit(&graph_ddl::element_text(&m.element)),
+            lit(&m.element.text()),
         )),
     ]
 }
@@ -1241,7 +1207,7 @@ fn finish(q: &str, w: &World, m: Model) -> Result<Vec<Step>, Error> {
         let referenced = m.rekey
             && w.declared.iter().filter(|d| !d.node).any(|d| {
                 d.text
-                    .contains(&format!("REFERENCES {}", graph_ddl::ident(&m.name)))
+                    .contains(&format!("REFERENCES {}", element::ident(&m.name)))
             });
         if referenced {
             return Err(fail(
@@ -1404,7 +1370,7 @@ fn command(q: &str, cmd: &Command, w: &World) -> Result<Program, Error> {
                 quote(&real)
             ));
             m.cols.retain(|c| c.name != real);
-            m.props_mut().retain(|p| p.column != real);
+            m.element.properties.retain(|p| p.column != real);
             Ok(())
         }),
         Command::RenameColumn { table, from, to } => alter(q, w, table, |m| {
@@ -1425,10 +1391,9 @@ fn command(q: &str, cmd: &Command, w: &World) -> Result<Program, Error> {
             if let Some(c) = m.cols.iter_mut().find(|c| c.name == real) {
                 c.name = to.clone();
             }
-            for p in m.props_mut() {
+            for p in &mut m.element.properties {
                 if p.column == real {
                     p.column = to.clone();
-                    p.name = to.clone();
                 }
             }
             Ok(())
@@ -1560,7 +1525,7 @@ fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program
             .filter(|r| {
                 !r.node
                     && r.text
-                        .contains(&format!("REFERENCES {}", graph_ddl::ident(&d.table)))
+                        .contains(&format!("REFERENCES {}", element::ident(&d.table)))
             })
             .map(|r| r.table.as_str())
             .collect();
@@ -1590,7 +1555,7 @@ fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program
     Ok(program(vec![
         exec(format!("DROP TABLE IF EXISTS {}", main_table(&d.table))),
         exec(format!(
-            "DELETE FROM {} WHERE tbl = {} AND kind <> 'PROPERTY GRAPH'",
+            "DELETE FROM {} WHERE tbl = {}",
             crate::mapping::RECORD_TABLE,
             lit(&d.table)
         )),
@@ -1626,9 +1591,8 @@ fn name_free(
         return Err(fail(
             q,
             format!(
-                "a table named {name} exists and HumemDB did not declare it: it is mapped by \
-                 its keys already (conn.property_graph() shows how), so use another name, or \
-                 map it with CREATE PROPERTY GRAPH"
+                "a table named {name} exists and HumemDB did not declare it: a table with a \
+                 primary key is in the graph already, so use another name"
             ),
         ));
     }
@@ -1758,7 +1722,12 @@ fn retype_from(m: &mut Model, column: &str, have: ValueType, ty: Ty) -> Result<(
         return Ok(());
     }
     if have == ValueType::Any {
-        if let Some(p) = m.props_mut().iter_mut().find(|p| eq(&p.column, column)) {
+        if let Some(p) = m
+            .element
+            .properties
+            .iter_mut()
+            .find(|p| eq(&p.column, column))
+        {
             p.cast = Some(ty.value_type());
         }
         return Ok(());
@@ -1788,8 +1757,8 @@ fn create_rel(
         return Ok(program(Vec::new()));
     }
     // a table of the user's that its keys map by themselves is an end too: the declarations
-    // reload on top of that mapping, and its key is a primary key. A table that a stored
-    // `CREATE PROPERTY GRAPH` maps in another way is not.
+    // reload on top of that mapping, and its key is a primary key. A table that a mapping
+    // declared in code maps in another way is not.
     let base = Mapping::infer(w.catalog).ok().map(|i| i.mapping);
     let inferred = |n: &crate::mapping::NodeSource| {
         base.as_ref().is_some_and(|b| {
@@ -1807,7 +1776,7 @@ fn create_rel(
             .collect();
         match found.as_slice() {
             // a table that this module declared has a key that a foreign key may name, and the
-            // declarations reload without the stored property graph; another table has neither
+            // declarations reload on top of the inferred mapping; another table has neither
             [one] if declared_of(w, &one.table).is_some_and(|d| d.node) || inferred(one) => Ok(one),
             [one] => Err(fail(
                 q,
@@ -1899,9 +1868,9 @@ fn create_rel(
             own.push(column);
         }
         ends.push(EndRef {
-            key: Some(own),
-            element: node.table.clone(),
-            referenced: Some(node.key.clone()),
+            key: own,
+            table: node.table.clone(),
+            referenced: node.key.clone(),
         });
     }
     let mut ends = ends.into_iter();
@@ -1913,7 +1882,7 @@ fn create_rel(
     let ends: Vec<Vec<String>> = [&m.element.source, &m.element.destination]
         .into_iter()
         .flatten()
-        .map(|e| e.key.clone().unwrap_or_default())
+        .map(|e| e.key.clone())
         .collect();
     let mut steps = finish(q, w, m)?;
     // the traversal indexes of #510, both ways, each with both ends: the identity of an edge
@@ -2044,7 +2013,7 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
                     q,
                     format!(
                         "a table named {label} exists and is not mapped to the label {label}: \
-                         use the label of its mapping (conn.property_graph() shows it)"
+                         a label is a table's name as written, so use that, or a name that no table has"
                     ),
                 ));
             }
@@ -2088,8 +2057,7 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
                     q,
                     format!(
                         "the property {p} of {label} maps the column {column}, which the table \
-                         {} does not have: restore the column, or map the property again with \
-                         CREATE PROPERTY GRAPH",
+                         {} does not have: restore the column",
                         m.name
                     ),
                 ));
@@ -2108,13 +2076,13 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
             });
             let fix = if m.col(p).is_some() {
                 format!(
-                    "the column {p} exists but the mapping gives it another name or none: map it \
-                     with CREATE PROPERTY GRAPH (PROPERTIES ({p}) in the table's element)"
+                    "the column {p} exists but is not a property (a column added in SQL is \
+                     none): copy its values to another table, ALTER TABLE {label} DROP {p}, and \
+                     add it again with ALTER TABLE {label} ADD {p} <type>"
                 )
             } else {
                 format!(
-                    "add it first with ALTER TABLE {label} ADD {p} {}, or map a column to it \
-                     with CREATE PROPERTY GRAPH",
+                    "add it first with ALTER TABLE {label} ADD {p} {}",
                     ty.map_or("<type>", Ty::name)
                 )
             };
@@ -2207,7 +2175,7 @@ fn not_null(w: &World, node: &crate::mapping::NodeSource, column: &str) -> bool 
         || node.key.iter().any(|k| k == column)
 }
 
-/// A constraint on a label whose table the user made (inference or `CREATE PROPERTY GRAPH`).
+/// A constraint on a label whose table the user made, which inference or a mapping in code maps.
 fn user_node_constraint(
     q: &str,
     s: &Schema,
@@ -2279,8 +2247,8 @@ fn user_node_constraint(
                 q,
                 format!(
                     "{label}.{} is {have:?} in the mapping and the constraint says {}: nothing is \
-                     changed. Declare the type of the column with CREATE PROPERTY GRAPH (CAST \
-                     (column AS type) AS name), or change the constraint",
+                     changed. The table is yours, and the type of a property follows the SQL type \
+                     of its column: change the constraint",
                     props[0],
                     want.name()
                 ),

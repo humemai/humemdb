@@ -489,7 +489,7 @@ CREATE NODE TABLE City(id INT64, name STRING, PRIMARY KEY (id)); then this state
 [(1, 'Seoul')]
 ```
 
-So the data is stored once, in tables that SQL reads too. To keep properties that no column lists, give a table a JSON column and map it with [`DYNAMIC PROPERTIES`](mapping.md#a-label-and-properties-in-columns).
+So the data is stored once, in tables that SQL reads too. To keep fields that have no column of their own, give a table a [`JSON` column](mapping.md#a-column-declared-json) and read them by key, as in `m.profile.city`.
 
 ## Join the models in one query
 

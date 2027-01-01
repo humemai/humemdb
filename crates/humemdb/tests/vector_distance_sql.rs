@@ -3,6 +3,7 @@
 //! an indexed column is answered from the index with the same rows and scores.
 
 use humemdb::{Database, Value};
+use humemdb_cypher::mapping::{Mapping, NodeSource, Property, ValueType};
 
 const DIMS: usize = 8;
 
@@ -766,14 +767,44 @@ fn a_temp_table_of_the_name_is_searched_not_the_index_of_main() {
     assert_eq!(r, vec![vec![int(10)]]);
 }
 
+/// `(table, labels, [(property, column, type)])`.
+type Node<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a str, ValueType)]);
+
+/// A mapping at open, which can give a node table another label or a property another name than
+/// the table and its columns.
+fn mapped(nodes: &[Node]) -> Database {
+    let mapping = Mapping {
+        nodes: nodes
+            .iter()
+            .map(|(table, labels, properties)| NodeSource {
+                labels: labels.iter().map(|l| (*l).into()).collect(),
+                table: (*table).into(),
+                key: vec!["id".into()],
+                properties: properties
+                    .iter()
+                    .map(|(name, column, value_type)| Property {
+                        name: (*name).into(),
+                        column: (*column).into(),
+                        value_type: *value_type,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        ..Mapping::default()
+    };
+    Database::open_in_memory_with(humemdb::Options::with_mapping(mapping)).unwrap()
+}
+
 #[test]
 fn an_index_on_a_name_that_is_a_label_and_not_a_table_is_refused() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE NODE TABLE src(id INT64 PRIMARY KEY, v BLOB);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (src KEY (id) LABEL alias PROPERTIES (id, v));",
-    )
-    .unwrap();
+    use ValueType::{Bytes, Integer};
+    let db = mapped(&[(
+        "src",
+        &["alias"],
+        &[("id", "id", Integer), ("v", "v", Bytes)],
+    )]);
+    db.execute_batch("CREATE TABLE src(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
     let e = db
         .execute(
             "CREATE VECTOR INDEX i ON alias(v) WITH (dimensions = 2)",
@@ -786,12 +817,18 @@ fn an_index_on_a_name_that_is_a_label_and_not_a_table_is_refused() {
 
 #[test]
 fn the_sql_column_is_resolved_to_the_property_that_maps_it() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE NODE TABLE doc(id INT64 PRIMARY KEY, v BLOB, w BLOB);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (doc KEY (id) LABEL Doc PROPERTIES (id, w AS v, v AS other));",
-    )
-    .unwrap();
+    use ValueType::{Bytes, Integer};
+    let db = mapped(&[(
+        "doc",
+        &["Doc"],
+        &[
+            ("id", "id", Integer),
+            ("v", "w", Bytes),
+            ("other", "v", Bytes),
+        ],
+    )]);
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, v BLOB, w BLOB)")
+        .unwrap();
     db.execute("CREATE VECTOR INDEX i ON doc(v) WITH (dimensions = 2)", &[])
         .unwrap();
     let triggers = rows(
@@ -877,51 +914,19 @@ fn a_temp_table_of_the_target_name_refuses_the_index_statement() {
 
 #[test]
 fn a_label_shared_with_another_table_does_not_stop_the_index_statement() {
-    let db = Database::open_in_memory().unwrap();
+    use ValueType::{Bytes, Integer};
+    let properties: &[(&str, &str, ValueType)] = &[("id", "id", Integer), ("v", "v", Bytes)];
+    let db = mapped(&[
+        ("a", &["Common", "A"], properties),
+        ("b", &["Common"], properties),
+    ]);
     db.execute_batch(
-        "CREATE NODE TABLE a(id INT64 PRIMARY KEY, v BLOB);
-         CREATE NODE TABLE b(id INT64 PRIMARY KEY, v BLOB);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (a KEY (id) LABEL Common LABEL A, b KEY (id) LABEL Common);",
+        "CREATE TABLE a(id INTEGER PRIMARY KEY, v BLOB);
+         CREATE TABLE b(id INTEGER PRIMARY KEY, v BLOB);",
     )
     .unwrap();
     db.execute("CREATE VECTOR INDEX i ON a(v) WITH (dimensions = 2)", &[])
         .unwrap();
-}
-
-#[test]
-fn the_index_statement_resolves_its_label_against_the_mapping_in_force() {
-    // two handles of one file stand for two processes: the second changes the mapping after the
-    // first has read it, and the statement of the first is converted against the new one (#583)
-    let dir = std::env::temp_dir().join(format!("humemdb-vsql-map-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("m.db");
-    let (one, two) = {
-        let one = Database::open(&path).unwrap();
-        one.execute_batch(
-            "CREATE NODE TABLE a(id INT64 PRIMARY KEY, v BLOB);
-             CREATE NODE TABLE b(id INT64 PRIMARY KEY, v BLOB);
-             CREATE PROPERTY GRAPH g VERTEX TABLES (a KEY (id) LABEL Only, b KEY (id) LABEL Other);",
-        )
-        .unwrap();
-        (one, Database::open(&path).unwrap())
-    };
-    one.execute("CREATE VECTOR INDEX i ON a(v) WITH (dimensions = 2)", &[])
-        .unwrap();
-    // the label Only now names b: the index of a must not be built on it
-    two.execute_batch(
-        "CREATE OR REPLACE PROPERTY GRAPH g VERTEX TABLES (a KEY (id) LABEL Other, b KEY (id) LABEL Only)",
-    )
-    .unwrap();
-    one.execute("CREATE VECTOR INDEX j ON a(v) WITH (dimensions = 2)", &[])
-        .unwrap();
-    let on_a = rows(
-        &one,
-        "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'humemdb_vector_j%' AND tbl_name = 'a'",
-        &[],
-    );
-    assert_eq!(on_a[0][0], Value::from(3), "{on_a:?}");
-    drop((one, two));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- float32 near-tie beyond the candidate slack (#581) ----------------------------------------

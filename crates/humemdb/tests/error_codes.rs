@@ -155,7 +155,6 @@ fn every_advice_after_a_colon_is_in_fix() {
     let db = Database::open_in_memory().unwrap();
     db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT)", &[])
         .unwrap();
-    db.execute("CREATE TABLE nokey(a INTEGER)", &[]).unwrap();
     db.execute("CREATE TABLE person(id INTEGER PRIMARY KEY)", &[])
         .unwrap();
     db.execute(
@@ -176,16 +175,6 @@ fn every_advice_after_a_colon_is_in_fix() {
     check(
         cypher("RETURN abs('x')"),
         "convert it, as in abs(toInteger(x))",
-    );
-    check(
-        db.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (nokey)", &[])
-            .unwrap_err(),
-        "add KEY (column, ...) to say which columns identify a row",
-    );
-    check(
-        db.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (gone)", &[])
-            .unwrap_err(),
-        "create it first, or fix the name (tables: t, nokey, person, knows)",
     );
     check(
         db.cypher("MATCH (p:person {id: 1}) DELETE p", &[])

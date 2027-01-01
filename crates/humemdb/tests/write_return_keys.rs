@@ -1,16 +1,79 @@
 //! A `RETURN` or `WITH` after a write that reads a row back by its key, and two refusals (#988).
 
-use humemdb::Database;
+use humemdb::{Database, Mapping, Options};
+use humemdb_cypher::mapping::{
+    End, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
+
+/// `tag` and `log` are nodes, `knows` and `likes` relationships from `tag` to `tag` with the key
+/// `id`. The tables alone would make `knows` a node, and `likes` nothing.
+fn mapping() -> Mapping {
+    let properties = |columns: &[(&str, ValueType)]| -> Vec<Property> {
+        columns
+            .iter()
+            .map(|&(name, value_type)| Property {
+                name: name.into(),
+                column: name.into(),
+                value_type,
+            })
+            .collect()
+    };
+    let node = |table: &str, key: &str, columns: &[(&str, ValueType)]| NodeSource {
+        labels: vec![table.into()],
+        table: table.into(),
+        key: vec![key.into()],
+        properties: properties(columns),
+    };
+    let end = |column: &str| End {
+        table: "tag".into(),
+        columns: vec![column.into()],
+        referenced: vec!["name".into()],
+    };
+    let edge = |table: &str, columns: &[(&str, ValueType)]| RelationshipSource {
+        rel_type: table.into(),
+        origin: RelationshipOrigin::Table {
+            table: table.into(),
+            key: vec!["id".into()],
+        },
+        from: end("a"),
+        to: end("b"),
+        properties: properties(columns),
+        enforced: false,
+    };
+    Mapping {
+        nodes: vec![
+            node(
+                "tag",
+                "name",
+                &[("name", ValueType::String), ("note", ValueType::String)],
+            ),
+            node(
+                "log",
+                "id",
+                &[("id", ValueType::Integer), ("seen", ValueType::Integer)],
+            ),
+        ],
+        relationships: vec![
+            edge(
+                "knows",
+                &[("id", ValueType::String), ("since", ValueType::Integer)],
+            ),
+            edge("likes", &[("id", ValueType::Integer)]),
+        ],
+        ..Mapping::default()
+    }
+}
 
 fn db() -> Database {
-    let db = Database::open_in_memory().unwrap();
+    let db = Database::open_in_memory_with(Options::with_mapping(mapping())).unwrap();
     for sql in [
         "CREATE TABLE tag(name TEXT PRIMARY KEY, note TEXT)",
         "CREATE TABLE log(id INTEGER PRIMARY KEY, seen INTEGER)",
         "CREATE TABLE knows(id TEXT PRIMARY KEY, a TEXT REFERENCES tag, b TEXT REFERENCES tag, since INTEGER)",
+        // an edge table that nothing keeps unique
+        "CREATE TABLE likes(id INTEGER, a TEXT, b TEXT)",
         "INSERT INTO tag VALUES (NULL, 'no name')",
         "INSERT INTO log VALUES (1, 0)",
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (tag, log) EDGE TABLES (knows SOURCE KEY (a) REFERENCES tag (name) DESTINATION KEY (b) REFERENCES tag (name))",
     ] {
         db.execute(sql, &[]).unwrap();
     }
@@ -56,10 +119,8 @@ fn a_relationship_is_checked_too_and_a_view_of_edges_still_reads() {
     // an edge table that nothing keeps unique is only read by this statement
     let database = db();
     for sql in [
-        "CREATE TABLE likes(id INTEGER, a TEXT, b TEXT)",
         "INSERT INTO tag VALUES ('a', 'x')",
         "INSERT INTO likes VALUES (7, 'a', 'a')",
-        "CREATE OR REPLACE PROPERTY GRAPH g VERTEX TABLES (tag, log) EDGE TABLES (likes KEY (id) SOURCE KEY (a) REFERENCES tag (name) DESTINATION KEY (b) REFERENCES tag (name))",
     ] {
         database.execute(sql, &[]).unwrap();
     }

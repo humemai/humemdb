@@ -284,11 +284,10 @@ pub(super) fn guards(
 }
 
 /// Whether the table of `source` is an ordinary one that the plan may write: no trigger the
-/// mapping knows, no dynamic columns, not where the open graph keeps names nobody declared.
+/// mapping knows.
 pub(super) fn ordinary(mapping: &Mapping, index: usize) -> bool {
     let source = &mapping.nodes[index];
     !mapping.may_have_trigger(std::iter::once(source.table.as_str()))
-        && mapping.dynamic_of(index).is_none()
 }
 
 fn merge<'a>(
@@ -315,7 +314,7 @@ fn merge<'a>(
         return None;
     };
     plain(insert, node)?;
-    if node.pattern_open > 0 || !node.open.is_empty() || *pattern == 0 {
+    if *pattern == 0 {
         return None;
     }
     let source = &mapping.nodes[node.source];
@@ -574,7 +573,7 @@ fn matched<'a>(
 /// `MATCH (n:L {key: $k}) DELETE n` (or `DETACH DELETE`), alone or under `UNWIND $rows AS r`: the
 /// row is found by its key, and removed by it where no row of another table names it. A node
 /// that has relationships (so that `DELETE` is refused, or `DETACH DELETE` removes them), a table
-/// that holds a relationship of its own row, an `ON DELETE` action, and the open graph are the
+/// that holds a relationship of its own row, and an `ON DELETE` action are the
 /// steps' to run, so the plan never removes what the steps would not.
 fn removed<'a>(
     typer: &Typer<'a>,

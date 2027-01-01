@@ -4,7 +4,6 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use humemdb_cypher::graph_ddl::{self, Statement};
 use humemdb_cypher::mapping::{Catalog, Column, Mapping, Table};
 use humemdb_cypher::{Dialect, Options, Program, Step, compile};
 
@@ -30,13 +29,9 @@ fn mapping() -> Mapping {
             foreign_keys: vec![],
         }],
     };
-    let Statement::Create { graph, .. } =
-        graph_ddl::parse("CREATE PROPERTY GRAPH g VERTEX TABLES (m LABEL M)").unwrap()
-    else {
-        unreachable!()
-    };
-    let inferred = Mapping::infer(&catalog).unwrap().mapping;
-    graph_ddl::resolve(&graph, &catalog, &inferred).unwrap()
+    let mut mapping = Mapping::infer(&catalog).unwrap().mapping;
+    mapping.nodes[0].labels = vec!["M".into()];
+    mapping
 }
 
 fn sql(program: &Program) -> &str {

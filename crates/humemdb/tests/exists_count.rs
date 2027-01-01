@@ -7,12 +7,10 @@ use humemdb::{Database, Error, Value};
 fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, n INTEGER);
-         CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE knows(k INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id),
-                            dst INTEGER NOT NULL REFERENCES person(id), since INTEGER);
-         CREATE TABLE likes(k INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id),
-                            dst INTEGER NOT NULL REFERENCES topic(id));
+        "CREATE NODE TABLE person(id INT64 PRIMARY KEY, name STRING, age INT64, n INT64);
+         CREATE NODE TABLE topic(id INT64 PRIMARY KEY, name STRING);
+         CREATE REL TABLE knows(FROM person TO person, since INT64);
+         CREATE REL TABLE likes(FROM person TO topic);
          CREATE INDEX knows_src ON knows(src);
          INSERT INTO person(id, name, age) VALUES (1, 'Ann', 30), (2, 'Bob', 25), (3, 'Cid', NULL),
              (4, 'Dee', 40), (5, 'Eve', 35);
@@ -20,17 +18,6 @@ fn db() -> Database {
          INSERT INTO knows(src, dst, since) VALUES (1, 2, 2020), (1, 2, 2023), (1, 3, 2021),
              (2, 3, 2022), (3, 1, NULL), (5, 5, 2019);
          INSERT INTO likes(src, dst) VALUES (1, 1), (2, 1), (2, 2), (4, 2);",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g
-             VERTEX TABLES (person, topic)
-             EDGE TABLES (
-                 knows SOURCE KEY (src) REFERENCES person (id)
-                       DESTINATION KEY (dst) REFERENCES person (id),
-                 likes SOURCE KEY (src) REFERENCES person (id)
-                       DESTINATION KEY (dst) REFERENCES topic (id))",
-        &[],
     )
     .unwrap();
     db

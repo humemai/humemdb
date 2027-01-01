@@ -3,11 +3,8 @@ use humemdb::{Database, Value};
 
 fn main() {
     let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE m(id INTEGER PRIMARY KEY, a INTEGER, b REAL, s TEXT);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (m LABEL M);",
-    )
-    .unwrap();
+    db.execute_batch("CREATE TABLE M(id INTEGER PRIMARY KEY, a INTEGER, b REAL, s TEXT);")
+        .unwrap();
     let rows = Value::List(
         (0..3)
             .map(|i| {

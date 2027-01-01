@@ -189,8 +189,6 @@ fn made<'m, 'a>(mapping: &'m Mapping, node: &'a NewNode) -> Option<Found<'m, 'a>
     };
     let facts = mapping.tables.get(&source.table)?;
     if !ordinary(mapping, node.source)
-        || !node.open.is_empty()
-        || node.pattern_open > 0
         || !unique(facts, &source.key)
         || !collated_as_declared(mapping, &source.table, facts)
     {
@@ -288,12 +286,7 @@ pub(super) fn plan<'a>(
         }
         _ => return None,
     };
-    if !rel.open.is_empty()
-        || insert.kind.is_some()
-        || insert.open.is_some()
-        || !insert.fills.is_empty()
-        || rel.properties.len() != insert.columns.len()
-    {
+    if !insert.fills.is_empty() || rel.properties.len() != insert.columns.len() {
         return None;
     }
     let source = &mapping.relationships[rel.source];
@@ -302,7 +295,6 @@ pub(super) fn plan<'a>(
     };
     let facts = mapping.tables.get(table)?;
     if mapping.may_have_trigger(std::iter::once(table.as_str()))
-        || mapping.dynamic.contains_key(table.as_str())
         || mapping.node_of(table).is_some()
         || !collated_as_declared(mapping, table, facts)
     {

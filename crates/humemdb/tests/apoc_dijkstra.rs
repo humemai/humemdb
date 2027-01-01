@@ -7,45 +7,39 @@ use std::time::Duration;
 
 use humemdb::{Database, Limits, Options, Progress, Value};
 
-const SCHEMA: &str = "CREATE TABLE person(id INTEGER PRIMARY KEY);
-    CREATE TABLE knows(k INTEGER PRIMARY KEY, src INTEGER REFERENCES person(id),
-                       dst INTEGER REFERENCES person(id), weight REAL, note TEXT);
-    CREATE TABLE likes(k INTEGER PRIMARY KEY, src INTEGER REFERENCES person(id),
-                       dst INTEGER REFERENCES person(id), weight);
-    CREATE INDEX knows_src ON knows(src);
-    CREATE INDEX knows_dst ON knows(dst);
-    CREATE INDEX likes_src ON likes(src);
-    CREATE INDEX likes_dst ON likes(dst);";
+// Declared tables: parallel relationships are allowed.
+const SCHEMA: &str = "CREATE NODE TABLE person(id INT64, PRIMARY KEY (id));
+    CREATE REL TABLE knows(FROM person TO person, weight DOUBLE, note STRING);
+    CREATE REL TABLE likes(FROM person TO person, weight DOUBLE);";
 
-const GRAPH: &str = "CREATE PROPERTY GRAPH g
-    VERTEX TABLES (person)
-    EDGE TABLES (
-        knows SOURCE KEY (src) REFERENCES person (id)
-              DESTINATION KEY (dst) REFERENCES person (id),
-        likes SOURCE KEY (src) REFERENCES person (id)
-              DESTINATION KEY (dst) REFERENCES person (id))";
+// `likes` made in SQL, so that its `weight` has no declared type.
+const UNTYPED_LIKES: &str = "CREATE NODE TABLE person(id INT64, PRIMARY KEY (id));
+    CREATE REL TABLE knows(FROM person TO person, weight DOUBLE, note STRING);
+    CREATE TABLE likes(src INTEGER REFERENCES person(id), dst INTEGER REFERENCES person(id),
+                       weight, PRIMARY KEY (src, dst));";
 
 const COST: &str = "MATCH (a:person {id: $a}), (b:person {id: $b}) \
      CALL apoc.algo.dijkstra(a, b, 'knows>', 'weight') YIELD weight RETURN weight";
 
-fn made(db: Database, data: &str) -> Database {
-    db.execute_batch(SCHEMA).unwrap();
+fn made(db: Database, schema: &str, data: &str) -> Database {
+    db.execute_batch(schema).unwrap();
     db.execute_batch(data).unwrap();
-    db.execute(GRAPH, &[]).unwrap();
     db
 }
 
 fn db(data: &str) -> Database {
-    made(Database::open_in_memory().unwrap(), data)
+    made(Database::open_in_memory().unwrap(), SCHEMA, data)
 }
 
 /// Nodes 1 to 6; 6 is on no relationship.
 fn example() -> Database {
-    db("INSERT INTO person VALUES (1), (2), (3), (4), (5), (6);
-        INSERT INTO knows(src, dst, weight) VALUES (1, 2, 9), (1, 3, 1), (3, 2, 1), (2, 4, 0),
-            (4, 2, 0), (4, 4, 0), (1, 3, 7), (5, 1, 2);
-        INSERT INTO likes(src, dst, weight) VALUES (2, 5, 3), (1, 5, 100);")
+    db(DATA)
 }
+
+const DATA: &str = "INSERT INTO person VALUES (1), (2), (3), (4), (5), (6);
+    INSERT INTO knows(src, dst, weight) VALUES (1, 2, 9), (1, 3, 1), (3, 2, 1), (2, 4, 0),
+        (4, 2, 0), (4, 4, 0), (1, 3, 7), (5, 1, 2);
+    INSERT INTO likes(src, dst, weight) VALUES (2, 5, 3), (1, 5, 100);";
 
 /// The weights that the statement gives from `a` to `b`: none, or one.
 fn cost(db: &Database, types: &str, a: i64, b: i64) -> Vec<f64> {
@@ -154,7 +148,7 @@ fn a_weight_without_a_minimum_fails_the_statement() {
     // the bad relationship is behind the end, where the search does not go
     for bad in ["NULL", "-1", "9e999", "-9e999", "'3'", "'x'", "x'00'"] {
         for (table, types) in [("knows", "knows>"), ("likes", "knows>|likes>")] {
-            let db = example();
+            let db = made(Database::open_in_memory().unwrap(), UNTYPED_LIKES, DATA);
             db.execute_batch(&format!(
                 "INSERT INTO {table}(src, dst, weight) VALUES (6, 5, {bad})"
             ))
@@ -182,10 +176,11 @@ fn a_weight_without_a_minimum_fails_the_statement() {
         }
     }
     // a relationship without one of its ends is none
-    let db = example();
-    db.execute_batch("INSERT INTO knows(src, dst, weight) VALUES (NULL, 2, -1), (1, NULL, NULL)")
+    // (a declared relationship table takes no NULL end: the SQL table does)
+    let db = made(Database::open_in_memory().unwrap(), UNTYPED_LIKES, DATA);
+    db.execute_batch("INSERT INTO likes(src, dst, weight) VALUES (NULL, 2, -1), (1, NULL, NULL)")
         .unwrap();
-    assert_eq!(cost(&db, "knows>", 1, 2), [2.0]);
+    assert_eq!(cost(&db, "knows>|likes>", 1, 2), [2.0]);
     let db = example();
     db.execute_batch("UPDATE knows SET weight = 1.7e308")
         .unwrap();
@@ -193,31 +188,6 @@ fn a_weight_without_a_minimum_fails_the_statement() {
         .cypher(COST, &[("a", Value::Integer(1)), ("b", Value::Integer(4))])
         .unwrap_err();
     assert!(e.to_string().contains("add up to infinity"), "{e}");
-}
-
-#[test]
-fn a_text_weight_behind_a_cast_fails_the_statement() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY);
-         CREATE TABLE knows(k INTEGER PRIMARY KEY, src INTEGER REFERENCES person(id),
-                            dst INTEGER REFERENCES person(id), cost TEXT);
-         INSERT INTO person VALUES (1), (2), (3);
-         INSERT INTO knows(src, dst, cost) VALUES (3, 1, '3');",
-    )
-    .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (person)
-             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
-                                DESTINATION KEY (dst) REFERENCES person (id)
-                                PROPERTIES (CAST(cost AS DOUBLE) AS weight))",
-        &[],
-    )
-    .unwrap();
-    let e = db
-        .cypher(COST, &[("a", Value::Integer(1)), ("b", Value::Integer(2))])
-        .expect_err("a text weight");
-    assert!(e.to_string().contains("not a finite number"), "{e}");
 }
 
 #[test]
@@ -278,40 +248,27 @@ fn what_is_refused_says_what_to_write() {
 fn keys_of_text_of_blobs_and_of_two_columns_and_nodes_of_two_tables() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE city(country TEXT, name TEXT, PRIMARY KEY (country, name));
-         CREATE TABLE port(code BLOB PRIMARY KEY);
-         CREATE TABLE road(k INTEGER PRIMARY KEY, c1 TEXT, n1 TEXT, c2 TEXT, n2 TEXT, km INTEGER,
-             FOREIGN KEY (c1, n1) REFERENCES city, FOREIGN KEY (c2, n2) REFERENCES city);
-         CREATE TABLE ferry(k INTEGER PRIMARY KEY, c TEXT, n TEXT, code BLOB REFERENCES port, km,
-             FOREIGN KEY (c, n) REFERENCES city);
+        "CREATE NODE TABLE city(country STRING, name STRING, PRIMARY KEY (country, name));
+         CREATE NODE TABLE port(code BLOB, PRIMARY KEY (code));
+         CREATE REL TABLE road(FROM city TO city, km DOUBLE);
+         CREATE REL TABLE ferry(FROM city TO port, km DOUBLE);
          INSERT INTO city VALUES ('nl', 'a'), ('nl', 'b'), ('be', 'a');
          INSERT INTO port VALUES (x'01'), (x'02');
-         INSERT INTO road(c1, n1, c2, n2, km) VALUES ('nl', 'a', 'nl', 'b', 5),
-             ('nl', 'b', 'be', 'a', 5);
-         INSERT INTO ferry(c, n, code, km) VALUES ('nl', 'a', x'01', 2), ('be', 'a', x'01', 3),
-             ('be', 'a', x'02', 1.5);",
+         INSERT INTO road(src_country, src_name, dst_country, dst_name, km) VALUES
+             ('nl', 'a', 'nl', 'b', 5), ('nl', 'b', 'be', 'a', 5);
+         INSERT INTO ferry(src_country, src_name, dst, km) VALUES ('nl', 'a', x'01', 2),
+             ('be', 'a', x'01', 3), ('be', 'a', x'02', 1.5);",
     )
     .unwrap();
-    db.execute(
-        "CREATE PROPERTY GRAPH g
-             VERTEX TABLES (city LABEL place, port LABEL place)
-             EDGE TABLES (
-                 road SOURCE KEY (c1, n1) REFERENCES city (country, name)
-                      DESTINATION KEY (c2, n2) REFERENCES city (country, name),
-                 ferry SOURCE KEY (c, n) REFERENCES city (country, name)
-                       DESTINATION KEY (code) REFERENCES port (code))",
-        &[],
-    )
-    .unwrap();
-    let q = "MATCH (a:place {country: 'nl', name: 'a'}), (b:place {country: 'be'}) \
+    let q = "MATCH (a:city {country: 'nl', name: 'a'}), (b:city {country: 'be'}) \
              CALL apoc.algo.dijkstra(a, b, 'road|ferry', 'km') YIELD weight RETURN weight";
     assert_eq!(values(&db, q), [[Value::Real(5.0)]]);
-    // the start and the end are of either table
-    let q = "MATCH (a:place), (b:place) \
+    // the start is of one table and the end of the other
+    let q = "MATCH (a:city), (b:port) \
              CALL apoc.algo.dijkstra(a, b, 'ferry', 'km') YIELD weight \
              WITH count(*) AS n, max(weight) AS most RETURN n, most";
     // the city nl/a, be/a, and both ports reach each other; nl/b only itself
-    assert_eq!(values(&db, q), [[Value::Integer(17), Value::Real(6.5)]]);
+    assert_eq!(values(&db, q), [[Value::Integer(4), Value::Real(6.5)]]);
 }
 
 /// A step of the generator of the random graphs (xorshift), with a fixed seed.
@@ -411,7 +368,11 @@ fn counted(data: &str, stop: Arc<AtomicU64>) -> (Database, Arc<AtomicU64>) {
             seen.fetch_add(1, Ordering::Relaxed) >= stop.load(Ordering::Relaxed)
         }),
     });
-    let db = made(Database::open_in_memory_with(options).unwrap(), data);
+    let db = made(
+        Database::open_in_memory_with(options).unwrap(),
+        SCHEMA,
+        data,
+    );
     (db, calls)
 }
 
@@ -524,32 +485,19 @@ fn a_key_of_many_columns() {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let (keys, src, dst) = (list(""), list("s"), list("d"));
-    let typed = |p: &str| list(p).replace(", ", " INTEGER, ") + " INTEGER";
+    let (keys, src, dst) = (list(""), list("src_"), list("dst_"));
+    let typed = list("").replace(", ", " INT64, ") + " INT64";
     let ones = |last: u8| format!("1, 1, 1, 1, 1, 1, 1, 1, {last}");
     db.execute_batch(&format!(
-        "CREATE TABLE n({}, PRIMARY KEY ({keys}));
-         CREATE TABLE e(k INTEGER PRIMARY KEY, {}, {}, w REAL,
-             FOREIGN KEY ({src}) REFERENCES n, FOREIGN KEY ({dst}) REFERENCES n);
+        "CREATE NODE TABLE n({typed}, PRIMARY KEY ({keys}));
+         CREATE REL TABLE e(FROM n TO n, w DOUBLE);
          INSERT INTO n VALUES ({}), ({});
          INSERT INTO e({src}, {dst}, w) VALUES ({}, {}, 4);",
-        typed(""),
-        typed("s"),
-        typed("d"),
         ones(1),
         ones(2),
         ones(1),
         ones(2)
     ))
-    .unwrap();
-    db.execute(
-        &format!(
-            "CREATE PROPERTY GRAPH g VERTEX TABLES (n)
-             EDGE TABLES (e SOURCE KEY ({src}) REFERENCES n ({keys})
-                            DESTINATION KEY ({dst}) REFERENCES n ({keys}))"
-        ),
-        &[],
-    )
     .unwrap();
     let q = "MATCH (a:n), (b:n) CALL apoc.algo.dijkstra(a, b, 'e>', 'w') YIELD weight \
              RETURN weight ORDER BY weight";

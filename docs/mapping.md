@@ -43,7 +43,7 @@ print(rows.data())
 | `ALTER TABLE person ADD age INT64 DEFAULT 40`, `DROP age`, `RENAME age TO years` | the same change of the column and of the mapping. The key and the two ends of a relationship cannot be dropped or renamed, and a type is not changed in place: add a new property, copy the values with `SET`, drop the old one. |
 | `DROP TABLE person` | the table, its indexes, and its place in the mapping. A node table that a relationship type ends at is refused, naming the types to drop first. |
 
-All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carries the graph, and `conn.property_graph()` reads it back as `CREATE PROPERTY GRAPH`. Nothing declares a name for you: a write that uses a name that no table declares is [refused](cypher.md#names-nobody-declared). A table of your own that inference maps is not touched.
+All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carries the graph. Nothing declares a name for you: a write that uses a name that no table declares is [refused](cypher.md#names-nobody-declared). A table of your own that inference maps is not touched.
 
 | Type | SQLite column | Property |
 |---|---|---|
@@ -99,7 +99,7 @@ Comparing a `DATE` or datetime property needs one step that [dates](dates.md#the
 | a table whose key is exactly the columns of its two foreign keys | a relationship with the table's name as its type. The other columns are its properties. |
 | a table with no primary key and no unique constraint | not mapped |
 
-For a table that becomes a relationship, the foreign key that holds the first column of the key is the start. If another table references such a table, it stays a node. Names are used as you wrote them, so a table `person` gives the label `person`, not `Person`.
+A table made with `CREATE TABLE` is mapped by these rules and by nothing else: a label is the table's name, and a link without `REFERENCES` is no relationship. Where you want something else, [declare the tables in graph terms](#declaring-a-graph-in-graph-terms). For a table that becomes a relationship, the foreign key that holds the first column of the key is the start. If another table references such a table, it stays a node. Names are used as you wrote them, so a table `person` gives the label `person`, not `Person`.
 
 ```python
 import humemdb
@@ -125,9 +125,6 @@ conn.executescript(
     INSERT INTO knows VALUES (1, 2, 2020);
     """
 )
-# pin the mapping and make the traversal indexes, once (see "Indexes for traversals")
-conn.executescript(conn.property_graph())
-
 rows = conn.cypher(
     """
     MATCH (c:city)<-[:city]-(a:person)-[k:knows]->(b:person)
@@ -143,23 +140,21 @@ print(rows.data())
 
 ## Indexes for traversals
 
-SQLite indexes neither a foreign-key column nor the second column of a composite key. In the tables above, `person WHERE city_id = ?` and `knows WHERE dst = ?` scan their table, while `knows WHERE src = ?` uses the index of the primary key. A traversal that is fast one way and a scan the other is what a graph engine does not do, so HumemDB makes the missing indexes itself, from the mapping alone, and never while a statement reads.
+SQLite indexes neither a foreign-key column nor the second column of a composite key. In the tables above, `person WHERE city_id = ?` and `knows WHERE dst = ?` scan their table, while `knows WHERE src = ?` uses the index of the primary key. A traversal that is fast one way and a scan the other is what a graph engine does not do, so `CREATE REL TABLE` makes those indexes with the table, and for tables of your own HumemDB names the missing ones in a notice. It never makes an index while a statement reads.
 
-| Plan of | Before | After `CREATE PROPERTY GRAPH` |
+| Plan of | Before | With the index |
 |---|---|---|
 | a city's people: `person WHERE city_id = ?` | `SCAN person` | `SEARCH person USING INDEX humemdb_traversal_person_city_id (city_id=?)` |
 | outgoing `knows`: `knows WHERE src = ?` | `SEARCH knows USING INDEX sqlite_autoindex_knows_1 (src=?)` | the same, the index is used and not repeated |
 | incoming `knows`: `SELECT src FROM knows WHERE dst = ?` | `SCAN knows` | `SEARCH knows USING COVERING INDEX humemdb_traversal_knows_dst_src (dst=?)` |
 
-The getting-started path for a graph is two steps: create the tables, then run `CREATE PROPERTY GRAPH` once. The easiest statement is the one `conn.property_graph()` returns (it pins the mapping that inference made), as in the example above.
-
 | What | Rule |
 |---|---|
 | Which columns | every column that joins a node to a relationship, in both directions. On an edge table each index holds both endpoints, one of them first (`(src, dst)` and `(dst, src)`), so a hop reads the far node from the index, and a pattern that closes a cycle, such as a triangle, finds its edge by one search. On a foreign-key column of a node table, and on an edge table with an end that is a primary or unique key of it, the index holds that end alone, since one end reaches one row. An index of the table that already leads with those columns in that order (the primary key, a unique constraint, an index of yours) is used and not made again; an index of yours on one endpoint alone is left as it is, and the index on both is still made. A traversal index never stands in the way of a uniqueness constraint on the same columns. |
-| When | `CREATE PROPERTY GRAPH` makes them, in the transaction of the statement: in `executescript` and in a block they share the transaction of the caller, and when it rolls back neither the graph nor the indexes remain. |
-| Where they are recorded | in `humemdb_objects`, with the kind `TRAVERSAL`, as HumemDB's own, under the names `humemdb_traversal_<table>_<columns>`. `DROP PROPERTY GRAPH` and `CREATE OR REPLACE` drop them, and an index of yours is never touched. `SHOW INDEXES` is not built yet; it will list the record. |
-| Databases from 0.5 and earlier | keep their one-column indexes on edge tables and work as before; opening a file changes nothing. To get the indexes on both endpoints, run the statement `conn.property_graph()` returns, written as `CREATE OR REPLACE PROPERTY GRAPH` if the database already has a stored graph. |
-| Inference alone | makes none. The first Cypher statement over an inferred mapping that has a column with no index at all gets one notice (once for that mapping) that names the columns and gives a `CREATE INDEX` statement in SQL for each missing index (ten at most; the rest follow once those are made). Run them as they are, also over a [server](server.md); they pin nothing. A stored graph gets no such notice. When a node key that a relationship references has no unique index, the same notice holds the `CREATE CONSTRAINT` that makes it unique. |
+| When | `CREATE REL TABLE` makes them, in the transaction of the statement: in `executescript` and in a block they share the transaction of the caller, and when it rolls back neither the table nor the indexes remain. |
+| Where they are recorded | in `humemdb_objects`, with the kind `TRAVERSAL`, as HumemDB's own, under the names `humemdb_traversal_<table>_<columns>`. `DROP TABLE` of the table drops them, and an index of yours is never touched. `SHOW INDEXES` is not built yet; it will list the record. |
+| Databases from 0.5 and earlier | keep their one-column indexes on edge tables and work as before; opening a file changes nothing. To get the indexes on both endpoints, create them in SQL, as `CREATE INDEX knows_dst_src ON knows(dst, src)`. |
+| Inference alone | makes none. The first Cypher statement over an inferred mapping that has a column with no index at all gets one notice (once for that mapping) that names the columns and gives a `CREATE INDEX` statement in SQL for each missing index (ten at most; the rest follow once those are made). Run them as they are, also over a [server](server.md). When a node key that a relationship references has no unique index, the same notice holds the `CREATE CONSTRAINT` that makes it unique. |
 | Plain SQL tables | get no index. Property indexes (`WHERE p.name = $x`) depend on the workload and cost writes, so they stay yours: `CREATE INDEX` in Cypher or SQL. |
 
 The cost is a write: the indexes are kept on every insert of an edge.
@@ -187,7 +182,7 @@ Labels, relationship types, and property names are case-sensitive. When the mapp
 
 The notice for a relationship type that does not exist names the types that do, the first ten of them, or says that there are none.
 
-Two names are easy to mix up, because [the mapping rule](#the-inferred-mapping) decides by the table: a table with a key of its own is a node, even when it only links two other tables. A relationship type that is the label of a node table matches nothing, and the notice says so and, when the table has two foreign keys of one column each, gives the `CREATE PROPERTY GRAPH` that makes the table a relationship, from the first of the two columns to the second. A label that is the type of a relationship matches nothing either, and the notice says that it is a type.
+Two names are easy to mix up, because [the mapping rule](#the-inferred-mapping) decides by the table: a table with a key of its own is a node, even when it only links two other tables. A relationship type that is the label of a node table matches nothing, and the notice says so. A label that is the type of a relationship matches nothing either, and the notice says that it is a type.
 
 ```python
 other = humemdb.connect(":memory:")
@@ -199,7 +194,7 @@ print(other.cypher("MATCH (a:item)-[:link]->(b:item) RETURN b.id AS id").notices
 ```
 
 ```text
-the relationship type link is not in the mapping: link is the label of the node table link, not a relationship type. A table with a key of its own is a node. To make it a relationship from src to dst, run CREATE PROPERTY GRAPH g VERTEX TABLES (item) EDGE TABLES (link SOURCE KEY (src) REFERENCES item (id) DESTINATION KEY (dst) REFERENCES item (id))
+the relationship type link is not in the mapping: link is the label of the node table link, not a relationship type. A table with a key of its own is a node: a relationship type is a table that CREATE REL TABLE declares, or one whose primary key is its two foreign keys
 ```
 
 ## Value types
@@ -321,211 +316,21 @@ Cypher compares strings exactly, as Neo4j does, whatever collation a column decl
 | An equality or `IN` on a `NOCASE` or `RTRIM` column | still uses an index of the column |
 | `<`, `>`, and `ORDER BY` on such a column | do not use an index under that collation; an index on `column COLLATE BINARY` serves them |
 | `CREATE INDEX` and `CREATE CONSTRAINT` in Cypher on such a column | index `column COLLATE BINARY`, so `'Alice'` and `'alice'` are two values of a unique property |
-| A column of a view, in a `CREATE PROPERTY GRAPH` | is compared exactly, also as the key of a relationship |
 
-## Overriding the mapping with `CREATE PROPERTY GRAPH`
+## Dates, lists, and other types
 
-When inference gets a table wrong, say so in the standard SQL/PGQ statement `CREATE PROPERTY GRAPH`. HumemDB parses it (SQLite does not know it), checks it against your tables, and stores it in the file, so every connection to the file sees it. The tables the statement names are mapped as it says. Every other table keeps its inferred mapping, and a name that the statement leaves out of a table (a label, a property list) is the table's name and all its columns.
+The type of a property is the SQL type of its column. Dates and datetimes are never inferred from a table made with `CREATE TABLE`: declare the table with `CREATE NODE TABLE` or `CREATE REL TABLE` and the type `DATE`, `TIMESTAMP`, or `TIMESTAMPTZ`, and [Dates and datetimes](dates.md) says what the column then holds.
 
-```python
-declared = humemdb.connect(":memory:")
-declared.executescript(
-    """
-    CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT);
-    INSERT INTO event(name) VALUES ('launch');
-    CREATE PROPERTY GRAPH g VERTEX TABLES (event LABEL Event);
-    """
-)
-print(declared.cypher("MATCH (e:Event) RETURN e.name AS name").data())
-```
+## Names that HumemDB keeps for itself
 
-```text
-[{'name': 'launch'}]
-```
+Names that start with `humemdb_` are HumemDB's, as names that start with `sqlite_` are SQLite's. HumemDB makes tables by such names in your file (`humemdb_objects`, the key tables of its indexes) and in the temp schema of a connection (`temp.humemdb_held`, kept between Cypher writes), and the temp one hides a table of yours with the same name in a statement that does not name its schema. Give your own tables other names.
 
-The standard is what [Oracle 23ai](https://docs.oracle.com/en/database/oracle/oracle-database/23/sqlrf/create-property-graph.html) and [Spanner Graph](https://cloud.google.com/spanner/docs/reference/standard-sql/graph-schema-statements) ship, so an agent that knows one of them can write it. The example below parses in DuckPGQ too, over the same tables, and gives the same answer there (`scripts/check-ddl-duckpgq.py` runs it on the pinned DuckDB and DuckPGQ, nightly and when this page or the parser changes, in the slow tier). HumemDB also reads a few forms that DuckPGQ does not; [the table below](#what-duckpgq-does-not-read) lists them.
+From Rust, `Options::with_mapping` takes a `Mapping` value built in code; the types are in the `humemdb-cypher` crate. It is given when the database is opened and is not stored in the file.
 
-### The grammar
+## `CREATE PROPERTY GRAPH` was removed
 
-    CREATE [OR REPLACE] PROPERTY GRAPH [IF NOT EXISTS] name
-      VERTEX TABLES ( table [AS alias] [KEY (column, ...)] [LABEL label] [properties]
-                      [DYNAMIC LABEL (column)] [DYNAMIC PROPERTIES (column)], ... )
-      [EDGE TABLES ( table [AS alias] [KEY (column, ...)]
-                     SOURCE [KEY (column, ...) REFERENCES] vertex [(column, ...)]
-                     DESTINATION [KEY (column, ...) REFERENCES] vertex [(column, ...)]
-                     [LABEL type] [properties], ... )]
+Up to 0.11.0, HumemDB also read the SQL/PGQ statement `CREATE PROPERTY GRAPH`, which stored a graph in the file over tables made with SQL. It could give a label or a relationship type another name, map a link column without `REFERENCES`, a view, or a table without a key, read a column as a date (`CAST`), and read labels and properties from the values of columns (`DYNAMIC LABEL` and `DYNAMIC PROPERTIES`). 0.11.0 is the last release with it. Its code is at the tag [0.11.0](https://github.com/humemai/humemdb/tree/0.11.0): the parser in `crates/humemdb-cypher/src/graph_ddl.rs`, the storing in `crates/humemdb/src/lib.rs` and `crates/humemdb/src/catalog.rs`, and the tests in `crates/humemdb/tests/property_graph.rs`.
 
-    properties = PROPERTIES ARE ALL COLUMNS [EXCEPT (column, ...)]
-               | PROPERTIES (column [AS name] | CAST(column AS type) AS name, ...)
-               | NO PROPERTIES
+A database file that holds such a graph is not read as if it had none, since the tables would then give other labels and relationships. Cypher statements fail with an error that names the graph. Open the file with 0.11.0, or remove the graph with this SQL statement, after which the tables are read by their keys and declarations:
 
-    DROP PROPERTY GRAPH [IF EXISTS] name
-
-| Part | Meaning |
-|---|---|
-| `VERTEX TABLES` entry | one node per row of the table. `LABEL` is the label (the table's name or alias when left out). Several `LABEL` clauses give the node several labels, and a label on several tables matches all of them. |
-| `KEY` | the columns that identify a row. Left out, the table's primary key (or its first unique constraint) is used; a table with neither needs `KEY`, which also maps it. |
-| `EDGE TABLES` entry | one relationship per row of the table. `LABEL` is the relationship type. The relationship goes from `SOURCE` to `DESTINATION`. |
-| `SOURCE` and `DESTINATION` | `KEY (columns)` of the edge table `REFERENCES` a vertex table and its columns (its key when left out). Left out, the one foreign key of the edge table to that vertex table. A vertex table that appears here may also be a vertex table the statement does not list, if inference maps it. |
-| an edge table that is also a vertex table | a foreign key of a node table, written with an alias: `person AS lives_in SOURCE KEY (id) REFERENCES person (id) DESTINATION KEY (town_id) REFERENCES town (id)`. |
-| `PROPERTIES` | the columns that are properties, each under its own name or `AS name`. `CAST(column AS type) AS name` gives a column a property type that its SQL type cannot say: `DATE`, `TIMESTAMP` (a datetime without an offset), `TIMESTAMP WITH TIME ZONE` (a datetime in UTC), `JSON` (a list or a map), or `INTEGER`, `DOUBLE`, `VARCHAR`, `BOOLEAN`, `BLOB`. |
-| `DYNAMIC LABEL (column)`, `DYNAMIC PROPERTIES (column)` | Spanner Graph's form for a schema that is not fixed, [see below](#a-label-and-properties-in-columns). Vertex tables only. |
-| `CREATE OR REPLACE`, `DROP` | replace or remove the graph. A database has one graph, since a Cypher statement names none. Dropping it returns to inference. |
-
-`NODE TABLES` and `RELATIONSHIP TABLES` are accepted for `VERTEX TABLES` and `EDGE TABLES`, as the standard has them. A `PROPERTIES` clause may come before or after its `LABEL`: the standard and Oracle write `LABEL x PROPERTIES (...)`, and DuckPGQ writes `PROPERTIES (...) LABEL x`.
-
-`CREATE PROPERTY GRAPH` also makes the [traversal indexes](#indexes-for-traversals) of the mapping it stores.
-
-The statement is checked when it runs. A table or column that does not exist, a vertex table without a key, an edge that ends at a table that is no vertex table, and a number of `KEY` columns that differs from the `REFERENCES` columns are each refused with the fix, and nothing is stored. The statement runs as one transaction with the statements around it in `executescript` and in a block.
-
-### What each case needs
-
-`person.town_id` declares no foreign key, so inference finds no relationship to `town`, and `knows` has a key of its own and no foreign key, so inference maps it as a node. This statement maps both as relationships:
-
-```python
-graph = humemdb.connect(":memory:")
-graph.executescript(
-    """
-    CREATE TABLE person(id TEXT PRIMARY KEY, name TEXT, town_id TEXT);
-    CREATE TABLE town(id TEXT PRIMARY KEY, name TEXT);
-    CREATE TABLE knows(src TEXT, dst TEXT, since INTEGER, PRIMARY KEY (src, dst));
-    INSERT INTO town VALUES ('t1', 'Delft');
-    INSERT INTO person VALUES ('p1', 'Ada', NULL), ('p2', 'Grace', 't1');
-    INSERT INTO knows VALUES ('p1', 'p2', 2020);
-
-    CREATE PROPERTY GRAPH social
-      VERTEX TABLES (
-        person LABEL Person,
-        town LABEL City
-      )
-      EDGE TABLES (
-        knows
-          SOURCE KEY (src) REFERENCES person (id)
-          DESTINATION KEY (dst) REFERENCES person (id)
-          PROPERTIES (since) LABEL KNOWS,
-        person AS lives_in
-          SOURCE KEY (id) REFERENCES person (id)
-          DESTINATION KEY (town_id) REFERENCES town (id)
-          NO PROPERTIES LABEL LIVES_IN
-      );
-    """
-)
-found = graph.cypher(
-    """
-    MATCH (a:Person)-[k:KNOWS]->(b:Person)-[:LIVES_IN]->(c:City)
-    RETURN a.name AS a, k.since AS since, b.name AS b, c.name AS city
-    """
-)
-print(found.data())
-```
-
-```text
-[{'a': 'Ada', 'since': 2020, 'b': 'Grace', 'city': 'Delft'}]
-```
-
-A declared relationship is written as an inferred one is ([Cypher support](cypher.md#creating-relationships)): a row of its table, or the column of its foreign key. A table of relationships needs a unique key, so that a new row can be told from another. Its primary key is one. For a table without a primary key, `KEY (columns)` names the columns, HumemDB does not check that they are unique, and a write is refused until you run the `CREATE UNIQUE INDEX` that its message names.
-
-```python
-written = graph.cypher(
-    "MATCH (a:Person {name: 'Grace'}), (b:Person {name: 'Ada'}) "
-    "CREATE (a)-[:KNOWS {since: 2021}]->(b)"
-)
-print(written.counters.relationships_created)
-print(graph.execute("SELECT * FROM knows ORDER BY src").fetchall())
-```
-
-```text
-1
-[('p1', 'p2', 2020), ('p2', 'p1', 2021)]
-```
-
-### A label and properties in columns
-
-Tools such as graphiti and cognee store a graph in one table: a column that says what kind of node a row is, and a JSON column that holds the rest. `DYNAMIC LABEL (column)` and `DYNAMIC PROPERTIES (column)` map that table, with the syntax of [Spanner Graph](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/graph-schema-statements) (the clauses come after the element's `LABEL` and `PROPERTIES`). The label column is text and the properties column is JSON text whose top-level keys are the properties.
-
-    CREATE TABLE thing(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, props TEXT, title TEXT);
-    INSERT INTO thing VALUES (1, 'Person', '{"name": "Ada", "age": 36}', 'a'), (2, 'Place', '{"name": "Delft"}', 'b');
-
-    CREATE PROPERTY GRAPH g VERTEX TABLES (
-      thing LABEL Thing PROPERTIES (id, title) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props));
-
-| Cypher | What it reads |
-|---|---|
-| `MATCH (p:Person)` | the rows where `kind = 'Person'`. A label the mapping lists (`Thing`) matches every row of the table, and a label no row has matches none. |
-| `p.title` | the column, as any listed property |
-| `p.age`, `p.name` | `json_extract(props, '$."age"')`: a property that the mapping does not list. It is any value (a number stays a number), and null when the key is missing. A listed property wins over a key of the same name. |
-| `labels(p)` | the mapping's labels and the value of `kind` |
-| `RETURN p`, `properties(p)`, `keys(p)` | the listed properties only. Name an unlisted one to read it. |
-
-Without `PROPERTIES`, the dynamic columns are not properties of their own (the other columns are). A label is compared exactly, as Cypher does, where Spanner compares labels without regard to case. An edge table with either clause is refused: an edge type is a fixed name, so give each type its own table. Spanner allows one node table with a dynamic label per graph; HumemDB does not limit it, and refuses only a label that is a fixed label of one table and a dynamic label of another in the same pattern.
-
-A Cypher write puts a label and a property that the mapping does not list where a read looks for them. These statements run on the table above:
-
-| Cypher | What it writes |
-|---|---|
-| `CREATE (:Person {id: 3, name: 'Grace', age: 36})` | a row with `kind = 'Person'`, `title` and `id` in their columns, and `props = '{"name":"Grace","age":36}'`. The pattern writes one label that the mapping does not list; the labels it does list (`:Thing:Person`) are the table's. A property whose value is null is not written. |
-| `MATCH (p:Person {id: 3}) SET p.nickname = 'G'` | `props = json_set(coalesce(props, '{}'), '$."nickname"', 'G')` |
-| `MATCH (p:Person {id: 3}) REMOVE p.nickname` (or `SET p.nickname = null`) | `props = json_remove(coalesce(props, '{}'), '$."nickname"')` |
-| `MATCH (p:Person {id: 3}) SET p += {nickname: 'G', age: 37, title: 'T', name: null}` | the listed keys (`title`) into their columns and the others into `props`, one `json_set` after the other; a `null` removes the key, as in Neo4j. The map is written out in the statement. |
-| `MERGE (p:Robot {id: 4}) ON CREATE SET p.nickname = 'R' ON MATCH SET p.seen = 1` | a new row gets `nickname` in `props` besides the pattern's values; the row is found by the pattern only, so an `ON CREATE SET` key never decides which row matches. |
-| `MERGE (p:Person {id: 3})` | finds the row by its key and `kind = 'Person'`, as `MATCH` does, and creates it where there is none. A row with the key and another label is an error that says so, since the table cannot hold a second node with the key. |
-| `MERGE (p:Person {name: 'Grace'})` | finds the rows by `kind = 'Person'` and `json_extract(props, '$."name"')`, and creates one where there is none. Without a unique key in the pattern, a run that finds more than one row stops with an error that says so, since the rows would be bound one each. |
-
-A number stays a number, a string a string, a boolean a JSON `true` or `false`, and a list a JSON array (which a read returns as its JSON text, as it does for any key of this column). A map, bytes, and a date are refused with the fix. A row whose properties column is not a JSON object (text that is not JSON, or a JSON array) is an error that names the `UPDATE` that repairs it; a null column is the empty object. `SET`, `REMOVE`, and `DELETE` of a node matched by a dynamic label work on the listed properties and on the keys of the column. `SET n += {map}` and `MERGE ... ON CREATE SET` take unlisted keys too (see the table). What is not written: `SET n = {map}` with a key that is not listed, and `SET n += $map` where the parameter's map holds one (the error says to write the map out in the statement, or to use `SET n.name = value`).
-
-### Reading the mapping back
-
-`conn.property_graph()` returns the mapping now in force as one `CREATE PROPERTY GRAPH` statement: what inference made of the tables, with the stored graph on top. It is the statement to read before you write an override, and the one to run to pin what inference proposed. When no graph is stored, its name is `inferred`.
-
-```python
-print(graph.property_graph())
-```
-
-```text
-CREATE PROPERTY GRAPH social
-  VERTEX TABLES (
-    person LABEL Person,
-    town LABEL City
-  )
-  EDGE TABLES (
-    knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id) PROPERTIES (since) LABEL KNOWS,
-    person AS person_LIVES_IN SOURCE KEY (id) REFERENCES person (id) DESTINATION KEY (town_id) REFERENCES town (id) NO PROPERTIES LABEL LIVES_IN
-  );
-```
-
-### What DuckPGQ does not read
-
-| HumemDB reads | DuckPGQ |
-|---|---|
-| `KEY (columns)` on an element table | not in its grammar: it takes the primary key. A table without one cannot be mapped there. |
-| `LABEL x PROPERTIES (...)`, the standard's and Oracle's order | `PROPERTIES (...) LABEL x` only. HumemDB reads both. |
-| `CAST(column AS type) AS name` in `PROPERTIES` | not in its grammar |
-| several `LABEL` clauses on one table | one `LABEL` |
-| `REFERENCES vertex` with no columns, and `SOURCE vertex` with no `KEY` | `REFERENCES vertex (columns)` is required |
-| `NODE TABLES` and `RELATIONSHIP TABLES` | `VERTEX TABLES` and `EDGE TABLES` only |
-| `DYNAMIC LABEL (column)` and `DYNAMIC PROPERTIES (column)` | not in its grammar: it has no label or property that comes from a column's value. A table that uses them cannot be mapped there. |
-
-`conn.property_graph()` writes `KEY` only where the table's own key is not the key, leaves `PROPERTIES` out when it would list every column, and writes `PROPERTIES (...)` before `LABEL`, so its text for tables with primary keys parses in DuckPGQ as it is.
-
-### Dates, lists, and other types
-
-The type of a property is the SQL type of its column, unless `CAST(column AS type) AS name` says another. Dates and datetimes are never inferred, so a date column is declared with `CAST`, and [Dates and datetimes](dates.md) says what the column then holds.
-
-### Not supported yet
-
-| Statement | Why |
-|---|---|
-| `DYNAMIC LABEL (column)` and `DYNAMIC PROPERTIES (column)` on an edge table | an edge type is a fixed name |
-| `SET n = {map}` with an unlisted key, and `SET n += $map` where the parameter's map holds one, on a table with `DYNAMIC PROPERTIES` | the keys of a map that is not written out are not known when the statement is compiled; the error names `SET n += {key: $value}` and `SET n.key = $value` |
-| several `LABEL` clauses with different `PROPERTIES` on one table | a row has one set of properties whatever its labels |
-| several `LABEL` clauses on an edge table | an edge has one type |
-| an expression other than `CAST(column AS type)` in `PROPERTIES`, a `WHERE` filter on an element, `ALTER PROPERTY GRAPH` | a view that computes the value, or `CREATE OR REPLACE`, does the same |
-| more than one graph in a database | a Cypher statement names no graph |
-
-Keep two things in mind:
-
-- The stored graph is applied on top of the inferred mapping each time a statement compiles. A table or column that the graph names and that is later dropped makes a Cypher statement fail with the `DROP PROPERTY GRAPH` to run.
-- The statement is kept in the table `humemdb_objects`, which HumemDB creates in your database, in a row of its own. A copy of the file carries the graph.
-- Names that start with `humemdb_` are HumemDB's, as names that start with `sqlite_` are SQLite's. HumemDB makes tables by such names in your file (`humemdb_objects`, the key tables of its indexes) and in the temp schema of a connection (`temp.humemdb_held`, kept between Cypher writes), and the temp one hides a table of yours with the same name in a statement that does not name its schema. Give your own tables other names.
-
-The Rust API takes the same statements through `Database::execute`, and reads the mapping back with `Database::property_graph`. `Options::with_mapping` takes a `Mapping` value built in code, which the test suites use; the types are in the `humemdb-cypher` crate.
+    DELETE FROM humemdb_objects WHERE kind = 'PROPERTY GRAPH'

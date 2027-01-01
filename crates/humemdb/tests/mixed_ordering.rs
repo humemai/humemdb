@@ -16,8 +16,7 @@ fn db() -> Database {
          CREATE TABLE item(id INTEGER PRIMARY KEY, x, n INTEGER);
          CREATE INDEX item_x ON item(x);
          INSERT INTO item VALUES (1, 'x', 1), (2, 5, 2), (3, NULL, NULL);
-         CREATE TABLE Note(id INTEGER PRIMARY KEY, props TEXT);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person PROPERTIES (id, age, name, CAST(tags AS JSON) AS tags), item, Note PROPERTIES (id) DYNAMIC PROPERTIES (props));",
+         CREATE TABLE Note(id INTEGER PRIMARY KEY, t, n, yes BOOLEAN);",
     )
     .unwrap();
     db.cypher("CREATE (:Note {id: 1, t: 'x', n: 1, yes: true})", &[])

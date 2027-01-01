@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use humemdb_cypher::graph_ddl;
+use humemdb_cypher::element;
 use humemdb_cypher::graph_schema::{self, Declared};
 use humemdb_cypher::mapping::{
     Catalog, Column, FACTS_READ, FactRow, ForeignKey, Mapping, RECORD_READ, RECORD_TABLE, Recorded,
@@ -111,11 +111,10 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
     Ok(Catalog { tables })
 }
 
-/// The record of #112, empty when no schema command has run yet; the property graph rows are
-/// not part of it.
+/// The record of #112, empty when no schema command has run yet.
 pub(crate) fn read_record(db: &Connection) -> Result<Vec<Recorded>> {
     let mut rows = read_record_rows(db)?;
-    rows.retain(|r| r.kind != "PROPERTY GRAPH" && r.kind != graph_schema::KIND);
+    rows.retain(|r| r.kind != graph_schema::KIND);
     for r in rows.iter_mut().filter(|r| r.kind == "VECTOR") {
         let index = vector_index_name(&r.name);
         r.vector_type = humemdb_vector::vector_type(db, &index)?;
@@ -277,21 +276,26 @@ fn facts(db: &Connection, table: &str) -> rusqlite::Result<Vec<FactRow>> {
         .collect()
 }
 
-/// What the record holds for a property graph (#444): one row, the statement as the caller wrote
-/// it, which [`mapping`] applies on top of the inferred mapping. The row is `kind` `GRAPH_KIND`,
-/// so that the record of the schema commands skips it.
-pub(crate) const GRAPH_DELETE: &str = "DELETE FROM humemdb_objects WHERE kind = 'PROPERTY GRAPH'";
-pub(crate) const GRAPH_INSERT: &str = "INSERT INTO humemdb_objects (name, kind, entity, tbl, columns, \
-     similarity, dimensions, tokenizer, type, object, sql) \
-     VALUES (?1, 'PROPERTY GRAPH', '', '', '[]', NULL, NULL, NULL, 'graph', ?1, ?2)";
-
-/// The stored property graphs: name and statement.
-pub(crate) fn read_graphs(db: &Connection) -> Result<Vec<(String, String)>> {
-    Ok(read_record_rows(db)?
+/// Up to 0.11.0 a file could hold a graph that was stored in the record, under this kind, and
+/// that the tables were read through. It is not read any more, and reading the tables without it
+/// would give other labels and relationships, so a file that holds one has no mapping.
+pub(crate) fn refuse_stored_graph(db: &Connection) -> Result<()> {
+    let stored = read_record_rows(db)?
         .into_iter()
-        .filter(|r| r.kind == "PROPERTY GRAPH")
-        .map(|r| (r.name, r.sql))
-        .collect())
+        .find(|r| r.kind == "PROPERTY GRAPH");
+    let Some(r) = stored else {
+        return Ok(());
+    };
+    Err(crate::Error::Misuse(crate::Message::with_fix(
+        format!(
+            "the database file holds the stored graph {}, which HumemDB reads no longer, and without \
+             it the tables would give other labels and relationships: ",
+            r.name
+        ),
+        "open the file with HumemDB 0.11.0, or remove the stored graph with the SQL statement \
+         DELETE FROM humemdb_objects WHERE kind = 'PROPERTY GRAPH', after which the tables are \
+         read by their keys and declarations",
+    )))
 }
 
 /// The tables that `CREATE NODE TABLE`, `CREATE REL TABLE` and the constraints declared (#511),
@@ -311,30 +315,10 @@ pub(crate) fn read_declared(db: &Connection) -> Result<Vec<Declared>> {
     Ok(out)
 }
 
-/// The mapping with the declared tables on top (#511): their elements, read as `CREATE PROPERTY
-/// GRAPH` reads them. A graph that the user stored goes on top of these.
-pub(crate) fn with_declared(
-    declared: &[Declared],
-    catalog: &Catalog,
-    mapping: Mapping,
-) -> Result<Mapping> {
+/// The mapping with the declared tables on top (#511), read from their elements.
+fn with_declared(declared: &[Declared], catalog: &Catalog, mapping: Mapping) -> Result<Mapping> {
     if declared.is_empty() {
         return Ok(mapping);
-    }
-    let list = |node: bool| {
-        declared
-            .iter()
-            .filter(|d| d.node == node)
-            .map(|d| d.text.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut text = String::new();
-    if declared.iter().any(|d| d.node) {
-        text.push_str(&format!("VERTEX TABLES ({}) ", list(true)));
-    }
-    if declared.iter().any(|d| !d.node) {
-        text.push_str(&format!("EDGE TABLES ({})", list(false)));
     }
     let fit = |why: crate::Message| {
         crate::Error::Misuse(crate::Message::with_fix(
@@ -345,11 +329,18 @@ pub(crate) fn with_declared(
             "restore what they name, or DROP TABLE the table that is gone",
         ))
     };
-    let def = graph_ddl::parse_declared(&text).map_err(fit)?;
-    graph_ddl::resolve(&def, catalog, &mapping).map_err(fit)
+    let elements = |node: bool| {
+        declared
+            .iter()
+            .filter(|d| d.node == node)
+            .map(|d| element::parse(&d.text).map_err(fit))
+            .collect::<Result<Vec<_>>>()
+    };
+    element::resolve(&elements(true)?, &elements(false)?, catalog, &mapping).map_err(fit)
 }
 
-/// The mapping before a stored graph is applied: the declared one, or the inferred one.
+/// The mapping before the declared tables are applied: the one given at open, or the inferred
+/// one.
 pub(crate) fn base_mapping(catalog: &Catalog, declared: Option<&Mapping>) -> Result<Mapping> {
     Ok(match declared {
         Some(m) => m.clone(),
@@ -416,33 +407,15 @@ fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
     Ok(facts)
 }
 
-/// The mapping to compile against: the declared one, or the one inferred from the catalog, with
-/// the stored property graph on top, the record and the facts of its node tables added.
+/// The mapping to compile against: the one given at open, or the one inferred from the catalog,
+/// with the declared tables on top, the record and the facts of its node tables added.
 pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
+    refuse_stored_graph(db)?;
     let catalog = read_catalog(db)?;
     let mut mapping = base_mapping(&catalog, declared)?;
     let declared = read_declared(db)?;
     mapping = with_declared(&declared, &catalog, mapping)?;
     mapping.declared = declared.iter().map(|d| d.table.clone()).collect();
-    // those lists are HumemDB's, which keeps them; only a stored graph's are the user's
-    mapping.listed.clear();
-    for (name, sql) in read_graphs(db)? {
-        let fit = |why: crate::Message| {
-            crate::Error::Misuse(crate::Message::with_fix(
-                format!("the property graph {name} no longer fits the tables ({why}): "),
-                format!(
-                    "run DROP PROPERTY \
-                 GRAPH {name}, or restore what it names"
-                ),
-            ))
-        };
-        match graph_ddl::parse(&sql).map_err(fit)? {
-            graph_ddl::Statement::Create { graph, .. } => {
-                mapping = graph_ddl::resolve(&graph, &catalog, &mapping).map_err(fit)?;
-            }
-            graph_ddl::Statement::Drop { .. } => {}
-        }
-    }
     mapping.record(read_record(db)?);
     // a search index whose objects do not fit its table is refused when used (#817)
     if !mapping.search.is_empty() {
@@ -574,14 +547,13 @@ pub(crate) fn traversal_gap(
     ))
 }
 
-/// The notice of an inferred mapping (#510), or `None` when a graph is stored (it made the
-/// indexes) or nothing is lacking. A mapping that the caller declared is not inferred.
+/// The notice of an inferred mapping (#510), or `None` when nothing is lacking. A mapping that the caller declared is not inferred.
 pub(crate) fn traversal_notice(
     db: &Connection,
     mapping: &Mapping,
     declared: Option<&Mapping>,
 ) -> Result<Option<String>> {
-    if declared.is_some() || !read_graphs(db)?.is_empty() {
+    if declared.is_some() {
         return Ok(None);
     }
     let catalog = read_catalog(db)?;
@@ -593,24 +565,4 @@ pub(crate) fn traversal_notice(
     // search indexes are recorded only, and DROP INDEX finds them by name
     taken.extend(read_record_rows(db)?.into_iter().map(|r| r.name));
     Ok(traversal::notice(&gap, &taken, crate::sql_name))
-}
-
-/// What dropping a graph removes (#510): the traversal indexes it made, then their rows.
-pub(crate) fn traversal_drop(db: &Connection) -> Result<()> {
-    let made: Vec<String> = read_record_rows(db)?
-        .into_iter()
-        .filter(|r| r.kind == traversal::RECORD_KIND)
-        .map(|r| r.object)
-        .collect();
-    for index in made {
-        db.execute_batch(&format!(
-            "DROP INDEX IF EXISTS main.\"{}\"",
-            index.replace('"', "\"\"")
-        ))?;
-    }
-    db.execute(
-        "DELETE FROM humemdb_objects WHERE kind = ?1",
-        [traversal::RECORD_KIND],
-    )?;
-    Ok(())
 }

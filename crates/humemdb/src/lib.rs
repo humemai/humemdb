@@ -95,15 +95,13 @@ mod vector_sql;
 mod worth;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use humemdb_cypher::graph_ddl;
-use humemdb_cypher::mapping;
 use humemdb_cypher::resolve::Notice;
 use humemdb_cypher::write::{self, CARRIED, GONE, HELD};
 use humemdb_cypher::{
@@ -1118,14 +1116,6 @@ impl Database {
         self.on_writer(|c| c.declared_types(sql))
     }
 
-    /// The graph mapping now in force, written as the standard `CREATE PROPERTY GRAPH` (#444):
-    /// the mapping inferred from the tables, with the graph that a `CREATE PROPERTY GRAPH`
-    /// statement stored on top, so an agent reads what Cypher will see and can run the text back
-    /// to pin it. The name is the stored graph's, or `inferred` when none is stored.
-    pub fn property_graph(&self) -> Result<String> {
-        self.on_writer(|c| c.property_graph_ddl(&self.shared))
-    }
-
     /// Run one Cypher statement, a read, a write (`CREATE` of nodes), or a schema command,
     /// with its parameters by name, as its own transaction. A write takes the write lock
     /// before it reads (`BEGIN IMMEDIATE`), and leaves the graph Neo4j would or changes
@@ -1736,9 +1726,10 @@ impl Transaction<'_> {
         self.sql(sql, || self.conn.declared_types(sql))
     }
 
-    /// The graph mapping now in force, as [`Database::property_graph`].
-    pub fn property_graph(&self) -> Result<String> {
-        self.conn.property_graph_ddl(self.shared)
+    /// The labels and the relationship types of the graph, sorted, for the server's `schema`.
+    #[doc(hidden)]
+    pub fn graph_names(&self) -> Result<(Vec<String>, Vec<String>)> {
+        self.conn.graph_names(self.shared)
     }
 
     /// Run one Cypher statement in the transaction, under a savepoint that a failure rolls
@@ -1967,11 +1958,6 @@ impl OwnedTransaction {
     /// The declared types of a statement's columns, as [`Database::declared_types`].
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         self.held().declared_types(sql)
-    }
-
-    /// The graph mapping now in force, as [`Database::property_graph`].
-    pub fn property_graph(&self) -> Result<String> {
-        self.held().property_graph()
     }
 
     /// Run one Cypher statement in the transaction, as [`Transaction::cypher`].
@@ -4787,12 +4773,8 @@ impl Connection {
         out
     }
 
-    /// [`Connection::execute`], or the property graph statement that `sql` is.
+    /// [`Connection::execute`], or the graph schema statement that `sql` is.
     fn execute_with(&self, sh: &Shared, sql: &str, params: &[Value]) -> Result<usize> {
-        if sql_kind(sql) == Kind::Other && graph_ddl::is_graph_statement(sql) {
-            self.property_graph(sh, sql)?;
-            return Ok(0);
-        }
         if self.is_graph_schema(sql) {
             no_parameters(params)?;
             self.schema_statement(sh, sql)?;
@@ -4801,13 +4783,8 @@ impl Connection {
         self.execute(sql, params)
     }
 
-    /// [`Connection::query_as`], or the property graph statement that `sql` is, which returns no
-    /// rows.
+    /// [`Connection::query_as`], or the graph schema statement that `sql` is.
     fn query_with(&self, sh: &Shared, sql: &str, kind: Kind, params: &[Value]) -> Result<Rows> {
-        if kind == Kind::Other && graph_ddl::is_graph_statement(sql) {
-            self.property_graph(sh, sql)?;
-            return Ok(Rows::with_columns(Arc::from(Vec::new())));
-        }
         if kind == Kind::Other && self.is_graph_schema(sql) {
             no_parameters(params)?;
             return self.schema_statement(sh, sql)?.rows();
@@ -4821,18 +4798,16 @@ impl Connection {
         self.query_as(sql, kind, params)
     }
 
-    /// [`Connection::execute_batch`], with the property graph statements among the text run by
-    /// HumemDB, since SQLite refuses them. A text that has one runs as one transaction, as a text
-    /// of several statements always does.
+    /// [`Connection::execute_batch`], with the graph schema statements among the text run by
+    /// HumemDB, since SQLite does not know them. A text that has one runs as one transaction, as
+    /// a text of several statements always does.
     fn execute_batch_with(&self, sh: &Shared, sql: &str) -> Result<()> {
         let mut parts = cut_statements(sql);
         // Keep malformed parts for SQLite to diagnose, even after a valid write.
         parts.retain(|p| !past_blanks(p).is_empty());
         // Resolve each statement against the schema left by the preceding one.
         let run = |part: &str| {
-            if graph_ddl::is_graph_statement(part) {
-                self.property_graph(sh, part)
-            } else if self.is_graph_schema(part) {
+            if self.is_graph_schema(part) {
                 // the same path as a single statement: the name of an unnamed index is
                 // picked where the statement runs, in the transaction that holds the write
                 self.schema_statement(sh, part).map(|_| ())
@@ -4851,177 +4826,14 @@ impl Connection {
         }
     }
 
-    /// Run `CREATE PROPERTY GRAPH` or `DROP PROPERTY GRAPH` (#444): the statement is checked
-    /// against the tables first, then stored in the record of the schema commands in the
-    /// caller's database ([`humemdb_cypher::mapping::RECORD_TABLE`]), so that the mapping every
-    /// connection compiles against is the inferred one with the graph on top. One graph per
-    /// database, since a Cypher statement names no graph.
-    fn property_graph(&self, sh: &Shared, sql: &str) -> Result<()> {
-        let stmt = graph_ddl::parse(sql).map_err(Error::Misuse)?;
-        let own = self.conn.is_autocommit();
-        if own {
-            self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        }
-        // inside a caller's transaction a failed step must leave nothing of the statement (the
-        // graph row, its record) pending in it, so the statement is a savepoint of its own
-        let savepoint = |text: &str| {
-            // HumemDB's own savepoint, prepared outside the caller's SQL
-            let was = self.seen.caller_in_block.swap(false, Ordering::Relaxed);
-            let out = self.conn.execute_batch(text).map_err(Error::from);
-            self.seen.caller_in_block.store(was, Ordering::Relaxed);
-            out
-        };
-        if !own {
-            savepoint("SAVEPOINT humemdb_graph")?;
-        }
-        let out = self.store_graph(sh, sql, stmt);
-        if own {
-            let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
-            let ended = self.conn.execute_batch(end).map_err(Error::from);
-            out?;
-            return ended;
-        }
-        let end = if out.is_ok() {
-            "RELEASE humemdb_graph"
-        } else {
-            "ROLLBACK TO humemdb_graph; RELEASE humemdb_graph"
-        };
-        let ended = savepoint(end);
-        out?;
-        ended
-    }
-
-    fn store_graph(&self, sh: &Shared, sql: &str, stmt: graph_ddl::Statement) -> Result<()> {
-        use graph_ddl::Statement;
-        let stored = catalog::read_graphs(&self.conn)?;
-        let sqlite = |e: rusqlite::Error| Error::from(e);
-        match stmt {
-            Statement::Create {
-                graph,
-                or_replace,
-                if_not_exists,
-            } => {
-                if let Some((name, _)) = stored.first() {
-                    let same = name.eq_ignore_ascii_case(&graph.name);
-                    if same && if_not_exists {
-                        return Ok(());
-                    }
-                    if !or_replace {
-                        return Err(Error::Misuse(if same {
-                            Message::with_fix(
-                                format!("the property graph {name} exists: "),
-                                format!(
-                                    "run DROP PROPERTY GRAPH {name} first, or CREATE OR REPLACE \
-                                     PROPERTY GRAPH {name} ..."
-                                ),
-                            )
-                        } else {
-                            Message::with_fix(
-                                format!(
-                                    "the database has the property graph {name}, and a database has \
-                                     one graph (a Cypher statement names none): "
-                                ),
-                                format!(
-                                    "run DROP PROPERTY GRAPH {name} first, or CREATE OR REPLACE \
-                                     PROPERTY GRAPH {} ...",
-                                    graph.name
-                                ),
-                            )
-                        }));
-                    }
-                }
-                // checked against the tables before anything is stored: the graph on top of the
-                // mapping without the stored one
-                let tables = catalog::read_catalog(&self.conn)?;
-                let base = catalog::with_declared(
-                    &catalog::read_declared(&self.conn)?,
-                    &tables,
-                    catalog::base_mapping(&tables, sh.declared.as_ref())?,
-                )?;
-                let resolved = graph_ddl::resolve(&graph, &tables, &base).map_err(Error::Misuse)?;
-                self.conn
-                    .execute_batch(mapping::RECORD_DDL)
-                    .map_err(sqlite)?;
-                self.conn
-                    .execute(catalog::GRAPH_DELETE, [])
-                    .map_err(sqlite)?;
-                catalog::traversal_drop(&self.conn)?;
-                self.conn
-                    .execute(catalog::GRAPH_INSERT, [&graph.name, sql.trim()])
-                    .map_err(sqlite)?;
-                // the traversal indexes of the mapping (#510), in this transaction: the graph and
-                // its indexes are made together or not at all
-                for index in catalog::traversal_gap(&self.conn, &tables, &resolved)?.missing {
-                    self.conn
-                        .execute_batch(&format!("{}; {}", index.record_sql(), index.create_sql()))
-                        .map_err(sqlite)?;
-                }
-            }
-            Statement::Drop { name, if_exists } => {
-                match stored.first() {
-                    Some((have, _)) if have.eq_ignore_ascii_case(&name) => {}
-                    Some((have, _)) => {
-                        return Err(Error::Misuse(
-                            format!(
-                                "there is no property graph named {name}; the database has {have}"
-                            )
-                            .into(),
-                        ));
-                    }
-                    None if if_exists => return Ok(()),
-                    None => {
-                        return Err(Error::Misuse(
-                            format!(
-                                "there is no property graph named {name}: nothing to drop (the \
-                             mapping is inferred from the tables; read it with \
-                             `Database::property_graph`)"
-                            )
-                            .into(),
-                        ));
-                    }
-                }
-                self.conn
-                    .execute(catalog::GRAPH_DELETE, [])
-                    .map_err(sqlite)?;
-                catalog::traversal_drop(&self.conn)?;
-                // the traversal indexes of the declared tables (#511) belong to them, not to the graph
-                let tables = catalog::read_catalog(&self.conn)?;
-                let own = catalog::mapping(&self.conn, sh.declared.as_ref())?;
-                let declared = catalog::read_declared(&self.conn)?;
-                for index in catalog::traversal_gap(&self.conn, &tables, &own)?.missing {
-                    if declared
-                        .iter()
-                        .any(|d| d.table.eq_ignore_ascii_case(&index.table))
-                    {
-                        self.conn
-                            .execute_batch(&format!(
-                                "{}; {}",
-                                index.record_sql(),
-                                index.create_sql()
-                            ))
-                            .map_err(sqlite)?;
-                    }
-                }
-            }
-        }
-        // a program is compiled against a mapping version, which is SQLite's schema version:
-        // a change of the record alone leaves it, so a table made and dropped moves it
-        self.conn
-            .execute_batch("CREATE TABLE humemdb_graph_bump(x); DROP TABLE humemdb_graph_bump")
-            .map_err(sqlite)?;
-        Ok(())
-    }
-
-    /// The mapping now in force, written as `CREATE PROPERTY GRAPH`: the inferred one with the
-    /// stored graph on top (#444). The name is the stored graph's, or `graph`.
-    fn property_graph_ddl(&self, sh: &Shared) -> Result<String> {
-        let tables = catalog::read_catalog(&self.conn)?;
+    fn graph_names(&self, sh: &Shared) -> Result<(Vec<String>, Vec<String>)> {
         let mapping = catalog::mapping(&self.conn, sh.declared.as_ref())?;
-        let name = catalog::read_graphs(&self.conn)?
-            .into_iter()
-            .next()
-            .map_or_else(|| "inferred".to_owned(), |(n, _)| n);
-        Ok(graph_ddl::render(&name, &mapping, &tables))
+        let labels: BTreeSet<&String> = mapping.nodes.iter().flat_map(|n| &n.labels).collect();
+        let types: BTreeSet<&String> = mapping.relationships.iter().map(|r| &r.rel_type).collect();
+        Ok((
+            labels.into_iter().cloned().collect(),
+            types.into_iter().cloned().collect(),
+        ))
     }
 
     fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
@@ -5726,17 +5538,6 @@ impl Connection {
         Ok(Ran::Rows(self.run(&program, params)?))
     }
 
-    /// The text of a notice of a compiled program. The one for a node table that is written as a relationship type
-    /// names the `CREATE PROPERTY GRAPH` that makes it one, which reads the foreign keys of the table (#797).
-    fn notice(&self, n: &Notice) -> String {
-        match n {
-            Notice::NodeLabelAsType { name, table } => {
-                node_table_as_type_notice(&self.conn, name, table)
-            }
-            other => notice(other),
-        }
-    }
-
     /// Compile `query` for the types of `params` and describe the program; the steps of kind
     /// `notice` read the catalog only, so they are run to name what they find.
     fn explain(&self, sh: &Shared, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
@@ -5770,7 +5571,7 @@ impl Connection {
             }
             out
         };
-        let mut notices: Vec<String> = program.notes.iter().map(|n| self.notice(n)).collect();
+        let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
         notices.extend(traversal);
         let mut steps = Vec::new();
         for step in &program.steps {
@@ -5913,6 +5714,7 @@ impl Connection {
             // is compiled without the declarations that no longer fit (#511)
             Err(e) => match &route {
                 Some(humemdb_cypher::graph_schema::Route::OnTable(_)) => {
+                    catalog::refuse_stored_graph(&self.conn)?;
                     let catalog = catalog::read_catalog(&self.conn)?;
                     let mut m = catalog::base_mapping(&catalog, sh.declared.as_ref())?;
                     m.record(catalog::read_record(&self.conn)?);
@@ -6049,7 +5851,7 @@ impl Connection {
         }
         let mut rows = Rows::with_columns(program.column_names.clone());
         let mut counters = (program.access == Access::Write).then(Counters::default);
-        let mut notices: Vec<String> = program.notes.iter().map(|n| self.notice(n)).collect();
+        let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
         let _writing =
             (program.access == Access::Write).then(|| CallerSql::mark(&self.seen.writing));
         if let Some(d) = &program.direct
@@ -6682,8 +6484,8 @@ fn push_decoded(rows: &mut Rows, v: ValueRef<'_>, ty: &Type) -> Result<()> {
     }
 }
 
-/// SQLite's keywords, and the words of a `CREATE PROPERTY GRAPH` statement: a name that is one of
-/// them is written in quotes (#819). A quoted name that did not need it is harmless.
+/// SQLite's keywords: a name that is one of them is written in quotes (#819). A quoted name that
+/// did not need it is harmless.
 const SQL_KEYWORDS: &[&str] = &[
     "ABORT",
     "ACTION",
@@ -6832,15 +6634,6 @@ const SQL_KEYWORDS: &[&str] = &[
     "WINDOW",
     "WITH",
     "WITHOUT",
-    // the words of the statement itself
-    "DESTINATION",
-    "EDGE",
-    "LABEL",
-    "PROPERTIES",
-    "PROPERTY",
-    "SOURCE",
-    "TABLES",
-    "VERTEX",
 ];
 
 /// A name as SQL writes it: as it is when it is a plain word that is no keyword, else in double
@@ -6857,70 +6650,6 @@ fn sql_name(name: &str) -> String {
     } else {
         vector_sql::quote_ident(name)
     }
-}
-
-/// A foreign key of one column: its position in the table, its column, the table it references, and the column of that table
-/// when the key names it.
-type ForeignKeyEnd = (i64, String, String, Option<String>);
-
-/// The notice for a relationship type that is the label of a node table (#797). When the table has exactly two foreign
-/// keys of one column each, it carries the `CREATE PROPERTY GRAPH` that makes the table a relationship from the first
-/// of the two columns to the second (the order of the columns in the table); the statement is the one to run as it is.
-/// A reference to a column other than the key keeps that column. When a graph is stored already, a second one is refused,
-/// so the notice has no statement.
-fn node_table_as_type_notice(conn: &rusqlite::Connection, name: &str, table: &str) -> String {
-    let generic = notice(&Notice::NodeLabelAsType {
-        name: name.to_owned(),
-        table: table.to_owned(),
-    });
-    // (position of the column in the table, column, referenced table) of each foreign key; a key of several columns is
-    // none that a SOURCE or DESTINATION of one column can take
-    if catalog::read_graphs(conn).map_or(true, |g| !g.is_empty()) {
-        return generic;
-    }
-    let found = (|| -> rusqlite::Result<Vec<ForeignKeyEnd>> {
-        let mut st = conn.prepare(
-            "SELECT f.\"from\", f.\"table\", (SELECT cid FROM pragma_table_info(?1, 'main') i WHERE i.name = f.\"from\"), f.\"to\" \
-             FROM pragma_foreign_key_list(?1, 'main') f \
-             WHERE f.id IN (SELECT id FROM pragma_foreign_key_list(?1, 'main') GROUP BY id HAVING count(*) = 1) \
-             ORDER BY 3",
-        )?;
-        st.query_map([table], |r| {
-            Ok((r.get(2)?, r.get(0)?, r.get(1)?, r.get(3)?))
-        })?
-        .collect()
-    })();
-    let Ok(keys) = found else {
-        return generic;
-    };
-    let [(_, from, from_table, from_ref), (_, to, to_table, to_ref)] = keys.as_slice() else {
-        return generic;
-    };
-    let mut vertices = vec![sql_name(from_table)];
-    if to_table != from_table {
-        vertices.push(sql_name(to_table));
-    }
-    let label = if name == table {
-        String::new()
-    } else {
-        format!(" LABEL {}", sql_name(name))
-    };
-    // the columns a reference points at, when it names them (a unique column other than the key)
-    let end = |t: &str, r: &Option<String>| match r {
-        Some(c) => format!("{} ({})", sql_name(t), sql_name(c)),
-        None => sql_name(t),
-    };
-    format!(
-        "the relationship type {name} is not in the mapping: {name} is the label of the node table {table}, not a relationship type. \
-         A table with a key of its own is a node. To make it a relationship from {from} to {to}, run \
-         CREATE PROPERTY GRAPH g VERTEX TABLES ({}) EDGE TABLES ({} SOURCE KEY ({}) REFERENCES {} DESTINATION KEY ({}) REFERENCES {}{label})",
-        vertices.join(", "),
-        sql_name(table),
-        sql_name(from),
-        end(from_table, from_ref),
-        sql_name(to),
-        end(to_table, to_ref),
-    )
 }
 
 fn notice(n: &Notice) -> String {
@@ -6947,8 +6676,8 @@ fn notice(n: &Notice) -> String {
         }
         Notice::NodeLabelAsType { name, table } => format!(
             "the relationship type {name} is not in the mapping: {name} is the label of the node table {table}, not a relationship type. \
-             A table with a key of its own is a node; to make it a relationship, name it in the EDGE TABLES of a CREATE PROPERTY GRAPH \
-             (in the one that is stored, when there is one; see the mapping page of the documentation)"
+             A table with a key of its own is a node: a relationship type is a table that CREATE REL TABLE declares, or one whose \
+             primary key is its two foreign keys"
         ),
         Notice::TypeAsLabel(t) => format!(
             "the label {t} is not in the mapping: {t} is a relationship type here, written in brackets as in -[:{t}]->, not a label of a node"

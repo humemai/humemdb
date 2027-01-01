@@ -6,11 +6,9 @@ use humemdb::{Database, Value};
 fn graph() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE knows(id INTEGER PRIMARY KEY, src INTEGER REFERENCES person(id), dst INTEGER REFERENCES person(id));
-         INSERT INTO person VALUES (7, 'a'), (8, 'b'); INSERT INTO knows VALUES (1, 7, 8);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person)
-           EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id));",
+        "CREATE NODE TABLE person(id INT64 PRIMARY KEY, name STRING);
+         CREATE REL TABLE knows(FROM person TO person);
+         INSERT INTO person VALUES (7, 'a'), (8, 'b'); INSERT INTO knows(src, dst) VALUES (7, 8);",
     )
     .unwrap();
     db
@@ -112,8 +110,7 @@ fn a_simple_case_does_not_take_the_nodes_of_two_tables_for_one() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE person(id INTEGER PRIMARY KEY); CREATE TABLE company(id INTEGER PRIMARY KEY);
-         INSERT INTO person VALUES (7); INSERT INTO company VALUES (7);
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person, company);",
+         INSERT INTO person VALUES (7); INSERT INTO company VALUES (7);",
     )
     .unwrap();
     let ask = |x: &str| {

@@ -8,18 +8,16 @@ use humemdb::Database;
 
 /// Runs the delete over a table of `rank` and the key columns, and returns the ranks that are left.
 /// `Err` holds the refusal: a statement that is refused deletes nothing.
-fn left_after(columns: &str, mapping: &str, rows: &[&str]) -> Result<Vec<i64>, String> {
+fn left_after(columns: &str, key: &str, rows: &[&str]) -> Result<Vec<i64>, String> {
     let db = Database::open_in_memory().unwrap();
-    db.execute_batch(&format!("CREATE TABLE t(rank INTEGER, {columns});"))
-        .unwrap();
-    for r in rows {
-        db.execute_batch(&format!("INSERT INTO t VALUES ({r});"))
-            .unwrap();
-    }
     db.execute_batch(&format!(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (t LABEL T PROPERTIES ({mapping}));"
+        "CREATE NODE TABLE T(rank INT64, {columns}, PRIMARY KEY ({key}));"
     ))
     .unwrap();
+    for r in rows {
+        db.execute_batch(&format!("INSERT INTO T VALUES ({r});"))
+            .unwrap();
+    }
     let all = || -> Vec<i64> {
         let mut v: Vec<i64> = db
             .cypher("MATCH (p:T) RETURN p.rank", &[])
@@ -62,8 +60,8 @@ fn exact_or_refused(left: Result<Vec<i64>, String>, kept: &[i64], _all: &[i64]) 
 #[test]
 fn a_text_key_with_a_nul_or_non_ascii_characters() {
     let left = left_after(
-        "k TEXT PRIMARY KEY",
-        "rank, k",
+        "k STRING",
+        "k",
         &[
             "1, 'a' || char(0) || 'b'",
             "2, 'é日本'",
@@ -77,8 +75,8 @@ fn a_text_key_with_a_nul_or_non_ascii_characters() {
 #[test]
 fn a_float_key() {
     let left = left_after(
-        "k REAL PRIMARY KEY",
-        "rank, k",
+        "k DOUBLE",
+        "k",
         &["1, 1.0", "2, 1e300", "3, 0.1", "4, -0.0"],
     );
     exact_or_refused(left, &[1, 2], &[1, 2, 3, 4]);
@@ -87,8 +85,8 @@ fn a_float_key() {
 #[test]
 fn an_integer_key_beyond_two_to_the_53() {
     let left = left_after(
-        "k INTEGER PRIMARY KEY",
-        "rank, k",
+        "k INT64",
+        "k",
         &[
             "1, 9007199254740993",
             "2, 9223372036854775807",
@@ -101,19 +99,15 @@ fn an_integer_key_beyond_two_to_the_53() {
 
 #[test]
 fn a_boolean_key() {
-    let left = left_after(
-        "k INTEGER PRIMARY KEY",
-        "rank, CAST(k AS BOOLEAN) AS k",
-        &["1, 1", "3, 0"],
-    );
+    let left = left_after("k BOOL", "k", &["1, 1", "3, 0"]);
     exact_or_refused(left, &[1], &[1, 3]);
 }
 
 #[test]
 fn a_date_key() {
     let left = left_after(
-        "k TEXT PRIMARY KEY",
-        "rank, CAST(k AS DATE) AS k",
+        "k DATE",
+        "k",
         &["1, '2026-01-31'", "2, '2026-02-01'", "3, '2026-03-01'"],
     );
     exact_or_refused(left, &[1, 2], &[1, 2, 3]);
@@ -122,8 +116,8 @@ fn a_date_key() {
 #[test]
 fn a_datetime_key() {
     let left = left_after(
-        "k TEXT PRIMARY KEY",
-        "rank, CAST(k AS TIMESTAMP WITH TIME ZONE) AS k",
+        "k TIMESTAMPTZ",
+        "k",
         &[
             "1, '2026-01-31T09:30:00+00:00'",
             "2, '2026-01-31T09:30:00.250000+00:00'",
@@ -136,8 +130,8 @@ fn a_datetime_key() {
 #[test]
 fn a_local_datetime_key() {
     let left = left_after(
-        "k TEXT PRIMARY KEY",
-        "rank, CAST(k AS TIMESTAMP) AS k",
+        "k TIMESTAMP",
+        "k",
         &[
             "1, '2026-01-31T09:30:00'",
             "2, '2026-02-01T00:00:00'",
@@ -150,8 +144,8 @@ fn a_local_datetime_key() {
 #[test]
 fn a_composite_key() {
     let left = left_after(
-        "a INTEGER, b TEXT, PRIMARY KEY (a, b)",
-        "rank, a, b",
+        "a INT64, b STRING",
+        "a, b",
         &["1, 1, 'x'", "2, 1, 'y'", "3, 2, 'x'", "4, 2, 'y'"],
     );
     exact_or_refused(left, &[1, 2], &[1, 2, 3, 4]);

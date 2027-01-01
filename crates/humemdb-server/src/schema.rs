@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use humemdb::{Database, Error, Rows, Transaction, Value};
-use humemdb_cypher::graph_ddl::{self, Element, Statement};
 use serde_json::{Value as Json, json};
 
 use crate::{engine, values};
@@ -59,30 +58,14 @@ pub fn read(db: &Database, time: Duration) -> Result<Json, Error> {
                     .map(|r| json!({"name": r[0], "kind": r[1], "on": r[2], "columns": r[3]})),
             );
         }
-        let graph = tx.property_graph()?;
-        let (mut labels, mut types) = (Vec::new(), Vec::new());
-        if let Ok(Statement::Create { graph, .. }) = graph_ddl::parse(&graph) {
-            labels = names(&graph.vertex_tables);
-            types = names(&graph.edge_tables);
-        }
+        let (labels, types) = tx.graph_names()?;
         Ok(json!({
             "tables": tables,
             "labels": labels,
             "relationship_types": types,
             "indexes": indexes,
-            "graph": graph,
         }))
     })
-}
-
-fn names(elements: &[Element]) -> Vec<String> {
-    let mut names: Vec<String> = elements
-        .iter()
-        .flat_map(|e| e.labels.iter().filter_map(|l| l.name.clone()))
-        .collect();
-    names.sort();
-    names.dedup();
-    names
 }
 
 fn rows(tx: &Transaction<'_>, sql: &str) -> Result<Vec<Vec<Json>>, Error> {

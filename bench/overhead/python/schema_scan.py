@@ -9,8 +9,7 @@ import time
 def run(fk, tables):
     out = {}
     c = humemdb.connect(":memory:")
-    c.execute("create table m(id integer primary key, a integer, b real, s text)")
-    c.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (m LABEL M)")
+    c.execute("create table M(id integer primary key, a integer, b real, s text)")  # the label is the table name
     s = sqlite3.connect(":memory:", isolation_level=None)
     s.execute("pragma foreign_keys=on")
     s.execute("create table m(id integer primary key, a integer, b real, s text)")

@@ -108,10 +108,6 @@ pub struct Insert {
     /// [`Written`] for each, and how many relationships they are.
     pub fills: Vec<Written>,
     pub relationships: u64,
-    /// On a table with `DYNAMIC LABEL`: the label column and the label that the row gets.
-    pub kind: Option<(String, String)>,
-    /// On a table with `DYNAMIC PROPERTIES`: the JSON column and the properties that go in it.
-    pub open: Option<Open>,
     /// The statements of [`insert_rows`], written once for the node and not on every call.
     sql: std::sync::OnceLock<InsertSql>,
 }
@@ -125,70 +121,6 @@ struct InsertSql {
     whole: (String, bool),
     /// [`Insert::keep_written`] where every column has a value.
     whole_keep: Option<String>,
-}
-
-/// The properties of a new row that the mapping does not list: one JSON object, one key each.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Open {
-    pub column: String,
-    pub entries: Vec<OpenEntry>,
-}
-
-/// One key of the JSON column of a new row.
-#[derive(Debug, Clone, PartialEq)]
-pub struct OpenEntry {
-    pub key: String,
-    /// The held column with the value, which is null where the property is not set.
-    pub held: String,
-    /// The JSON value, an expression over the held row `h`.
-    pub value: String,
-    /// What the column reads back as for this value, an expression over `h`.
-    pub read: String,
-    /// The JSON type of the value (`json_type`), an expression over `h`.
-    pub json_type: String,
-}
-
-impl Open {
-    /// The JSON object of the held row `h`: a key whose value is null is left out, as Neo4j
-    /// sets no property that is null (`json_patch` removes the nulls of its second argument).
-    /// Whether the row `w` holds, under each key, the value of the held row `h` with the type
-    /// it was written with, where there is one: a trigger that rewrites the JSON is found.
-    pub(super) fn kept(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .map(|e| {
-                let c = format!(
-                    "json_extract(w.{}, {})",
-                    quote(&self.column),
-                    text(&format!("$.\"{}\"", e.key))
-                );
-                let (t, jt) = (
-                    format!(
-                        "json_type(w.{}, {})",
-                        quote(&self.column),
-                        text(&format!("$.\"{}\"", e.key))
-                    ),
-                    &e.json_type,
-                );
-                // the same JSON type too: a true that a trigger made 1 reads as 1 either way
-                format!(
-                    "(h.{h} IS NULL OR (typeof({c}) = typeof({r}) AND {c} IS {r} COLLATE BINARY \
-                     AND ({t} = {jt} OR ({t} IN ('integer', 'real') AND {jt} IN ('integer', 'real')))))",
-                    h = quote(&e.held),
-                    r = e.read
-                )
-            })
-            .collect()
-    }
-
-    fn object(&self) -> String {
-        let pairs: Vec<String> = self
-            .entries
-            .iter()
-            .map(|e| format!("{}, {}", text(&e.key), e.value))
-            .collect();
-        format!("json_patch('{{}}', json_object({}))", pairs.join(", "))
-    }
 }
 
 /// A step of one held row, `?1`, before a write.
@@ -234,9 +166,6 @@ impl Insert {
         for c in &self.columns {
             s.push_str(&format!(", {} IS NOT NULL", quote(&c.held)));
         }
-        for e in self.open.iter().flat_map(|o| &o.entries) {
-            s.push_str(&format!(", {} IS NOT NULL", quote(&e.held)));
-        }
         s
     }
 
@@ -269,14 +198,6 @@ impl Insert {
         for c in self.fills.iter().chain(written) {
             columns.push(quote(&c.column));
             values.push(format!("h.{}", quote(&c.held)));
-        }
-        if let Some((column, label)) = &self.kind {
-            columns.push(quote(column));
-            values.push(text(label));
-        }
-        if let Some(open) = self.open.as_ref().filter(|o| !o.entries.is_empty()) {
-            columns.push(quote(&open.column));
-            values.push(open.object());
         }
         // the row number is read whatever is written, so that one text serves every row
         if columns.is_empty() {
@@ -548,8 +469,7 @@ fn insert_row<H: Host>(
         .map(|r| r.iter().skip(1).map(|v| H::as_integer(v) == Some(1)))
         .map(Iterator::collect)
         .unwrap_or_default();
-    let opens = node.open.as_ref().map_or(0, |o| o.entries.len());
-    if present.len() != node.columns.len() + opens {
+    if present.len() != node.columns.len() {
         return Err(refused("a held row of the statement is gone"));
     }
     // `DEFAULT VALUES` has no placeholder
@@ -586,7 +506,6 @@ fn insert_rows<H: Host>(
         line: node.line,
         column: node.column,
     };
-    let opens = node.open.as_ref().map_or(0, |o| o.entries.len());
     let sql = node.sql();
     // Row by row where no run can be batched: the key is generated (`whole_keep` is `None` where
     // a key column is not a written column), or the table has a trigger, whose view of the
@@ -611,7 +530,7 @@ fn insert_rows<H: Host>(
         }
         return Ok(());
     }
-    let wide = node.columns.len() + opens;
+    let wide = node.columns.len();
     // the flags of one page of held rows at a time; a run does not go over a page
     let mut page = 1;
     while page <= count {
@@ -838,20 +757,6 @@ pub struct Assigned {
     /// An expression over the held row `h` that is 1 where the item's map names the property.
     /// Neo4j counts each such property as set, a null for an absent one too.
     pub named: String,
-    /// For a property that the mapping does not list: the key of the JSON column that the
-    /// item sets, where `column` is that column.
-    pub open: Option<OpenSet>,
-}
-
-/// A key of a JSON column that a `SET` or a `REMOVE` writes.
-#[derive(Debug, Clone, PartialEq)]
-pub struct OpenSet {
-    /// The JSON path of the key, as the reads write it.
-    pub path: String,
-    /// The JSON value, an expression over the held row `h`.
-    pub value: String,
-    /// What the column reads back as for this value, an expression over `h`.
-    pub read: String,
 }
 
 /// A query of the held row `?1` that returns a row when the statement must stop: with this
@@ -872,48 +777,22 @@ impl Assigned {
         }
     }
 
-    /// What the row `alias` holds for the property: the column, or the key of the JSON column.
+    /// What the row `alias` holds for the property.
     fn stored(&self, alias: &str) -> String {
-        let c = format!("{alias}.{}", quote(&self.column));
-        match &self.open {
-            None => c,
-            Some(o) => format!("json_extract({c}, {})", text(&o.path)),
-        }
+        format!("{alias}.{}", quote(&self.column))
     }
 
     /// Whether the column of the row `w` holds the held value, with its type.
     fn holds(&self) -> String {
         let (s, h) = (self.stored("w"), quote(&self.held));
-        let r = self
-            .open
-            .as_ref()
-            .map_or_else(|| format!("h.{h}"), |o| o.read.clone());
         format!(
-            "((h.{h} IS NULL AND {s} IS NULL) OR (typeof({s}) = typeof({r}) AND {s} IS {r} COLLATE BINARY))"
+            "((h.{h} IS NULL AND {s} IS NULL) OR (typeof({s}) = typeof(h.{h}) AND {s} IS h.{h} COLLATE BINARY))"
         )
     }
 
     /// The new value of the column, where the item sets it, for the row `w` and the held row `h`.
     fn assignment(&self) -> String {
-        self.assignment_over(None)
-    }
-
-    /// [`Assigned::assignment`] for a key of a JSON column, set on `base`, the JSON that an
-    /// earlier key of the same item produced (a `+=` map sets several keys of one column).
-    fn assignment_over(&self, base: Option<&str>) -> String {
-        let (c, h) = (quote(&self.column), quote(&self.held));
-        match &self.open {
-            None => format!("h.{h}"),
-            Some(o) => {
-                let b = base.map_or_else(|| format!("coalesce(w.{c}, '{{}}')"), str::to_owned);
-                // the base is named once (`j`), so a chain of keys grows linearly
-                format!(
-                    "(SELECT CASE WHEN h.{h} IS NULL THEN json_remove(j, {p}) ELSE json_set(j, {p}, {v}) END FROM (SELECT {b} AS j))",
-                    p = text(&o.path),
-                    v = o.value
-                )
-            }
-        }
+        format!("h.{}", quote(&self.held))
     }
 }
 
@@ -966,22 +845,9 @@ impl Update {
     /// The update of the target of the held row `?1`. `OR ABORT` overrides a table's own
     /// `ON CONFLICT` clause.
     fn update(&self, written: &[&Assigned]) -> String {
-        // the keys of one JSON column are set one on the result of the other
-        let mut sets: Vec<(String, String, bool)> = Vec::new();
-        for c in written {
-            if c.open.is_some()
-                && let Some(slot) = sets
-                    .iter_mut()
-                    .find(|(col, _, open)| *open && *col == c.column)
-            {
-                slot.1 = c.assignment_over(Some(&format!("({})", slot.1)));
-                continue;
-            }
-            sets.push((c.column.clone(), c.assignment(), c.open.is_some()));
-        }
-        let set: Vec<String> = sets
+        let set: Vec<String> = written
             .iter()
-            .map(|(column, value, _)| format!("{} = {value}", quote(column)))
+            .map(|c| format!("{} = {}", quote(&c.column), c.assignment()))
             .collect();
         format!(
             "UPDATE OR ABORT {} AS w SET {} FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {}",
@@ -1643,28 +1509,6 @@ impl<'a> Typer<'a> {
             VarKind::Value(_) => return None,
         };
         let Some(&first) = types.first() else {
-            // a key of the JSON column of a `DYNAMIC PROPERTIES` table is read as its JSON
-            // type, which a held value does not carry (true would be written as 1): no type
-            if let VarKind::Node { labels } = &self.b.vars[v].kind
-                && labels
-                    .iter()
-                    .any(|&i| self.m.dynamic_of(i).is_some_and(|d| d.properties.is_some()))
-            {
-                return None;
-            }
-            if let VarKind::Relationship { sources, .. } = &self.b.vars[v].kind
-                && sources.iter().any(|&i| {
-                    let r = &self.m.relationships[i];
-                    let (RelationshipOrigin::Table { table, .. }
-                    | RelationshipOrigin::ForeignKey { table }) = &r.origin;
-                    self.m
-                        .dynamic
-                        .get(table)
-                        .is_some_and(|d| d.properties.is_some())
-                })
-            {
-                return None;
-            }
             return Some(Certain::Is(Type::Null));
         };
         if types.iter().all(|&t| t == first) {
@@ -1738,7 +1582,7 @@ impl<'a> Typer<'a> {
             Func::Properties => is(Type::Map),
             Func::CountMatches => is(Type::Integer),
             Func::PathList => self.certain(&args[1]),
-            Func::Id | Func::HasLabel => None,
+            Func::Id => None,
             Func::Apoc(Apoc::RemoveKeys | Apoc::Clean) => is(Type::Map),
             Func::Apoc(Apoc::ToSet) => self
                 .certain(args.first()?)
@@ -2160,11 +2004,6 @@ impl<'a> Writer<'a> {
             format!(
                 "declare the column JSON to write lists to it ({declared} has the same affinity)"
             )
-        } else if declared.contains("DATE") || declared.contains("TIMESTAMP") {
-            let c = quote(&p.column);
-            format!(
-                "write the value in SQL, or say the property's type in CREATE PROPERTY GRAPH, as CAST({c} AS DATE), CAST({c} AS TIMESTAMP), or CAST({c} AS TIMESTAMP WITH TIME ZONE)"
-            )
         } else {
             "write the value in SQL".to_owned()
         };
@@ -2353,84 +2192,6 @@ impl<'a> Writer<'a> {
         Ok((columns, values))
     }
 
-    /// The properties of a new row that the mapping does not list: each as one key of the JSON
-    /// column, with the checks of the values. `base` is the number of the listed properties
-    /// written, which the held columns of these follow.
-    fn open_entries(
-        &mut self,
-        var: VarId,
-        base: usize,
-        open: &'a [(String, Expr)],
-        span: Span,
-    ) -> Result<(Vec<OpenEntry>, Vec<Step>), Error> {
-        let mut entries = Vec::new();
-        let mut checks = Vec::new();
-        for (j, (name, value)) in open.iter().enumerate() {
-            let i = base + j;
-            let held = held_value(var, i);
-            if odd_key(name) {
-                return Err(self.refuse(
-                    span,
-                    format!("the property {name} has a quote, a backslash, or a control character in its name, which a JSON path does not find in every case: rename it"),
-                ));
-            }
-            let json_type: String;
-            let (value_sql, read, rules) = match self.typer.entry(value) {
-                Some(entry) => {
-                    if odd_key(entry.key) {
-                        return Err(self.refuse(
-                            span,
-                            format!("the value of {name} is read under a key with a quote, a backslash, or a control character: rename the key"),
-                        ));
-                    }
-                    self.map_parameter(
-                        entry.parameter,
-                        entry.list,
-                        vec![(entry.key.to_owned(), OTHER_KEY)],
-                    );
-                    json_type = format!("h.{}", quote(&held_type(var, i)));
-                    open_entry(&held, &held_type(var, i), name)
-                }
-                None => {
-                    let Some(certain) = self.typer.certain(value) else {
-                        return Err(self.refuse(
-                            span,
-                            format!("the statement does not fix one type for the value of {name} on every row, so a boolean, a list, or a date could be written as another type: pass the value as a parameter of its own, read it from a mapped property, or read it under one key of a parameter's map, as row.id after UNWIND $rows AS row"),
-                        ));
-                    };
-                    let c = format!("h.{}", quote(&held));
-                    json_type = match &certain {
-                        Certain::Is(Type::Boolean) => {
-                            format!("CASE {c} WHEN 1 THEN 'true' WHEN 0 THEN 'false' END")
-                        }
-                        Certain::Is(Type::List(_) | Type::Json) => "'array'".to_owned(),
-                        _ => format!(
-                            "CASE typeof({c}) WHEN 'integer' THEN 'integer' WHEN 'real' THEN 'real' WHEN 'text' THEN 'text' END"
-                        ),
-                    };
-                    open_certain(&certain, &held, name).map_err(|fix| self.refuse(span, fix))?
-                }
-            };
-            for r in rules {
-                let (bad, code, message) = self.rule_parts(r, name);
-                let Some(bad) = bad else { continue };
-                checks.push(check_step(format!(
-                    "SELECT {}, {} FROM {HELD_SQL} AS h WHERE {bad} LIMIT 1",
-                    text(&code),
-                    text(&message)
-                )));
-            }
-            entries.push(OpenEntry {
-                key: name.clone(),
-                held,
-                value: value_sql,
-                read,
-                json_type,
-            });
-        }
-        Ok((entries, checks))
-    }
-
     /// The insert of one node of a `CREATE` or a `MERGE` (`feature`), with the foreign key
     /// relationships `fills` that it writes; `later` holds the columns that an update fills
     /// afterwards.
@@ -2471,7 +2232,7 @@ impl<'a> Writer<'a> {
         };
         let labels = source.labels.iter().fold(String::new(), |s, l| s + ":" + l);
         let node_text = format!("({labels})");
-        let (columns, mut values) = self.written(
+        let (columns, values) = self.written(
             node.var,
             table,
             facts,
@@ -2484,46 +2245,6 @@ impl<'a> Writer<'a> {
                 })
             },
         )?;
-        let dynamic = m.dynamic_of(node.source);
-        let mut kind = None;
-        if let Some(label) = &node.kind {
-            let Some(name) = dynamic.and_then(|d| d.label.as_ref()) else {
-                return Err(self.refuse(
-                    node.span,
-                    format!(
-                        "the table {table} has no label column: write the labels of the mapping"
-                    ),
-                ));
-            };
-            match column(name) {
-                Some(c) if !c.generated => kind = Some((c.name.clone(), label.clone())),
-                _ => {
-                    return Err(self.refuse(
-                        node.span,
-                        format!("the label column {name} of {table} is missing or generated: correct the mapping, or insert the row in SQL"),
-                    ));
-                }
-            }
-        }
-        let mut open = None;
-        if !node.open.is_empty() {
-            let Some(name) = dynamic.and_then(|d| d.properties.as_ref()) else {
-                return Err(self.refuse(node.span, format!("the table {table} has no JSON column for properties: list them in the mapping")));
-            };
-            let Some(c) = column(name).filter(|c| !c.generated) else {
-                return Err(self.refuse(
-                    node.span,
-                    format!("the JSON column {name} of {table} is missing or generated: correct the mapping, or insert the row in SQL"),
-                ));
-            };
-            let (entries, checks) =
-                self.open_entries(node.var, node.properties.len(), &node.open, node.span)?;
-            values.extend(checks);
-            open = Some(Open {
-                column: c.name.clone(),
-                entries,
-            });
-        }
         for c in &facts.columns {
             if columns.iter().any(|w| w.column == c.name)
                 || filling
@@ -2610,23 +2331,6 @@ impl<'a> Writer<'a> {
                 "(h.{h} IS NULL OR (typeof(w.{c}) = typeof(h.{h}) AND w.{c} IS h.{h} COLLATE BINARY))"
             ));
         }
-        if let Some((c, label)) = &kind {
-            same.push(format!("w.{} IS {}", quote(c), text(label)));
-        }
-        if let Some(o) = &open {
-            for e in &o.entries {
-                let c = format!(
-                    "json_extract(w.{}, {})",
-                    quote(&o.column),
-                    text(&format!("$.\"{}\"", e.key))
-                );
-                same.push(format!(
-                    "(h.{h} IS NULL OR (typeof({c}) = typeof({r}) AND {c} IS {r} COLLATE BINARY))",
-                    h = quote(&e.held),
-                    r = e.read
-                ));
-            }
-        }
         let mut filled = later;
         filled.extend(filling.iter().map(|w| w.column.clone()));
         for (c, _) in &related {
@@ -2659,8 +2363,6 @@ impl<'a> Writer<'a> {
                 ends: None,
                 fills: filling,
                 relationships: fills.len() as u64,
-                kind,
-                open,
                 sql: Default::default(),
             },
             values,
@@ -2669,66 +2371,6 @@ impl<'a> Writer<'a> {
             source: node.source,
         };
         Ok((compiled, linked))
-    }
-}
-
-/// How a value that a map holds under a key (its held column and JSON type) goes into the
-/// JSON column of a table with `DYNAMIC PROPERTIES`: the JSON value, what it reads back as,
-/// and the rules of the value. SQLite reads a JSON boolean as an integer and a list as text,
-/// so the JSON type says which a value is.
-fn open_entry(held: &str, json: &str, name: &str) -> (String, String, Vec<Rule>) {
-    let (c, t) = (format!("h.{}", quote(held)), format!("h.{}", quote(json)));
-    let value = format!(
-        "CASE {t} WHEN 'array' THEN json({c}) WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') ELSE {c} END"
-    );
-    let read = format!("CASE {t} WHEN 'array' THEN json({c}) ELSE {c} END");
-    let mut rules = vec![Rule::MapValue(format!("{t} = 'object'"))];
-    if let Ok(Rule::Refuse(bad, fix)) = rule(ValueType::Json, &Certain::Is(Type::Json), held, name)
-    {
-        rules.push(Rule::Refuse(format!("{t} = 'array' AND ({bad})"), fix));
-    }
-    (value, read, rules)
-}
-
-/// How a value of one type, in the held column `held`, goes into the JSON column of a table with
-/// `DYNAMIC PROPERTIES`: the JSON value, what it reads back as, and the rules of the value.
-fn open_certain(
-    certain: &Certain,
-    held: &str,
-    name: &str,
-) -> Result<(String, String, Vec<Rule>), String> {
-    let c = format!("h.{}", quote(held));
-    let plain = |rules: Vec<Rule>| (c.clone(), c.clone(), rules);
-    match certain {
-        Certain::Is(Type::Null) => Ok(plain(Vec::new())),
-        Certain::Is(Type::Map) => Ok(plain(vec![Rule::MapValue(format!("{c} IS NOT NULL"))])),
-        Certain::Is(Type::Boolean) => Ok((
-            format!("CASE {c} WHEN 1 THEN json('true') WHEN 0 THEN json('false') END"),
-            c.clone(),
-            vec![Rule::Refuse(
-                format!("{c} IS NOT NULL AND NOT (typeof({c}) = 'integer' AND {c} IN (0, 1))"),
-                format!(
-                    "a value of the property {name} is not a boolean: write a value of one type"
-                ),
-            )],
-        )),
-        Certain::Is(Type::List(_) | Type::Json) => {
-            let rules = vec![rule(ValueType::Json, certain, held, name)?];
-            Ok((format!("json({c})"), format!("json({c})"), rules))
-        }
-        Certain::Is(Type::Bytes) => Err(format!(
-            "the property {name} is bytes, which the JSON column of the table does not hold: write text, a number, a boolean, or a list"
-        )),
-        other => {
-            let mut rules = vec![rule(ValueType::Any, other, held, name)?];
-            if *other == Certain::Stored {
-                rules.push(Rule::Refuse(
-                    format!("typeof({c}) = 'blob'"),
-                    format!("a value of the property {name} is bytes, which the JSON column of the table does not hold: write text, a number, a boolean, or a list"),
-                ));
-            }
-            Ok(plain(rules))
-        }
     }
 }
 
@@ -2888,8 +2530,6 @@ struct Entity<'a> {
     properties: &'a [Property],
     /// The columns that hold the key or a relationship.
     fixed: Vec<(String, &'static str)>,
-    /// The JSON column that holds the properties that the mapping does not list.
-    open: Option<String>,
 }
 
 impl<'a> Writer<'a> {
@@ -2932,7 +2572,6 @@ impl<'a> Writer<'a> {
                     key: key.clone(),
                     properties: &source.properties,
                     fixed,
-                    open: m.dynamic_of(*label).and_then(|d| d.properties.clone()),
                 })
             }
             VarKind::Relationship { sources, .. } => {
@@ -2965,7 +2604,6 @@ impl<'a> Writer<'a> {
                     key: one.clone(),
                     properties: &r.properties,
                     fixed,
-                    open: m.dynamic.get(table).and_then(|d| d.properties.clone()),
                 })
             }
             VarKind::Value(_) => Err(self.refuse(
@@ -3023,20 +2661,12 @@ impl<'a> Writer<'a> {
                 };
                 let columns = property
                     .map(|name| {
-                        let mut columns = entity
+                        entity
                             .properties
                             .iter()
                             .filter(|p| p.name == name)
                             .map(|p| p.column.to_ascii_lowercase())
-                            .collect::<BTreeSet<_>>();
-                        // a key that the mapping does not list is read from the JSON column,
-                        // which a write of any key changes
-                        if columns.is_empty()
-                            && let Some(open) = &entity.open
-                        {
-                            columns.insert(open.to_ascii_lowercase());
-                        }
-                        columns
+                            .collect::<BTreeSet<_>>()
                     })
                     // a generated column changes with the columns it is computed from
                     .filter(|columns| !columns.iter().any(|c| generated(c)));
@@ -3069,12 +2699,6 @@ impl<'a> Writer<'a> {
         };
         let entity = self.entity(target, op.span)?;
         let table = entity.table.clone();
-        if matches!(op.change, Change::Map { replace: true, .. }) && entity.open.is_some() {
-            return Err(self.refuse(
-                op.span,
-                format!("SET n = {{...}} would leave the keys that {table} keeps in its JSON column as they are: write SET n += {{...}} to change keys, and REMOVE n.key to take one away"),
-            ));
-        }
         self.keys.insert(target);
         let key = (entity.key.clone(), held_key(target, 0));
         let facts = self.facts(&table, std::slice::from_ref(&entity.key), op.span)?;
@@ -3116,7 +2740,7 @@ impl<'a> Writer<'a> {
         // each written property with its value, and for a map's the held column that says the
         // map holds it
         // with what says that the item's map names the property
-        let mut assigned: Vec<(Property, NewValue<'a>, Option<String>, String, bool)> = Vec::new();
+        let mut assigned: Vec<(Property, NewValue<'a>, Option<String>, String)> = Vec::new();
         match &op.change {
             Change::Property { name, value } => {
                 match entity.properties.iter().find(|p| p.name == *name) {
@@ -3132,24 +2756,7 @@ impl<'a> Writer<'a> {
                             ));
                         }
                         let value = self.value(value, p, format!("st{s}_{i}_0"));
-                        assigned.push((p.clone(), value, None, "0".to_owned(), false));
-                    }
-                    // a property that the mapping does not list is a key of the JSON column
-                    None if entity.open.is_some() => {
-                        let column = entity.open.clone().unwrap_or_default();
-                        if odd_key(name) {
-                            return Err(self.refuse(
-                                op.span,
-                                format!("the property {name} has a quote, a backslash, or a control character in its name, which a JSON path does not find in every case: rename it"),
-                            ));
-                        }
-                        let p = Property {
-                            name: name.clone(),
-                            column,
-                            value_type: ValueType::Any,
-                        };
-                        let value = self.value(value, &p, format!("st{s}_{i}_0"));
-                        assigned.push((p, value, None, "0".to_owned(), true));
+                        assigned.push((p.clone(), value, None, "0".to_owned()));
                     }
                     // `REMOVE` of a property that no node of the table has does nothing
                     None if *value == Expr::Null => {}
@@ -3164,25 +2771,13 @@ impl<'a> Writer<'a> {
                     if entries[..n].iter().any(|(k, _)| k == name) {
                         return Err(self.refuse(op.span, "write each property once".to_owned()));
                     }
-                    let listed = entity.properties.iter().any(|p| p.name == *name);
-                    // `+=` puts a key that the mapping does not list into the JSON column
-                    let opens = !listed && !*replace && entity.open.is_some();
-                    if opens && odd_key(name) {
-                        return Err(self.refuse(
-                            op.span,
-                            format!("the property {name} has a quote, a backslash, or a control character in its name, which a JSON path does not find in every case: rename it"),
-                        ));
-                    }
-                    if *value != Expr::Null && !listed && !opens {
+                    if *value != Expr::Null && !entity.properties.iter().any(|p| p.name == *name) {
                         return Err(self.no_property(&table, name, op.span));
                     }
                 }
                 let unnamed = entries
                     .iter()
-                    .filter(|(k, _)| {
-                        !entity.properties.iter().any(|p| p.name == *k)
-                            && (*replace || entity.open.is_none())
-                    })
+                    .filter(|(k, _)| !entity.properties.iter().any(|p| p.name == *k))
                     .count();
                 item.update.unnamed = unnamed.to_string();
                 for p in entity.properties {
@@ -3190,28 +2785,12 @@ impl<'a> Writer<'a> {
                         Some((_, value)) => {
                             let json = format!("st{s}_{i}_{}", assigned.len());
                             let value = self.value(value, p, json);
-                            assigned.push((p.clone(), value, None, "1".to_owned(), false));
+                            assigned.push((p.clone(), value, None, "1".to_owned()));
                         }
                         None if *replace => {
-                            assigned.push((p.clone(), NewValue::Null, None, "0".to_owned(), false));
+                            assigned.push((p.clone(), NewValue::Null, None, "0".to_owned()));
                         }
                         None => {}
-                    }
-                }
-                // the keys that the mapping does not list, of a table with a JSON column
-                if let (false, Some(column)) = (*replace, entity.open.clone()) {
-                    for (name, value) in entries {
-                        if entity.properties.iter().any(|p| p.name == *name) {
-                            continue;
-                        }
-                        let p = Property {
-                            name: name.clone(),
-                            column: column.clone(),
-                            value_type: ValueType::Any,
-                        };
-                        let json = format!("st{s}_{i}_{}", assigned.len());
-                        let value = self.value(value, &p, json);
-                        assigned.push((p, value, None, "1".to_owned(), true));
                     }
                 }
             }
@@ -3353,7 +2932,7 @@ impl<'a> Writer<'a> {
                 }
                 item.values.push(check_step(refusal(
                     self.feature,
-                    &format!("a map holds a key that the table {table} has no property for: declare it with {} (the key and the type come from the parameter), or leave the key out{}", crate::declare::add_a_property(self.m, &table), if entity.open.is_some() { "; the JSON column takes a key from a map written out in the statement (SET n += {key: $value}) or from SET n.key = $value" } else { "" }),
+                    &format!("a map holds a key that the table {table} has no property for: declare it with {} (the key and the type come from the parameter), or leave the key out", crate::declare::add_a_property(self.m, &table)),
                     &format!(
                         "FROM {HELD_SQL} AS h, json_each(h.{}) AS e WHERE {has_target} AND e.type <> 'null' AND e.key NOT IN ({})",
                         quote(&written),
@@ -3388,12 +2967,11 @@ impl<'a> Writer<'a> {
                         ),
                         present,
                         named,
-                        false,
                     ));
                 }
             }
         }
-        for (c, (mut p, value, present, named, opened)) in assigned.into_iter().enumerate() {
+        for (c, (mut p, value, present, named)) in assigned.into_iter().enumerate() {
             let dimensions = match value {
                 NewValue::Entry(_, _, _, n, _) => n,
                 _ => None,
@@ -3418,11 +2996,10 @@ impl<'a> Writer<'a> {
                     ),
                 ));
             };
-            if !opened
-                && entity
-                    .properties
-                    .iter()
-                    .any(|o| o.name != p.name && o.column.eq_ignore_ascii_case(&p.column))
+            if entity
+                .properties
+                .iter()
+                .any(|o| o.name != p.name && o.column.eq_ignore_ascii_case(&p.column))
             {
                 return Err(self.refuse(
                     op.span,
@@ -3447,10 +3024,8 @@ impl<'a> Writer<'a> {
                 present,
                 fixed,
                 named,
-                open: None,
             };
-            let mut assigned = assigned;
-            if p.value_type == ValueType::Vector && !opened {
+            if p.value_type == ValueType::Vector {
                 if let Some(fix) = self.m.broken_vector_index(&table, &p.column) {
                     // a map may leave the key out: refuse only when a row takes the vector. An
                     // explicit `SET n.p = ...` assigns it on every row, even from a map's entry.
@@ -3496,7 +3071,7 @@ impl<'a> Writer<'a> {
                 );
             }
             // a null in a column that takes none would fail where Neo4j removes the property
-            let required = facts_column.not_null && !fixed && !opened;
+            let required = facts_column.not_null && !fixed;
             let not_null = format!(
                 "the column {} of {table} is NOT NULL, so the property cannot be removed: give it a value",
                 assigned.column
@@ -3509,26 +3084,6 @@ impl<'a> Writer<'a> {
                 "FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {}",
                 assigned.present("h")
             );
-            let path = format!("$.\"{}\"", p.name);
-            if opened {
-                // the JSON column must hold an object, for a key to be set in it: checked
-                // just before the update, when a MERGE has bound its target
-                let (t, c, k) = (quote(&table), quote(&p.column), quote(&key.0));
-                item.update.checks.push(RowCheck {
-                    sql: format!(
-                        "SELECT 1 FROM {HELD_SQL} AS h JOIN main.{t} AS w ON w.{k} IS h.{} WHERE h.rowid = ?1 AND {} AND w.{c} IS NOT NULL AND (NOT json_valid(w.{c}) OR json_type(w.{c}) <> 'object')",
-                        quote(&key.1),
-                        assigned.present("h")
-                    ),
-                    code: format!("{REFUSAL_PREFIX}{}", self.feature),
-                    message: format!("the JSON column {} of {table} holds text that is not a JSON object in a row that the statement writes: correct it first, as in UPDATE {t} SET {c} = '{{}}' WHERE {c} IS NOT NULL AND (NOT json_valid({c}) OR json_type({c}) <> 'object')", p.column),
-                });
-                assigned.open = Some(OpenSet {
-                    path: path.clone(),
-                    value: "NULL".to_owned(),
-                    read: format!("h.{}", quote(&held)),
-                });
-            }
             match &value {
                 NewValue::Null => {}
                 NewValue::Entry(base, keys, json, constructed, cleaned) => {
@@ -3546,15 +3101,7 @@ impl<'a> Writer<'a> {
                         item.keeps.push((keep, column));
                     }
                     let name = keys.last().copied().unwrap_or_default();
-                    let entry = if opened {
-                        let (v, r, rules) = open_entry(&held, json, &p.name);
-                        assigned.open = Some(OpenSet {
-                            path: path.clone(),
-                            value: v,
-                            read: r,
-                        });
-                        Ok(rules)
-                    } else if p.value_type == ValueType::Bytes && keys.len() > 1 {
+                    let entry = if p.value_type == ValueType::Bytes && keys.len() > 1 {
                         // bytes are told apart by the parameter's check, which looks under one key
                         Err(format!(
                             "the property {} is bytes, which a key of a key of a map does not keep: pass them as a parameter of their own",
@@ -3595,23 +3142,13 @@ impl<'a> Writer<'a> {
                     let mut reads = Reads::default();
                     self.reads(e, &mut reads, op.span)?;
                     item.reads.push((held.clone(), reads));
-                    let rules = if opened {
-                        let (v, r, rules) = open_certain(&certain, &held, &p.name)
-                            .map_err(|fix| self.refuse(op.span, fix))?;
-                        assigned.open = Some(OpenSet {
-                            path: path.clone(),
-                            value: v,
-                            read: r,
-                        });
-                        rules
-                    } else {
-                        let rule = self
-                            .typer
-                            .rule(p.value_type, e, &certain, &held, &p.name)
-                            .map(|r| vec![r]);
-                        self.name_declared(&table, p, rule)
-                            .map_err(|fix| self.refuse(op.span, fix))?
-                    };
+                    let rule = self
+                        .typer
+                        .rule(p.value_type, e, &certain, &held, &p.name)
+                        .map(|r| vec![r]);
+                    let rules = self
+                        .name_declared(&table, p, rule)
+                        .map_err(|fix| self.refuse(op.span, fix))?;
                     for r in rules {
                         let (bad, code, message) = self.rule_parts(r, &p.name);
                         if let Some(bad) = bad {
@@ -3651,7 +3188,7 @@ impl<'a> Writer<'a> {
                     code: format!("{REFUSAL_PREFIX}{}", self.feature),
                     message: format!("the column {} of {table} holds the key, a relationship, or a generated value, which SET does not change: give the value it holds, or delete the row and create it again", assigned.column),
                 });
-            } else if !opened && self.m.may_be_referenced(&table, &assigned.column) {
+            } else if self.m.may_be_referenced(&table, &assigned.column) {
                 // no `ON UPDATE` action runs, and no reference is left dangling
                 let (t, c) = (text(&table), text(&assigned.column));
                 item.values.push(check_step(refusal(
@@ -3864,7 +3401,7 @@ fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
         }
         // two rows that write one column of one node or relationship
         // (a key of a JSON column is a column of its own here: two keys do not conflict)
-        let mut columns: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let mut columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (i, item, c) in written {
             let mut inputs = vec![i.to_string()];
             match &c.value {
@@ -3881,13 +3418,7 @@ fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
                 }
             }
             columns
-                .entry((
-                    c.assigned.column.to_ascii_lowercase(),
-                    c.assigned
-                        .open
-                        .as_ref()
-                        .map_or_else(String::new, |o| o.path.clone()),
-                ))
+                .entry(c.assigned.column.to_ascii_lowercase())
                 .or_default()
                 .push(format!(
                     "SELECT {} AS k, rowid AS r, {} AS s {}",
@@ -3896,7 +3427,7 @@ fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
                     rows_of(item, c)
                 ));
         }
-        for ((column, _), selects) in columns {
+        for (column, selects) in columns {
             out.push(check_step(refusal(
                 written[0].1.update.feature,
                 &format!("two rows of the statement write the column {column} of one row of {table} from different values, and Cypher fixes no order of the rows: keep one row for each node or relationship, as with WITH and an aggregation"),
@@ -4214,22 +3745,14 @@ fn compile_part(
                 let values = nodes
                     .iter()
                     .map(|n| {
-                        let all = n
-                            .properties
-                            .iter()
-                            .map(|(_, e)| e)
-                            .chain(n.open.iter().map(|(_, e)| e));
+                        let all = n.properties.iter().map(|(_, e)| e);
                         (CREATE_NODE, n.span, all.collect::<Vec<_>>())
                     })
                     .chain(relationships.iter().map(|r| {
                         (
                             CREATE_REL,
                             r.span,
-                            r.properties
-                                .iter()
-                                .map(|(_, e)| e)
-                                .chain(r.open.iter().map(|(_, e)| e))
-                                .collect(),
+                            r.properties.iter().map(|(_, e)| e).collect(),
                         )
                     }));
                 for (feature, span, properties) in values {
@@ -4285,15 +3808,7 @@ fn compile_part(
                 on_match,
                 ..
             } => {
-                if set_before
-                    && reads_entity(
-                        bound,
-                        node.properties
-                            .iter()
-                            .map(|(_, e)| e)
-                            .chain(node.open.iter().map(|(_, e)| e)),
-                    )
-                {
+                if set_before && reads_entity(bound, node.properties.iter().map(|(_, e)| e)) {
                     return Err(w.refuse_at(
                         MERGE_NODE,
                         node.span,
@@ -4504,37 +4019,6 @@ fn compile_part(
             Clause::MergeRelationship { rel, .. } => Some((rel.var, &rel.properties)),
             _ => None,
         }));
-    let opened = creates
-        .iter()
-        .map(|(n, _)| (n.var, n.properties.len(), &n.open))
-        .chain(
-            relationships
-                .iter()
-                .map(|r| (r.rel.var, r.rel.properties.len(), &r.rel.open)),
-        )
-        .chain(writes.iter().filter_map(|c| match c {
-            Clause::Merge { node, .. } => Some((node.var, node.properties.len(), &node.open)),
-            Clause::MergeRelationship { rel, .. } => {
-                Some((rel.var, rel.properties.len(), &rel.open))
-            }
-            _ => None,
-        }));
-    for (var, base, open) in opened {
-        for (j, (_, value)) in open.iter().enumerate() {
-            let i = base + j;
-            let list = matches!(
-                w.typer.certain(value),
-                Some(Certain::Is(Type::List(_) | Type::Json))
-            );
-            keep.push((Keep::Written(value, list), held_value(var, i)));
-            if let Some(entry) = w.typer.entry(value) {
-                keep.push((
-                    Keep::EntryType(entry.base, vec![entry.key]),
-                    held_type(var, i),
-                ));
-            }
-        }
-    }
     for (var, properties) in written {
         for (i, (_, value)) in properties.iter().enumerate() {
             let list = matches!(
@@ -4917,13 +4401,6 @@ fn compile_part(
                         .filter(|w| !changed.iter().any(|c| c.eq_ignore_ascii_case(&w.column)))
                         .map(Written::kept),
                 );
-                if let Some(o) = insert
-                    .open
-                    .as_ref()
-                    .filter(|o| !changed.iter().any(|c| c.eq_ignore_ascii_case(&o.column)))
-                {
-                    row.extend(o.kept());
-                }
                 let ends = format!("{} AND {}", same_key("a", start), same_key("b", end));
                 let exists = |row: &str, flag: &str| {
                     format!(

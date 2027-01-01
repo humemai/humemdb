@@ -515,7 +515,6 @@ def test_read_never_writes(remote):
             call()
         assert e.value.code == "read_only"
     assert remote.execute("SELECT count(*) FROM only_read").fetchone() == (0,)
-    assert "only_read" in remote.property_graph()
 
 
 def test_the_limits_of_a_real_server(tmp_path):

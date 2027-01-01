@@ -1,4 +1,4 @@
-//! What the traversal indexes cost one bulk insert of edges (#510). Run by hand:
+//! What the index of a traversal costs one bulk insert of edges (#510). Run by hand:
 //! `cargo test --release -p humemdb --test traversal_index_timing -- --ignored --nocapture`
 //! and read the table it prints. The file is on disk, the insert is one statement in one
 //! transaction, and each variant starts from the same tables.
@@ -31,8 +31,9 @@ fn run(dir: &std::path::Path, with: bool, rep: usize) -> (f64, i64) {
     ))
     .unwrap();
     if with {
-        let statement = db.property_graph().unwrap();
-        db.execute(&statement, &[]).unwrap();
+        // the index that the notice of the inferred mapping names
+        db.execute("CREATE INDEX knows_dst_src ON knows(dst, src)", &[])
+            .unwrap();
     }
     let start = Instant::now();
     db.execute_batch(&format!(
@@ -73,11 +74,11 @@ fn one_bulk_insert_of_edges_with_and_without_the_traversal_indexes() {
         println!(
             "| {} | {rows} | {ms:.0} |",
             if *with {
-                "with the traversal indexes"
+                "with the traversal index"
             } else {
                 "without"
             }
         );
     }
-    println!("| cost of the indexes | | {:.2}x |", out[1].1 / out[0].1);
+    println!("| cost of the index | | {:.2}x |", out[1].1 / out[0].1);
 }

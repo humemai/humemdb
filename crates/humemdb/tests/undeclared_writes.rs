@@ -2,7 +2,8 @@
 //! has statements to run: they run, and then the refused statement runs. Any other shape gets a
 //! note and no statement.
 
-use humemdb::{Database, Value};
+use humemdb::{Database, Mapping, Options, Value};
+use humemdb_cypher::mapping::{NodeSource, Property, ValueType};
 
 /// The refusal of `statement`, after `setup` (statements of Cypher or of the graph schema).
 fn refusal(db: &Database, setup: &[&str], statement: &str) -> String {
@@ -32,11 +33,38 @@ fn follow(db: &Database, message: &str) {
     }
 }
 
+/// A mapping that has one node table, keyed by `key`.
+fn mapping(table: &str, label: &str, key: &str) -> Mapping {
+    Mapping {
+        nodes: vec![NodeSource {
+            labels: vec![label.into()],
+            table: table.into(),
+            key: vec![key.into()],
+            properties: vec![Property {
+                name: key.into(),
+                column: key.into(),
+                value_type: ValueType::Integer,
+            }],
+        }],
+        ..Mapping::default()
+    }
+}
+
+/// A database opened with [`mapping`].
+fn given(table: &str, label: &str, key: &str) -> Database {
+    let options = Options::with_mapping(mapping(table, label, key));
+    Database::open_in_memory_with(options).unwrap()
+}
+
 /// A refusal with no statement to run, which says `part`.
 #[track_caller]
 fn said(setup: &[&str], statement: &str, part: &str) {
-    let db = Database::open_in_memory().unwrap();
-    let m = refusal(&db, setup, statement);
+    said_of(&Database::open_in_memory().unwrap(), setup, statement, part);
+}
+
+#[track_caller]
+fn said_of(db: &Database, setup: &[&str], statement: &str, part: &str) {
+    let m = refusal(db, setup, statement);
     println!("{statement}\n    {m}");
     assert!(m.contains(part), "{m}");
     assert!(!m.contains("Run: "), "{m}");
@@ -45,12 +73,16 @@ fn said(setup: &[&str], statement: &str, part: &str) {
 
 #[track_caller]
 fn check(setup: &[&str], statement: &str) -> String {
-    let db = Database::open_in_memory().unwrap();
-    let message = refusal(&db, setup, statement);
+    check_of(&Database::open_in_memory().unwrap(), setup, statement)
+}
+
+#[track_caller]
+fn check_of(db: &Database, setup: &[&str], statement: &str) -> String {
+    let message = refusal(db, setup, statement);
     println!("{statement}\n    {message}");
     assert!(!message.contains("one of ;"), "{message}");
     assert!(!message.contains("open_graph"), "{message}");
-    follow(&db, &message);
+    follow(db, &message);
     db.cypher(statement, &[])
         .unwrap_or_else(|e| panic!("{statement}: {e}\nfollowed: {message}"));
     message
@@ -217,23 +249,12 @@ fn a_map_set_on_an_unlabeled_variable() {
 }
 
 #[test]
-fn a_merge_where_the_property_graph_lists_the_properties() {
-    said(
-        &[
-            "CREATE TABLE t(id INTEGER PRIMARY KEY)",
-            "CREATE PROPERTY GRAPH g VERTEX TABLES (t PROPERTIES (id))",
-        ],
-        "MERGE (:t {email: 'a'})",
-        "add email to the table and to its PROPERTIES first",
-    );
-}
-
-#[test]
-fn a_table_that_the_property_graph_keys_by_another_column() {
-    said(
+fn a_table_that_a_given_mapping_keys_by_another_column() {
+    let db = given("person", "person", "code");
+    said_of(
+        &db,
         &[
             "CREATE TABLE person(id INTEGER PRIMARY KEY, code INTEGER UNIQUE)",
-            "CREATE PROPERTY GRAPH g VERTEX TABLES (person KEY (code))",
             "INSERT INTO person VALUES (1, 1)",
         ],
         "MATCH (a:person), (b:person) CREATE (a)-[:KNOWS]->(b)",
@@ -298,25 +319,37 @@ fn a_merge_that_no_declaration_lets_through() {
     );
 }
 
+/// A file where `CREATE NODE TABLE` declared `P`, opened again with a mapping that gives the
+/// table `u` the label `p`.
+fn p_beside_p(declaration: &str, tag: &str) -> (Database, std::path::PathBuf) {
+    let path = std::env::temp_dir().join(format!(
+        "humemdb-undeclared-{}-{tag}.db",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let db = Database::open(&path).unwrap();
+    db.execute_batch(&format!(
+        "{declaration}; CREATE TABLE u(id INTEGER PRIMARY KEY);"
+    ))
+    .unwrap();
+    drop(db);
+    let db = Database::open_with(&path, Options::with_mapping(mapping("u", "p", "id"))).unwrap();
+    (db, path)
+}
+
 #[test]
 fn a_label_that_differs_from_another_only_by_case() {
-    check(
-        &[
-            "CREATE NODE TABLE P(id SERIAL, PRIMARY KEY (id))",
-            "CREATE TABLE u(id INTEGER PRIMARY KEY)",
-            "CREATE PROPERTY GRAPH g VERTEX TABLES (u LABEL p, P)",
-        ],
-        "CREATE (:P {age: 1})",
-    );
+    let (db, path) = p_beside_p("CREATE NODE TABLE P(id SERIAL, PRIMARY KEY (id))", "label");
+    check_of(&db, &[], "CREATE (:P {age: 1})");
+    drop(db);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn a_rel_table_cannot_reference_a_key_that_is_not_unique() {
-    said(
-        &[
-            "CREATE NODE TABLE P(id INT64, code INT64, PRIMARY KEY (id))",
-            "CREATE PROPERTY GRAPH g VERTEX TABLES (P KEY (code))",
-        ],
+    said_of(
+        &given("P", "P", "code"),
+        &["CREATE TABLE P(id INTEGER PRIMARY KEY, code INTEGER)"],
         "MATCH (a:P), (b:P) CREATE (a)-[:R]->(b)",
         "CREATE REL TABLE",
     );
@@ -324,15 +357,15 @@ fn a_rel_table_cannot_reference_a_key_that_is_not_unique() {
 
 #[test]
 fn an_end_whose_label_differs_from_another_only_by_case() {
-    said(
-        &[
-            "CREATE NODE TABLE P(id INT64, PRIMARY KEY (id))",
-            "CREATE TABLE u(id INTEGER PRIMARY KEY)",
-            "CREATE PROPERTY GRAPH g VERTEX TABLES (u LABEL p, P)",
-        ],
+    let (db, path) = p_beside_p("CREATE NODE TABLE P(id INT64, PRIMARY KEY (id))", "end");
+    said_of(
+        &db,
+        &[],
         "MATCH (a:P), (b:P) CREATE (a)-[:R]->(b)",
         "CREATE REL TABLE",
     );
+    drop(db);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

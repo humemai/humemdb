@@ -1045,7 +1045,6 @@ dependencies = [
  "getrandom 0.4.4",
  "http-body-util",
  "humemdb",
- "humemdb-cypher",
  "percent-encoding",
  "rmcp",
  "serde",

@@ -3,7 +3,7 @@
 //! second column of a composite key, so a traversal that runs one way by an index runs the other
 //! way by a scan. An index of an edge table holds both ends, one end first: a hop then reads the
 //! far end from the index, and a pattern that closes a cycle finds its edge by one search.
-//! `CREATE PROPERTY GRAPH` makes the missing ones, and an inferred mapping gets one notice that
+//! `CREATE REL TABLE` makes those of its table, and an inferred mapping gets one notice that
 //! names the columns with no index at all. This module does no I/O: the caller reads the indexes
 //! of its tables and runs the statements it is handed.
 
@@ -13,7 +13,7 @@ use crate::mapping::{Mapping, RelationshipOrigin, RelationshipSource, json_strin
 use crate::render::quote;
 
 /// The kind that the record ([`crate::mapping::RECORD_TABLE`]) gives HumemDB's own traversal
-/// indexes, so that dropping the graph finds them.
+/// indexes.
 pub const RECORD_KIND: &str = "TRAVERSAL";
 
 /// One index of a table, as SQLite lists it: its key columns in order. Partial indexes and

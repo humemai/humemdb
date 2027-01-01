@@ -185,8 +185,8 @@ impl Reads {
     }
 
     /// The properties of a new node or relationship: the first `pattern` are of the pattern of a
-    /// `MERGE`, which compares them. The JSON column of the other properties holds no bytes.
-    fn created(&mut self, properties: &[(usize, Expr)], pattern: usize, open: &[(String, Expr)]) {
+    /// `MERGE`, which compares them.
+    fn created(&mut self, properties: &[(usize, Expr)], pattern: usize) {
         for (i, (_, value)) in properties.iter().enumerate() {
             if i < pattern {
                 self.read(value);
@@ -194,7 +194,6 @@ impl Reads {
                 self.write(value);
             }
         }
-        open.iter().for_each(|(_, value)| self.read(value));
     }
 
     fn clause(&mut self, clause: &Clause) {
@@ -215,12 +214,10 @@ impl Reads {
                 nodes,
                 relationships,
             } => {
-                nodes
-                    .iter()
-                    .for_each(|n| self.created(&n.properties, 0, &n.open));
+                nodes.iter().for_each(|n| self.created(&n.properties, 0));
                 relationships
                     .iter()
-                    .for_each(|r| self.created(&r.properties, 0, &r.open));
+                    .for_each(|r| self.created(&r.properties, 0));
             }
             Clause::Merge {
                 node,
@@ -228,7 +225,7 @@ impl Reads {
                 on_match,
                 ..
             } => {
-                self.created(&node.properties, *pattern, &node.open);
+                self.created(&node.properties, *pattern);
                 self.set(on_match);
             }
             Clause::MergeRelationship {
@@ -237,7 +234,7 @@ impl Reads {
                 on_match,
                 ..
             } => {
-                self.created(&rel.properties, *pattern, &rel.open);
+                self.created(&rel.properties, *pattern);
                 self.set(on_match);
             }
             Clause::Set(ops) => self.set(ops),

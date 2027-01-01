@@ -79,8 +79,7 @@ fn an_entry_compares_by_its_value() {
     assert_eq!(number, Value::Integer(1));
     db.execute_batch(
         "CREATE TABLE d(id INTEGER PRIMARY KEY, a JSON, b JSON); \
-         INSERT INTO d VALUES (1, 'null', 'true'); \
-         CREATE PROPERTY GRAPH g VERTEX TABLES (d)",
+         INSERT INTO d VALUES (1, 'null', 'true');",
     )
     .unwrap();
     assert_eq!(
@@ -103,8 +102,7 @@ fn a_boolean_and_a_collated_column() {
     db.execute_batch(
         "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, \"true\" BOOLEAN, \
                              \"false\" BOOLEAN); \
-         INSERT INTO person VALUES (1, 'True', 0, 1); \
-         CREATE PROPERTY GRAPH g VERTEX TABLES (person)",
+         INSERT INTO person VALUES (1, 'True', 0, 1);",
     )
     .unwrap();
     assert_eq!(

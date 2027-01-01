@@ -6,7 +6,10 @@
 //! `HUMEMDB_WALK_SEED` and `HUMEMDB_WALK_ROUNDS` set a long run of the random comparison: a round
 //! is one graph and 25 reads, each with and without `ANALYZE`.
 
-use humemdb::Database;
+use humemdb::{Database, Options};
+use humemdb_cypher::mapping::{
+    End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
 use humemdb_cypher::plan::read_patterns_whole;
 use rusqlite::types::Value as Cell;
 use rusqlite::{Connection, StatementStatus};
@@ -25,15 +28,109 @@ impl Drop for Db {
     }
 }
 
-fn open(name: &str, schema: &str) -> Db {
+/// A relationship of [`mapping`]: `(type, table, [column of the start, node table there],
+/// [column of the end, node table there])`.
+type Edge<'a> = (&'a str, &'a str, [&'a str; 2], [&'a str; 2]);
+
+/// The mapping of the tables at `path` that gives `nodes`, as `(table, labels)`, and `edges`: a
+/// node table with several labels, and a relationship that no key of its table says, which only a
+/// mapping given at open can express. Each column is a property of its table.
+fn mapping(path: &std::path::Path, nodes: &[(&str, &[&str])], edges: &[Edge]) -> Mapping {
+    let db = Connection::open(path).unwrap();
+    // the columns of a table: name, declared type, and place in the primary key
+    let columns = |table: &str| -> Vec<(String, String, i64)> {
+        db.prepare("SELECT name, type, pk FROM pragma_table_info(?1)")
+            .unwrap()
+            .query_map([table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let properties = |table: &str| -> Vec<Property> {
+        columns(table)
+            .into_iter()
+            .map(|(name, declared, _)| Property {
+                column: name.clone(),
+                value_type: ValueType::from_declared(&declared),
+                name,
+            })
+            .collect()
+    };
+    let key = |table: &str| -> Vec<String> {
+        let mut key: Vec<_> = columns(table).into_iter().filter(|c| c.2 > 0).collect();
+        key.sort_by_key(|c| c.2);
+        key.into_iter().map(|c| c.0).collect()
+    };
+    let enforced = |table: &str, end: [&str; 2]| -> bool {
+        let sql = "SELECT count(*) FROM pragma_foreign_key_list(?1) \
+                   WHERE \"from\" = ?2 AND \"table\" = ?3";
+        let found: i64 = db
+            .query_row(sql, [table, end[0], end[1]], |r| r.get(0))
+            .unwrap();
+        found > 0
+    };
+    let end = |[column, table]: [&str; 2]| End {
+        table: table.into(),
+        columns: vec![column.into()],
+        referenced: key(table),
+    };
+    Mapping {
+        nodes: nodes
+            .iter()
+            .map(|(table, labels)| NodeSource {
+                labels: labels.iter().map(|l| (*l).into()).collect(),
+                table: (*table).into(),
+                key: key(table),
+                properties: properties(table),
+            })
+            .collect(),
+        relationships: edges
+            .iter()
+            .map(|&(rel_type, table, from, to)| {
+                // a column of a node table that refers from its own row
+                let own = from[1] == table && key(table) == [from[0]];
+                RelationshipSource {
+                    rel_type: rel_type.into(),
+                    origin: if own {
+                        RelationshipOrigin::ForeignKey {
+                            table: table.into(),
+                        }
+                    } else {
+                        RelationshipOrigin::Table {
+                            table: table.into(),
+                            key: key(table),
+                        }
+                    },
+                    from: end(from),
+                    to: end(to),
+                    properties: if own { Vec::new() } else { properties(table) },
+                    enforced: (own || enforced(table, from)) && enforced(table, to),
+                }
+            })
+            .collect(),
+        ..Mapping::default()
+    }
+}
+
+/// The node tables and the relationships of a schema.
+struct Graph {
+    nodes: &'static [(&'static str, &'static [&'static str])],
+    edges: &'static [Edge<'static>],
+}
+
+fn open(name: &str, schema: &str, graph: &Graph) -> Db {
     // tests run at the same time, and two of them may ask for one name
     static OPENED: AtomicU32 = AtomicU32::new(0);
     let nth = OPENED.fetch_add(1, Ordering::Relaxed);
     let file = format!("humemdb-byends-{}-{nth}-{name}", std::process::id());
     let path = std::env::temp_dir().join(file);
     let _ = std::fs::remove_file(&path);
-    let db = Database::open(&path).unwrap();
-    db.execute_batch(schema).unwrap();
+    Database::open(&path)
+        .unwrap()
+        .execute_batch(schema)
+        .unwrap();
+    let options = Options::with_mapping(mapping(&path, graph.nodes, graph.edges));
+    let db = Database::open_with(&path, options).unwrap();
     Db { db, path }
 }
 
@@ -94,6 +191,29 @@ fn compare(d: &Db, query: &str) -> (i64, i64) {
     (steps, before)
 }
 
+const FORUMS_GRAPH: Graph = Graph {
+    nodes: &[
+        ("person", &["person"]),
+        ("forum", &["forum"]),
+        ("tag", &["tag"]),
+        ("post", &["post", "message"]),
+        ("comment", &["comment", "message"]),
+    ],
+    edges: &[
+        ("wrote", "post", ["id", "post"], ["author", "person"]),
+        ("owned", "forum", ["id", "forum"], ["owner", "person"]),
+        ("inside", "post", ["id", "post"], ["forum", "forum"]),
+        ("has_tag", "has_tag", ["src", "comment"], ["dst", "tag"]),
+        ("reply_of", "comment", ["id", "comment"], ["post", "post"]),
+        (
+            "reply_of",
+            "comment",
+            ["id", "comment"],
+            ["comment", "comment"],
+        ),
+    ],
+};
+
 const FORUMS: &str = "
 CREATE TABLE person(id INTEGER PRIMARY KEY, country TEXT);
 CREATE TABLE forum(id INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES person(id));
@@ -104,20 +224,11 @@ CREATE TABLE has_tag(src INTEGER NOT NULL REFERENCES comment(id), dst INTEGER NO
 CREATE INDEX post_author ON post(author); CREATE INDEX post_forum ON post(forum);
 CREATE INDEX forum_owner ON forum(owner); CREATE INDEX has_tag_dst ON has_tag(dst);
 CREATE INDEX comment_post ON comment(post); CREATE INDEX comment_comment ON comment(comment);
-CREATE PROPERTY GRAPH g
-  VERTEX TABLES (person, forum, tag, post LABEL post LABEL message, comment LABEL comment LABEL message)
-  EDGE TABLES (
-    post AS wrote SOURCE KEY (id) REFERENCES post (id) DESTINATION KEY (author) REFERENCES person (id),
-    forum AS owned SOURCE KEY (id) REFERENCES forum (id) DESTINATION KEY (owner) REFERENCES person (id),
-    post AS inside SOURCE KEY (id) REFERENCES post (id) DESTINATION KEY (forum) REFERENCES forum (id),
-    has_tag SOURCE KEY (src) REFERENCES comment (id) DESTINATION KEY (dst) REFERENCES tag (id),
-    comment AS on_post KEY (id) SOURCE KEY (id) REFERENCES comment (id) DESTINATION KEY (post) REFERENCES post (id) LABEL reply_of,
-    comment AS on_comment KEY (id) SOURCE KEY (id) REFERENCES comment (id) DESTINATION KEY (comment) REFERENCES comment (id) LABEL reply_of);
 ";
 
 /// 10 persons, a forum for every 10 posts, and under each post a chain of 3 comments.
 fn forums(posts: i64) -> Db {
-    let d = open(&format!("forums{posts}"), FORUMS);
+    let d = open(&format!("forums{posts}"), FORUMS, &FORUMS_GRAPH);
     let to = |n: i64| {
         format!("WITH RECURSIVE i(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM i WHERE i + 1 < {n})")
     };
@@ -146,7 +257,7 @@ fn a_walk_starts_from_the_comments_with_the_rare_tag() {
     let schema = FORUMS.replace("name TEXT", "name TEXT UNIQUE");
     let mut steps = Vec::new();
     for posts in [1000, 4000, 16000] {
-        let d = open("rare", &schema);
+        let d = open("rare", &schema, &FORUMS_GRAPH);
         d.db.execute_batch(&format!(
             "INSERT INTO person VALUES (1, 'c');
              INSERT INTO forum VALUES (1, 1);
@@ -260,10 +371,11 @@ fn two_walks_can_share_a_neighbour_without_disabling_join_pruning() {
 #[test]
 fn the_neighbour_lookup_needs_an_index_and_unique_edge_pairs() {
     let query = "MATCH (c:comment)-[:reply_of*]->(p:post), (c)-[:has_tag]->(:tag {id: 1}) RETURN count(*) AS n";
-    // Cover both ends so CREATE PROPERTY GRAPH does not add another reverse index.
+    // The index of the reverse end holds both ends.
     let d = open(
         "indexed",
         &FORUMS.replace("has_tag(dst)", "has_tag(dst, src)"),
+        &FORUMS_GRAPH,
     );
     assert!(sql(&d.db, query, false).contains(" IN (SELECT "));
     d.db.execute_batch("DROP INDEX has_tag_dst;").unwrap();
@@ -280,7 +392,7 @@ fn the_neighbour_lookup_needs_an_index_and_unique_edge_pairs() {
         FORUMS.replace("PRIMARY KEY(src, dst)", "id INTEGER PRIMARY KEY"),
         FORUMS.replace("dst INTEGER", "dst TEXT"),
     ] {
-        let d = open("fallback", &schema);
+        let d = open("fallback", &schema, &FORUMS_GRAPH);
         let statement = sql(&d.db, query, false);
         assert!(!statement.contains(" IN (SELECT "), "{statement}");
     }
@@ -295,22 +407,35 @@ fn a_foreign_key_is_not_a_unique_lookup() {
     assert_eq!(run(&d, &statement, NO_END).unwrap().0, ["[Integer(30)]"]);
 }
 
+const THREADS_GRAPH: Graph = Graph {
+    nodes: &[
+        ("person", &["person"]),
+        ("post", &["post", "message"]),
+        ("comment", &["comment", "message"]),
+    ],
+    edges: &[
+        ("wrote", "post", ["id", "post"], ["author", "person"]),
+        ("reply_of", "comment", ["id", "comment"], ["post", "post"]),
+        (
+            "reply_of",
+            "comment",
+            ["id", "comment"],
+            ["comment", "comment"],
+        ),
+    ],
+};
+
 const THREADS: &str = "
 CREATE TABLE person(id INTEGER PRIMARY KEY);
 CREATE TABLE post(id INTEGER PRIMARY KEY, author INTEGER NOT NULL REFERENCES person(id));
 CREATE TABLE comment(id INTEGER PRIMARY KEY, post INTEGER REFERENCES post(id), comment INTEGER REFERENCES comment(id));
 CREATE INDEX post_author ON post(author);
 CREATE INDEX comment_post ON comment(post); CREATE INDEX comment_comment ON comment(comment);
-CREATE PROPERTY GRAPH g VERTEX TABLES (person, post LABEL post LABEL message, comment LABEL comment LABEL message)
-  EDGE TABLES (
-    post AS wrote SOURCE KEY (id) REFERENCES post (id) DESTINATION KEY (author) REFERENCES person (id),
-    comment AS on_post KEY (id) SOURCE KEY (id) REFERENCES comment (id) DESTINATION KEY (post) REFERENCES post (id) LABEL reply_of,
-    comment AS on_comment KEY (id) SOURCE KEY (id) REFERENCES comment (id) DESTINATION KEY (comment) REFERENCES comment (id) LABEL reply_of);
 ";
 
 /// The same threads with no forums and tags.
 fn threads(posts: i64) -> Db {
-    let d = open(&format!("threads{posts}"), THREADS);
+    let d = open(&format!("threads{posts}"), THREADS, &THREADS_GRAPH);
     let mut sql = String::from("BEGIN;");
     for i in 0..10 {
         sql += &format!("INSERT INTO person VALUES ({i});");
@@ -353,11 +478,15 @@ fn the_steps_of_a_walk_between_two_patterns_grow_with_the_data() {
     assert_grows_with_the_data(forums, query);
 }
 
+const PEOPLE_GRAPH: Graph = Graph {
+    nodes: &[("person", &["person"])],
+    edges: &[("knows", "knows", ["src", "person"], ["dst", "person"])],
+};
+
 const PEOPLE: &str = "
 CREATE TABLE person(id INTEGER PRIMARY KEY);
 CREATE TABLE knows(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id), dst INTEGER NOT NULL REFERENCES person(id));
 CREATE INDEX knows_src ON knows(src);
-CREATE PROPERTY GRAPH g VERTEX TABLES (person) EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id));
 INSERT INTO person VALUES (1), (2), (3), (4), (5), (6), (7), (8);
 INSERT INTO knows (src, dst) SELECT a.id, b.id FROM person a, person b WHERE a.id <> b.id;
 ";
@@ -366,7 +495,7 @@ INSERT INTO knows (src, dst) SELECT a.id, b.id FROM person a, person b WHERE a.i
 /// needs the first path only stops there, and one that may stop is compiled as it was.
 #[test]
 fn a_statement_that_needs_one_path_stops_there() {
-    let d = open("dense", PEOPLE);
+    let d = open("dense", PEOPLE, &PEOPLE_GRAPH);
     for query in [
         "MATCH (:person {id: 1})-[:knows*]->(b:person) RETURN b.id AS id LIMIT 1",
         "MATCH (a:person {id: 1}) WHERE EXISTS { (a)-[:knows*]->(:person {id: 2}) } RETURN a.id AS id",
@@ -375,7 +504,7 @@ fn a_statement_that_needs_one_path_stops_there() {
         let (rows, _) = found.unwrap_or_else(|| panic!("reads on after the first path: {query}"));
         assert_eq!(rows.len(), 1, "{query}");
     }
-    let d = open("forms", NAMED);
+    let d = open("forms", NAMED, &NAMED_GRAPH);
     let walk = "MATCH (a:person {id: 1})-[:knows]->(c:person)-[:works_for*]->(b:person)";
     for (rest, by_ends) in [
         ("RETURN b.id AS id LIMIT 1", false),
@@ -415,14 +544,28 @@ fn two_walks_in_one_pattern_are_each_searched() {
     assert!(5 * new < old, "{new} {old}");
 }
 
+const STAR_GRAPH: Graph = Graph {
+    nodes: &[("person", &["person"])],
+    edges: &[
+        ("knows", "knows", ["src", "person"], ["dst", "person"]),
+        ("works_for", "person", ["id", "person"], ["boss", "person"]),
+    ],
+};
+
 const STAR: &str = "
 CREATE TABLE person(id INTEGER PRIMARY KEY, boss INTEGER REFERENCES person(id));
 CREATE TABLE knows(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id), dst INTEGER NOT NULL REFERENCES person(id));
 CREATE INDEX knows_src ON knows(src); CREATE INDEX person_boss ON person(boss);
-CREATE PROPERTY GRAPH g VERTEX TABLES (person) EDGE TABLES (
-    knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id),
-    person AS works_for SOURCE KEY (id) REFERENCES person (id) DESTINATION KEY (boss) REFERENCES person (id));
 ";
+
+const NAMED_GRAPH: Graph = Graph {
+    nodes: &[("person", &["person"]), ("post", &["post"])],
+    edges: &[
+        ("knows", "knows", ["src", "person"], ["dst", "person"]),
+        ("works_for", "person", ["id", "person"], ["boss", "person"]),
+        ("wrote", "post", ["author", "person"], ["id", "post"]),
+    ],
+};
 
 const NAMED: &str = "
 CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, boss INTEGER REFERENCES person(id));
@@ -430,10 +573,6 @@ CREATE TABLE knows(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES perso
 CREATE TABLE post(id INTEGER PRIMARY KEY, day INTEGER, author INTEGER NOT NULL REFERENCES person(id));
 CREATE INDEX knows_src ON knows(src); CREATE INDEX knows_dst ON knows(dst);
 CREATE INDEX person_boss ON person(boss); CREATE INDEX post_author ON post(author);
-CREATE PROPERTY GRAPH g VERTEX TABLES (person, post) EDGE TABLES (
-    knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id),
-    person AS works_for SOURCE KEY (id) REFERENCES person (id) DESTINATION KEY (boss) REFERENCES person (id),
-    post AS wrote SOURCE KEY (author) REFERENCES person (id) DESTINATION KEY (id) REFERENCES post (id));
 ";
 
 /// A relationship fixes the start to one node, the centre of a star. SQLite may read the other
@@ -441,7 +580,7 @@ CREATE PROPERTY GRAPH g VERTEX TABLES (person, post) EDGE TABLES (
 #[test]
 fn the_steps_of_a_walk_from_one_node_grow_with_its_paths() {
     let stars = [400, 800].map(|n| {
-        let d = open(&format!("star{n}"), STAR);
+        let d = open(&format!("star{n}"), STAR, &STAR_GRAPH);
         let mut sql = format!("BEGIN; INSERT INTO person(id) VALUES (0), ({n});");
         sql += &format!("INSERT INTO knows VALUES (0, {n}, 0);");
         for i in 1..n {
@@ -466,7 +605,7 @@ fn the_steps_of_a_walk_from_one_node_grow_with_its_paths() {
 /// on this graph has more paths than a test can wait for.
 #[test]
 fn a_filter_after_the_walk_is_still_read_before_it() {
-    let d = open("reject", NAMED);
+    let d = open("reject", NAMED, &NAMED_GRAPH);
     d.db.execute_batch(
         "INSERT INTO person(id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e'), (6, 'f'), (7, 'g'), (8, 'h');
          INSERT INTO knows (src, dst) SELECT a.id, b.id FROM person a, person b WHERE a.id <> b.id AND a.id < 7 AND b.id < 7;
@@ -511,10 +650,12 @@ fn a_unique_column_that_joins_one_node_twice_keeps_the_old_form() {
             "exact",
             &format!(
                 "CREATE TABLE n(id {key} NOT NULL PRIMARY KEY);
-                 CREATE TABLE up(id INTEGER PRIMARY KEY, src {src} UNIQUE REFERENCES n(id), dst {dst} REFERENCES n(id));
-                 CREATE PROPERTY GRAPH g VERTEX TABLES (n)
-                   EDGE TABLES (up SOURCE KEY (src) REFERENCES n (id) DESTINATION KEY (dst) REFERENCES n (id));"
+                 CREATE TABLE up(id INTEGER PRIMARY KEY, src {src} UNIQUE REFERENCES n(id), dst {dst} REFERENCES n(id));"
             ),
+            &Graph {
+                nodes: &[("n", &["n"])],
+                edges: &[("up", "up", ["src", "n"], ["dst", "n"])],
+            },
         );
         let query = "MATCH (a:n)-[:up*]->(b:n) RETURN count(*) AS n";
         let same = sql(&d.db, query, false) == sql(&d.db, query, true);
@@ -545,7 +686,7 @@ fn random_graph(rng: &mut Rng, name: &str) -> (Db, usize) {
         3 => 5 + rng.next(5),
         _ => [6, 20, 60, 200][rng.next(4)],
     };
-    let d = open(name, NAMED);
+    let d = open(name, NAMED, &NAMED_GRAPH);
     let mut sql = String::from("BEGIN;");
     let (mut knows, mut bosses) = (Vec::new(), String::new());
     for i in 0..people {
@@ -745,15 +886,18 @@ fn keys_of_other_types_and_collations_give_the_same_rows() {
                 "CREATE TABLE a(id INTEGER PRIMARY KEY);
                  CREATE TABLE n(k {key} NOT NULL PRIMARY KEY);
                  CREATE TABLE at(src INTEGER NOT NULL REFERENCES a(id), dst {refers} NOT NULL {reference}, PRIMARY KEY (src, dst));
-                 CREATE TABLE up(src {key} NOT NULL PRIMARY KEY REFERENCES n(k), dst {key} NOT NULL REFERENCES n(k));
-                 CREATE PROPERTY GRAPH g VERTEX TABLES (a, n)
-                   EDGE TABLES (at SOURCE KEY (src) REFERENCES a (id) DESTINATION KEY (dst) REFERENCES n (k),
-                                up SOURCE KEY (src) REFERENCES n (k) DESTINATION KEY (dst) REFERENCES n (k));
-                 INSERT INTO a VALUES (1), (2), (3), (4);
+                 CREATE TABLE up(src {key} NOT NULL PRIMARY KEY REFERENCES n(k), dst {key} NOT NULL REFERENCES n(k));                 INSERT INTO a VALUES (1), (2), (3), (4);
                  INSERT OR IGNORE INTO n VALUES ('1'), ('01'), ('2'), ('x'), ('X'), ('3.0'), ('1e1'), ('3'), ('10');
                  INSERT OR IGNORE INTO at VALUES (1, '1'), (1, '01'), (2, '2'), (3, 'x'), (3, 'X'), (4, '3.0'), (4, '1e1');
                  INSERT INTO up (src, dst) VALUES ('1', '2'), ('2', 'x'), ('x', '1'), ('3.0', '2'), ('1e1', 'x');"
             ),
+            &Graph {
+                nodes: &[("a", &["a"]), ("n", &["n"])],
+                edges: &[
+                    ("at", "at", ["src", "a"], ["dst", "n"]),
+                    ("up", "up", ["src", "n"], ["dst", "n"]),
+                ],
+            },
         );
         for query in [
             "MATCH (a:a)-[:at]->(n:n)-[:up*0..]->(m:n) RETURN a.id AS a, n.k AS n, m.k AS m",

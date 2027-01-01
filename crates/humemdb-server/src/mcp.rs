@@ -264,14 +264,10 @@ fn cut(a: &Rows, wrote: bool) -> Json {
     out
 }
 
-/// The schema in at most [`CHARS`] characters: first without the graph's definition, then without
-/// the entries that do not fit.
+/// The schema in at most [`CHARS`] characters, without the entries that do not fit.
 fn cut_schema(mut schema: Json) -> Json {
     if length(&schema) <= CHARS {
         return schema;
-    }
-    if let Some(fields) = schema.as_object_mut() {
-        fields.remove("graph");
     }
     schema["truncated"] = true.into();
     schema["note"] = format!(

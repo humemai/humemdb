@@ -53,10 +53,13 @@ fn a_write_reports_its_count_and_row_id() {
 #[test]
 fn a_statement_of_humemdb_runs() {
     let db = graph();
-    db.execute(&marked("CREATE PROPERTY GRAPH g VERTEX TABLES (t)"), &[])
+    db.execute(&marked("CREATE NODE TABLE n(id INT64 PRIMARY KEY)"), &[])
         .unwrap();
-    assert!(db.property_graph().unwrap().contains("GRAPH g"));
-    db.query(&marked("DROP PROPERTY GRAPH g"), &[]).unwrap();
+    let declared = "SELECT count(*) FROM humemdb_objects WHERE kind = 'GRAPH TABLE'";
+    let count = || db.query(declared, &[]).unwrap().to_values();
+    assert_eq!(count(), [[Value::Integer(1)]]);
+    db.query(&marked("DROP TABLE n"), &[]).unwrap();
+    assert_eq!(count(), [[Value::Integer(0)]]);
     db.execute(
         &marked("CREATE VECTOR INDEX v ON t(x) WITH (metric = 'l2', dimensions = 2)"),
         &[],

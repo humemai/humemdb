@@ -6,7 +6,10 @@
 //! reads. `HUMEMDB_LATER_SLACK` is the constant added to three times the steps of the whole read:
 //! a small read that SQLite ends early may still have its tables of rows built.
 
-use humemdb::{Database, Value};
+use humemdb::{Database, Mapping, Options, Value};
+use humemdb_cypher::mapping::{
+    NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
 use humemdb_cypher::plan::read_patterns_whole;
 use rusqlite::types::Value as Cell;
 use rusqlite::{Connection, StatementStatus};
@@ -57,17 +60,132 @@ CREATE TABLE idea(id INTEGER PRIMARY KEY, n INTEGER);
 CREATE TABLE thinks(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES idea(id), dst INTEGER NOT NULL REFERENCES idea(id));
 ";
 
-const GRAPH: &str = "
-CREATE PROPERTY GRAPH g
-  VERTEX TABLES (person, post LABEL post LABEL Message, comment LABEL comment LABEL Message, tag, word, idea)
-  EDGE TABLES (
-    thinks SOURCE KEY (src) REFERENCES idea (id) DESTINATION KEY (dst) REFERENCES idea (id),
-    knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id),
-    wrote_post SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES post (id) LABEL wrote,
-    wrote_comment SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES comment (id) LABEL wrote,
-    likes SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (a, b) REFERENCES tag (a, b),
-    says SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES word (w));
+/// The indexes of both ends of each relationship table.
+const INDEXES: &str = "
+CREATE INDEX thinks_both ON thinks(src, dst); CREATE INDEX thinks_back ON thinks(dst, src);
+CREATE INDEX knows_both ON knows(src, dst); CREATE INDEX knows_back ON knows(dst, src);
+CREATE INDEX wrote_post_back ON wrote_post(dst, src); CREATE INDEX wrote_comment_back ON wrote_comment(dst, src);
+CREATE INDEX likes_both ON likes(src, a, b); CREATE INDEX likes_back ON likes(a, b, src);
+CREATE INDEX says_back ON says(dst, src);
 ";
+
+const NODES: &[Node] = &[
+    ("person", "person", "id"),
+    ("post", "post Message", "id"),
+    ("comment", "comment Message", "id"),
+    ("tag", "tag", "a b"),
+    ("word", "word", "w"),
+    ("idea", "idea", "id"),
+];
+
+const EDGES: &[Edge] = &[
+    (
+        "thinks",
+        "thinks",
+        "id",
+        ("src", "idea", "id"),
+        ("dst", "idea", "id"),
+    ),
+    (
+        "knows",
+        "knows",
+        "id",
+        ("src", "person", "id"),
+        ("dst", "person", "id"),
+    ),
+    (
+        "wrote_post",
+        "wrote",
+        "src dst",
+        ("src", "person", "id"),
+        ("dst", "post", "id"),
+    ),
+    (
+        "wrote_comment",
+        "wrote",
+        "src dst",
+        ("src", "person", "id"),
+        ("dst", "comment", "id"),
+    ),
+    (
+        "likes",
+        "likes",
+        "id",
+        ("src", "person", "id"),
+        ("a b", "tag", "a b"),
+    ),
+    (
+        "says",
+        "says",
+        "src dst",
+        ("src", "person", "id"),
+        ("dst", "word", "w"),
+    ),
+];
+
+/// The mapping given at open, for what the tables cannot say (a label on two tables, a type on
+/// two tables): the nodes as `(table, labels, key)` and the relationships as
+/// `(table, type, key, from, to)`, an end as `(columns, node table, columns)`. Columns are
+/// separated by spaces, and every column of the tables of `schema` is a property.
+fn mapping(schema: &[&str], nodes: &[Node], edges: &[Edge]) -> Mapping {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    for sql in schema {
+        db.execute_batch(sql).unwrap();
+    }
+    let properties = |table: &str| -> Vec<Property> {
+        db.prepare("SELECT name, type FROM pragma_table_info(?1)")
+            .unwrap()
+            .query_map([table], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .map(|c| {
+                let (name, declared) = c.unwrap();
+                Property {
+                    column: name.clone(),
+                    value_type: ValueType::from_declared(&declared),
+                    name,
+                }
+            })
+            .collect()
+    };
+    let words = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let end = |(columns, table, referenced): End| humemdb_cypher::mapping::End {
+        table: table.to_owned(),
+        columns: words(columns),
+        referenced: words(referenced),
+    };
+    Mapping {
+        nodes: nodes
+            .iter()
+            .map(|&(table, labels, key)| NodeSource {
+                labels: words(labels),
+                table: table.to_owned(),
+                key: words(key),
+                properties: properties(table),
+            })
+            .collect(),
+        relationships: edges
+            .iter()
+            .map(|&(table, rel_type, key, from, to)| RelationshipSource {
+                rel_type: rel_type.to_owned(),
+                origin: RelationshipOrigin::Table {
+                    table: table.to_owned(),
+                    key: words(key),
+                },
+                from: end(from),
+                to: end(to),
+                properties: properties(table),
+                enforced: true,
+            })
+            .collect(),
+        ..Mapping::default()
+    }
+}
+
+type Node = (&'static str, &'static str, &'static str);
+type End = (&'static str, &'static str, &'static str);
+type Edge = (&'static str, &'static str, &'static str, End, End);
 
 struct Graph {
     on: Database,
@@ -87,7 +205,10 @@ fn graph(rng: &mut Rng, name: impl std::fmt::Display) -> Graph {
     let dir = std::env::temp_dir().join(format!("humemdb-later-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("g.db");
-    let open = || Database::open(&path).unwrap();
+    let open = || {
+        let options = Options::with_mapping(mapping(&[SCHEMA], NODES, EDGES));
+        Database::open_with(&path, options).unwrap()
+    };
     let on = open();
     on.execute_batch(SCHEMA).unwrap();
     let people = *rng.pick(&[6, 15, 60, 200]);
@@ -144,7 +265,7 @@ fn graph(rng: &mut Rng, name: impl std::fmt::Display) -> Graph {
     }
     sql += "COMMIT;";
     on.execute_batch(&sql).unwrap();
-    on.execute_batch(GRAPH).unwrap();
+    on.execute_batch(INDEXES).unwrap();
     for i in 0..people.min(20) {
         let by: Value = (rng.skewed(1 + i) as i64).into();
         on.cypher("CREATE (:idea {n: $n})", &[("n", (i as i64).into())])

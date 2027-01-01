@@ -89,12 +89,8 @@ def test_a_cursor_streams_the_rows_not_fetched_yet(typed, pa):
 
 
 EVENTS = """
-CREATE PROPERTY GRAPH g VERTEX TABLES (
-    event LABEL Event PROPERTIES (
-        name, size, score, CAST(day AS DATE) AS day,
-        CAST(at AS TIMESTAMP WITH TIME ZONE) AS at,
-        CAST(local AS TIMESTAMP) AS local
-    )
+CREATE NODE TABLE Event(
+    id INT64, name STRING, size INT64, score DOUBLE, day DATE, at TIMESTAMPTZ, local TIMESTAMP, PRIMARY KEY (id)
 )
 """
 
@@ -102,16 +98,14 @@ CREATE PROPERTY GRAPH g VERTEX TABLES (
 @pytest.fixture
 def events():
     conn = humemdb.connect(":memory:")
-    conn.executescript(
+    conn.execute(EVENTS)
+    conn.execute(
         """
-        CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, size INTEGER, score REAL,
-                           day TEXT, at TEXT, local TEXT);
-        INSERT INTO event VALUES
+        INSERT INTO Event VALUES
             (1, 'launch', 3, 0.5, '2026-01-01', '2026-01-01T09:30:00+00:00', '2026-01-01T09:30:00'),
-            (2, 'review', NULL, 2, '2026-02-01', '2026-02-01T09:00:00+00:00', NULL);
+            (2, 'review', NULL, 2, '2026-02-01', '2026-02-01T09:00:00+00:00', NULL)
         """
     )
-    conn.execute(EVENTS)
     # a statement that groups by the temporal columns asks for their indexes first
     for _ in range(3):
         try:

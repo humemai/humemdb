@@ -1,40 +1,141 @@
 //! A later MATCH can start from an indexed name after ANALYZE (#1090).
-use humemdb::{Database, Value};
+use humemdb::{Database, Mapping, Options, Value};
+use humemdb_cypher::mapping::{
+    NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
 
 const QUERY: &str = "MATCH (:Class {name: $n})<-[:OF_CLASS]-(t:Tag) WITH t
                      MATCH (m:Message)-[:HAS_TAG]->(t) RETURN count(m) AS n";
 
+/// The tables, their rows, and the index of each relationship table from its far end.
+const TABLES: &str = "CREATE TABLE class(id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE tag(id INTEGER PRIMARY KEY);
+CREATE TABLE sub(src INTEGER, dst INTEGER, PRIMARY KEY(src,dst));
+CREATE TABLE post(id INTEGER PRIMARY KEY);
+CREATE TABLE comment(id INTEGER PRIMARY KEY);
+CREATE TABLE of_class(src INTEGER, dst INTEGER, PRIMARY KEY(src,dst));
+CREATE TABLE post_tag(src INTEGER, dst INTEGER, PRIMARY KEY(src,dst));
+CREATE TABLE comment_tag(src INTEGER, dst INTEGER, PRIMARY KEY(src,dst));
+WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<400)
+INSERT INTO class SELECT i, 'c' || ((i-1)/2) FROM n;
+INSERT INTO tag SELECT id FROM class;
+INSERT INTO post SELECT id FROM class;
+INSERT INTO comment SELECT id FROM class;
+INSERT INTO of_class SELECT id,id FROM class;
+INSERT INTO post_tag SELECT id,id FROM class;
+INSERT INTO comment_tag SELECT id,id FROM class;
+CREATE INDEX sub_dst ON sub(dst, src);
+CREATE INDEX of_class_dst ON of_class(dst, src);
+CREATE INDEX post_tag_dst ON post_tag(dst, src);
+CREATE INDEX comment_tag_dst ON comment_tag(dst, src);";
+
+const NODES: &[Node] = &[
+    ("class", "Class", "id"),
+    ("tag", "Tag", "id"),
+    ("post", "Post Message", "id"),
+    ("comment", "Comment Message", "id"),
+];
+
+const EDGES: &[Edge] = &[
+    (
+        "sub",
+        "SUB",
+        "src dst",
+        ("src", "tag", "id"),
+        ("dst", "tag", "id"),
+    ),
+    (
+        "of_class",
+        "OF_CLASS",
+        "src dst",
+        ("src", "tag", "id"),
+        ("dst", "class", "id"),
+    ),
+    (
+        "post_tag",
+        "HAS_TAG",
+        "src dst",
+        ("src", "post", "id"),
+        ("dst", "tag", "id"),
+    ),
+    (
+        "comment_tag",
+        "HAS_TAG",
+        "src dst",
+        ("src", "comment", "id"),
+        ("dst", "tag", "id"),
+    ),
+];
+
+/// The mapping given at open, for what the tables cannot say (a label on two tables, a type on
+/// two tables): the nodes as `(table, labels, key)` and the relationships as
+/// `(table, type, key, from, to)`, an end as `(columns, node table, columns)`. Columns are
+/// separated by spaces, and every column of the tables of `schema` is a property.
+fn mapping(schema: &[&str], nodes: &[Node], edges: &[Edge]) -> Mapping {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    for sql in schema {
+        db.execute_batch(sql).unwrap();
+    }
+    let properties = |table: &str| -> Vec<Property> {
+        db.prepare("SELECT name, type FROM pragma_table_info(?1)")
+            .unwrap()
+            .query_map([table], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .map(|c| {
+                let (name, declared) = c.unwrap();
+                Property {
+                    column: name.clone(),
+                    value_type: ValueType::from_declared(&declared),
+                    name,
+                }
+            })
+            .collect()
+    };
+    let words = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let end = |(columns, table, referenced): End| humemdb_cypher::mapping::End {
+        table: table.to_owned(),
+        columns: words(columns),
+        referenced: words(referenced),
+    };
+    Mapping {
+        nodes: nodes
+            .iter()
+            .map(|&(table, labels, key)| NodeSource {
+                labels: words(labels),
+                table: table.to_owned(),
+                key: words(key),
+                properties: properties(table),
+            })
+            .collect(),
+        relationships: edges
+            .iter()
+            .map(|&(table, rel_type, key, from, to)| RelationshipSource {
+                rel_type: rel_type.to_owned(),
+                origin: RelationshipOrigin::Table {
+                    table: table.to_owned(),
+                    key: words(key),
+                },
+                from: end(from),
+                to: end(to),
+                properties: properties(table),
+                enforced: true,
+            })
+            .collect(),
+        ..Mapping::default()
+    }
+}
+
+type Node = (&'static str, &'static str, &'static str);
+type End = (&'static str, &'static str, &'static str);
+type Edge = (&'static str, &'static str, &'static str, End, End);
+
 fn graph(index: &str) -> Database {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE class(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE tag(id INTEGER PRIMARY KEY);
-         CREATE TABLE sub(src INTEGER, dst INTEGER, PRIMARY KEY(src,dst));
-         CREATE TABLE post(id INTEGER PRIMARY KEY);
-         CREATE TABLE comment(id INTEGER PRIMARY KEY);
-         CREATE TABLE of_class(src INTEGER, dst INTEGER, PRIMARY KEY(src,dst));
-         CREATE TABLE post_tag(src INTEGER, dst INTEGER, PRIMARY KEY(src,dst));
-         CREATE TABLE comment_tag(src INTEGER, dst INTEGER, PRIMARY KEY(src,dst));
-         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<400)
-         INSERT INTO class SELECT i, 'c' || ((i-1)/2) FROM n;
-         INSERT INTO tag SELECT id FROM class;
-         INSERT INTO post SELECT id FROM class;
-         INSERT INTO comment SELECT id FROM class;
-         INSERT INTO of_class SELECT id,id FROM class;
-         INSERT INTO post_tag SELECT id,id FROM class;
-         INSERT INTO comment_tag SELECT id,id FROM class;",
-    )
-    .unwrap();
+    let options = Options::with_mapping(mapping(&[TABLES, index], NODES, EDGES));
+    let db = Database::open_in_memory_with(options).unwrap();
+    db.execute_batch(TABLES).unwrap();
     db.execute_batch(index).unwrap();
-    db.execute_batch(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (class LABEL Class, tag LABEL Tag,
-            post LABEL Post LABEL Message, comment LABEL Comment LABEL Message)
-         EDGE TABLES (
-            sub KEY (src,dst) SOURCE KEY (src) REFERENCES tag (id) DESTINATION KEY (dst) REFERENCES tag (id) LABEL SUB,
-            of_class KEY (src,dst) SOURCE KEY (src) REFERENCES tag (id) DESTINATION KEY (dst) REFERENCES class (id) LABEL OF_CLASS,
-            post_tag KEY (src,dst) SOURCE KEY (src) REFERENCES post (id) DESTINATION KEY (dst) REFERENCES tag (id) LABEL HAS_TAG,
-            comment_tag KEY (src,dst) SOURCE KEY (src) REFERENCES comment (id) DESTINATION KEY (dst) REFERENCES tag (id) LABEL HAS_TAG)",
-    ).unwrap();
     db
 }
 

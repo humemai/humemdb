@@ -355,10 +355,9 @@ fn plain(name: &str) -> bool {
         && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Whether `CREATE NODE TABLE` or `CREATE REL TABLE` declared `table`, and no property graph
-/// lists its properties.
+/// Whether `CREATE NODE TABLE` or `CREATE REL TABLE` declared `table`.
 fn ours(m: &Mapping, table: &str) -> bool {
-    m.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) && !m.listed.contains(table)
+    m.declared.iter().any(|t| t.eq_ignore_ascii_case(table))
 }
 
 /// Whether `key` is the primary key or a unique index of `table`.
@@ -398,17 +397,9 @@ fn alter(
     w: &Written<'_>,
     run: &mut Vec<String>,
 ) -> Result<(), No> {
-    if m.dynamic.get(table).is_some_and(|d| d.properties.is_some()) {
-        return Ok(());
-    }
     for (key, ty) in &w.properties {
         if mapped.iter().any(|p| p.name == *key) {
             continue;
-        }
-        if m.listed.contains(table) {
-            return Err(Some(format!(
-                "The property graph lists the properties of {table}: add {key} to the table and to its PROPERTIES first"
-            )));
         }
         if !ours(m, table) {
             return Err(Some(format!(
@@ -520,7 +511,7 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                         return Err(None);
                     };
                     let is = |label: &str, end: &str| {
-                        m.sources_reading(label)
+                        m.sources_of(label)
                             .any(|i| m.nodes[i].table.eq_ignore_ascii_case(end))
                     };
                     // a `SET` writes no ends
@@ -535,7 +526,7 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
             }
             continue;
         }
-        let sources: Vec<usize> = m.sources_reading(w.name).collect();
+        let sources: Vec<usize> = m.sources_of(w.name).collect();
         let (names, has) = match sources.as_slice() {
             [] => {
                 if w.nodes == 0 {
@@ -631,7 +622,7 @@ pub(crate) fn fix(m: &Mapping, tree: &ast::Query, refused: &str, first: &str) ->
 /// How to add a property to `table` when the statement does not name it: its key comes from a
 /// parameter.
 pub(crate) fn add_a_property(m: &Mapping, table: &str) -> String {
-    let add = if m.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) {
+    if m.declared.iter().any(|t| t.eq_ignore_ascii_case(table)) {
         let name = if plain(table) {
             table.to_owned()
         } else {
@@ -643,10 +634,5 @@ pub(crate) fn add_a_property(m: &Mapping, table: &str) -> String {
             "ALTER TABLE {} ADD COLUMN <property> <type> with conn.execute",
             quote(table)
         )
-    };
-    if m.listed.contains(table) {
-        format!("{add} and in the PROPERTIES of the property graph")
-    } else {
-        add
     }
 }

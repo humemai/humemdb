@@ -135,12 +135,9 @@ fn json_text_in_a_vector_column_is_refused_with_the_fix() {
     assert!(err.contains("vector_from_json"), "{err}");
 }
 
-const EDGES: &str = "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
+const EDGES: &str = "CREATE NODE TABLE person(id INT64, name STRING, PRIMARY KEY (id));
     INSERT INTO person VALUES (1, 'a'), (2, 'b');
-    CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);";
-const GRAPH: &str = "CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL person) \
-    EDGE TABLES (fact SOURCE KEY (src) REFERENCES person (id) \
-    DESTINATION KEY (dst) REFERENCES person (id) LABEL FACT)";
+    CREATE REL TABLE FACT(FROM person TO person, id INT64, embedding BLOB);";
 const EDGE_INDEX: &str = "CREATE VECTOR INDEX fact_embedding IF NOT EXISTS FOR ()-[r:FACT]-() ON r.embedding \
     OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}";
 
@@ -148,7 +145,6 @@ const EDGE_INDEX: &str = "CREATE VECTOR INDEX fact_embedding IF NOT EXISTS FOR (
 fn a_relationship_property_under_a_vector_index_is_a_blob_and_reads_as_a_list() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(EDGES).unwrap();
-    db.execute(GRAPH, &[]).unwrap();
     db.cypher(EDGE_INDEX, &[]).unwrap();
     db.cypher(
         "MATCH (a:person {id: 1}), (b:person {id: 2}) CREATE (a)-[:FACT {id: 1, embedding: $v}]->(b)",

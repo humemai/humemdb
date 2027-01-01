@@ -1196,7 +1196,7 @@ fn drop(s: &Schema, mapping: &Mapping, constraint: bool, if_exists: bool) -> Vec
         });
         return steps;
     }
-    // its own rows only: a property graph or a declared table can have the name too
+    // its own rows only: a declared table can have the name too
     let objects: Vec<String> = rows.iter().map(|r| literal(&r.object)).collect();
     steps.push(exec(format!(
         "DELETE FROM {RECORD_TABLE} WHERE name = {} AND object IN ({})",

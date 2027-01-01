@@ -3,8 +3,7 @@
 import humemdb
 
 c = humemdb.connect(":memory:")
-c.execute("create table m(id integer primary key, a integer, b real, s text)")
-c.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (m LABEL M)")
+c.execute("create table M(id integer primary key, a integer, b real, s text)")  # the label is the table name
 for q in ("MATCH (m:M {id: $id}) DELETE m", "MATCH (m:M {id: $id}) SET m.a = $a"):
     e = c.explain(q, {"id": 1, "a": 1})
     print(q, len(e["steps"]), "steps")

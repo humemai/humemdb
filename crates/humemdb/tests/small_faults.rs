@@ -239,33 +239,3 @@ fn the_last_rowid_of_an_insert_behind_a_with_is_found() {
     let read = with("WITH x(v) AS (SELECT 'ab') SELECT replace(v, 'a', 'b') FROM x");
     assert_eq!((read.changes, read.last_insert_rowid), (None, None));
 }
-
-#[test]
-fn the_statement_of_the_hint_quotes_a_name_that_is_an_sql_keyword() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE item(id INTEGER PRIMARY KEY, k INTEGER);
-         CREATE TABLE \"order\"(id INTEGER PRIMARY KEY, \"from\" INTEGER NOT NULL REFERENCES item(id), \"to\" INTEGER NOT NULL REFERENCES item(id));
-         INSERT INTO item VALUES (1, 1), (2, 2);
-         INSERT INTO \"order\"(\"from\", \"to\") VALUES (1, 2);",
-    )
-    .unwrap();
-    let query = "MATCH (a:item)-[:`order`]->(b:item) RETURN a.k AS a, b.k AS b";
-    let rows = db.cypher(query, &[]).unwrap();
-    assert!(rows.to_values().is_empty());
-    let told = rows
-        .notices
-        .iter()
-        .find(|n| n.contains("CREATE PROPERTY GRAPH"))
-        .expect("a notice with the statement");
-    let statement = &told[told.find("CREATE PROPERTY GRAPH").unwrap()..];
-    assert!(
-        statement.contains("\"order\"") && statement.contains("\"from\""),
-        "{statement}"
-    );
-    db.execute_batch(statement).unwrap();
-    assert_eq!(
-        db.cypher(query, &[]).unwrap().to_values(),
-        vec![vec![Value::Integer(1), Value::Integer(2)]]
-    );
-}

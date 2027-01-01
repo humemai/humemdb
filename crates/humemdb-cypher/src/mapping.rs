@@ -236,15 +236,9 @@ pub struct Mapping {
     /// What the database says of each node table that a write needs, set by
     /// [`Mapping::describe`]. A write to a table that is not described is refused.
     pub tables: BTreeMap<String, TableFacts>,
-    /// The node tables whose rows carry their label or their properties in a column, by table
-    /// (`DYNAMIC LABEL` and `DYNAMIC PROPERTIES` of the mapping DDL, #444).
-    pub dynamic: BTreeMap<String, DynamicColumns>,
     /// The tables that `CREATE NODE TABLE`, `CREATE REL TABLE`, or a constraint declared: the
     /// graph's `ALTER TABLE` changes these, and a refused write names it for them.
     pub declared: BTreeSet<String>,
-    /// The tables whose properties a `CREATE PROPERTY GRAPH` of the user's lists one by one (or has none of):
-    /// a column added to one is not a property until the graph names it.
-    pub listed: BTreeSet<String>,
     /// What the main schema holds that the checks of a write would otherwise ask the database on
     /// every call, set by [`Mapping::know_schema`]. `None` when the caller did not read it: a
     /// write then keeps the checks that ask. The mapping is read again whenever the schema
@@ -266,15 +260,6 @@ pub struct SchemaFacts {
     pub acting_parents: BTreeSet<String>,
     /// The tables that have a trigger in the main schema, not counting HumemDB's own.
     pub triggered: BTreeSet<String>,
-}
-
-/// The columns of a node table that `DYNAMIC LABEL` and `DYNAMIC PROPERTIES` name: a column whose
-/// value is the node's label, and a JSON column whose top-level keys are properties that the
-/// mapping does not list.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DynamicColumns {
-    pub label: Option<String>,
-    pub properties: Option<String>,
 }
 
 /// What a write has to know of the table it writes.
@@ -537,7 +522,7 @@ pub enum Note {
     /// Two foreign keys and a key of its own: kept as a node, could be a relationship.
     Ambiguous { table: String },
     /// A junction table that other tables reference (TPC-H `PARTSUPP`): kept as a node, so the
-    /// references to it stay relationships. An `EDGE TABLES` entry of `CREATE PROPERTY GRAPH` can still make it one.
+    /// references to it stay relationships.
     ReferencedJunction {
         table: String,
         referenced_by: Vec<String>,
@@ -1371,28 +1356,6 @@ impl Mapping {
             .enumerate()
             .filter(move |(_, n)| n.labels.iter().any(|l| l == label))
             .map(|(i, _)| i)
-    }
-
-    /// The node sources that a pattern `(n:label)` may read: those that carry `label`, and those
-    /// whose label is a column, which hold a node of any label (a row matches when the column
-    /// says `label`).
-    pub fn sources_reading<'a>(&'a self, label: &'a str) -> impl Iterator<Item = usize> + 'a {
-        self.nodes
-            .iter()
-            .enumerate()
-            .filter(move |(_, n)| {
-                n.labels.iter().any(|l| l == label)
-                    || self
-                        .dynamic
-                        .get(&n.table)
-                        .is_some_and(|d| d.label.is_some())
-            })
-            .map(|(i, _)| i)
-    }
-
-    /// The dynamic columns of a node source, when it has any.
-    pub fn dynamic_of(&self, source: usize) -> Option<&DynamicColumns> {
-        self.dynamic.get(&self.nodes.get(source)?.table)
     }
 
     /// The relationship source of an edge table (a table of its own, not a foreign key), if it

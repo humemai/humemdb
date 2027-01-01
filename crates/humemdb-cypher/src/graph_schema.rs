@@ -30,6 +30,7 @@ use crate::render::quote;
 use crate::schema;
 use crate::syntax::ast::{Schema, SchemaKind, SchemaTarget};
 use crate::syntax::{self, Span};
+use crate::temporal;
 use crate::traversal::{Traversal, both_ends, ident};
 use crate::{Access, Error, Program, Step};
 
@@ -258,7 +259,7 @@ fn type_fix(word: &str) -> String {
 pub struct Col {
     pub name: String,
     pub ty: Ty,
-    /// A SQL literal.
+    /// A SQL literal, or the expression of `current_timestamp()`.
     pub default: Option<String>,
     pub not_null: bool,
 }
@@ -648,7 +649,41 @@ impl P {
         }
     }
 
-    /// `name TYPE [DEFAULT literal] [PRIMARY KEY] [NOT NULL]`.
+    /// What follows `DEFAULT` for a column of type `ty`: a literal, or `current_timestamp()`,
+    /// the one function that is taken, as LadybugDB writes it.
+    fn default_value(&mut self, ty: Ty, form: &str) -> Parsed<String> {
+        let word = match self.toks.get(self.at) {
+            Some(T::Word(w)) => w.clone(),
+            _ => return self.literal(form),
+        };
+        let now = word.eq_ignore_ascii_case("current_timestamp");
+        let call = self.toks.get(self.at + 1) == Some(&T::Sym('('));
+        if !now && !call {
+            return self.literal(form);
+        }
+        if !now || !call || self.toks.get(self.at + 2) != Some(&T::Sym(')')) {
+            return Err(format!(
+                "DEFAULT {word} is not built: the one function after DEFAULT is \
+                 current_timestamp(), with its parentheses and no argument; otherwise write a \
+                 number, a string, TRUE, FALSE or NULL"
+            ));
+        }
+        let default = match ty {
+            Ty::TimestampTz => temporal::DEFAULT_DATETIME,
+            Ty::Timestamp => temporal::DEFAULT_LOCALDATETIME,
+            _ => {
+                return Err(format!(
+                    "DEFAULT current_timestamp() is for a TIMESTAMP or TIMESTAMPTZ property, \
+                     not {}",
+                    ty.name()
+                ));
+            }
+        };
+        self.at += 3;
+        Ok(default.to_owned())
+    }
+
+    /// `name TYPE [DEFAULT literal | current_timestamp()] [PRIMARY KEY] [NOT NULL]`.
     fn column(&mut self, name: String, form: &str) -> Parsed<(Col, bool)> {
         let ty = self.ty(form)?;
         let (mut default, mut not_null, mut primary) = (None, false, false);
@@ -661,7 +696,7 @@ impl P {
                         ty.name()
                     ));
                 }
-                default = Some(self.literal(form)?);
+                default = Some(self.default_value(ty, form)?);
             } else if self.kw("primary") {
                 if !self.kw("key") {
                     return self.fail("`KEY` after PRIMARY", form);
@@ -947,6 +982,9 @@ struct Model {
     open: bool,
     /// Changes that SQLite does in place.
     alters: Vec<String>,
+    /// A column added with `current_timestamp()`, which SQLite does in place only while the table
+    /// holds no rows.
+    added_now: Option<String>,
     /// A change that needs the table made again, which is done only when it holds no rows.
     remake: Option<String>,
     /// The remake drops the key HumemDB made, which the foreign keys of the relationship tables
@@ -1005,7 +1043,12 @@ impl Model {
             s.push_str(" NOT NULL");
         }
         if let Some(d) = &c.default {
-            s.push_str(&format!(" DEFAULT {d}"));
+            // SQLite gives an expression without the parentheses that it must be written in
+            if d.ends_with(')') {
+                s.push_str(&format!(" DEFAULT ({d})"));
+            } else {
+                s.push_str(&format!(" DEFAULT {d}"));
+            }
         }
         s
     }
@@ -1084,6 +1127,7 @@ fn model_of(q: &str, w: &World, d: &Declared) -> Result<Model, Error> {
         element,
         open: d.by_constraint,
         alters: Vec::new(),
+        added_now: None,
         remake: None,
         rekey: false,
     })
@@ -1116,6 +1160,7 @@ fn fresh_node(name: &str) -> Model {
         element: new_element(name, vec![MADE_KEY.into()]),
         open: true,
         alters: Vec::new(),
+        added_now: None,
         remake: None,
         rekey: false,
     }
@@ -1150,6 +1195,13 @@ impl Model {
             ));
         } else if self.exists {
             self.remake = Some(format!("add the column {} NOT NULL", c.name));
+        }
+        if self.exists
+            && c.default
+                .as_deref()
+                .is_some_and(temporal::is_current_timestamp)
+        {
+            self.added_now = Some(c.name.clone());
         }
         self.declare_column(c);
     }
@@ -1330,6 +1382,20 @@ fn finish(q: &str, w: &World, m: Model) -> Result<Vec<Step>, Error> {
             steps.push(exec(r.sql.clone()));
         }
     } else {
+        if let Some(column) = &m.added_now {
+            steps.push(check(format!(
+                "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM {} LIMIT 1",
+                lit(&format!(
+                    "the table {} holds rows, and SQLite adds no column with DEFAULT \
+                     current_timestamp() to such a table, so nothing is changed: add {column} \
+                     without DEFAULT and give it in each write, or create a table that has it with \
+                     CREATE NODE TABLE or CREATE REL TABLE under another name, copy the rows with \
+                     INSERT ... SELECT, and DROP TABLE this one",
+                    m.name
+                )),
+                main_table(&m.name)
+            )));
+        }
         for a in &m.alters {
             steps.push(exec(a.clone()));
         }
@@ -2388,6 +2454,7 @@ fn create_rel(
             element: new_element(&table, vec![MADE_KEY.into()]),
             open: false,
             alters: Vec::new(),
+            added_now: None,
             remake: None,
             rekey: false,
         };

@@ -4236,8 +4236,19 @@ impl Connection {
                 {
                     return false;
                 }
+                // a table or a view, of an attached database too unless the statement says
+                // `main`: SQLite answers for its own object of the name
+                let table_exists = self
+                    .conn
+                    .query_row(
+                        "SELECT count(*) FROM pragma_table_list \
+                         WHERE name = ?1 COLLATE NOCASE AND (NOT ?2 OR schema = 'main')",
+                        rusqlite::params![table, humemdb_cypher::graph_schema::names_main(sql)],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map_or(true, |n| n > 0);
                 catalog::read_declared(&self.conn)
-                    .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(&table)))
+                    .is_ok_and(|d| humemdb_cypher::graph_schema::declares(&d, &table, table_exists))
                     || self.indexed_table_change(sql).is_some()
             }
             _ => false,

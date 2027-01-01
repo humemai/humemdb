@@ -327,15 +327,15 @@ fn refusals_change_nothing() {
         ),
         (
             "ALTER TABLE knows ADD FROM person TO city",
-            "one FROM ... TO pair",
+            "pair is not added",
         ),
         (
             "ALTER TABLE knows DROP FROM person TO person",
-            "one FROM ... TO pair",
+            "pair is not added",
         ),
         (
             "ALTER TABLE knows ADD IF NOT EXISTS FROM person TO city",
-            "one FROM ... TO pair",
+            "pair is not added",
         ),
     ] {
         let e = db.cypher(q, &[]).unwrap_err().to_string();

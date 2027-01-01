@@ -21,6 +21,7 @@ use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 use std::rc::Rc;
 
+use humemdb_cypher::graph_schema::{self, Declared};
 use humemdb_cypher::mapping::RECORD_TABLE;
 use humemdb_cypher::traversal::ident as cypher_name;
 use humemdb_vector_form::{self as form, VectorType};
@@ -1871,6 +1872,17 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             "use a JSON Lines or a JSON array file, or import the CSV as a table",
         )));
     }
+    // a relationship type that joins several pairs has one table for each: the ends pick it
+    let mut pair = None;
+    let relationship_type = name;
+    let name = match &o.kind {
+        // before a table of the name: one made in SQL after the type does not take its rows
+        Kind::Relationship { source, target, .. } => {
+            pair = pair_table(h, name, source.as_deref(), target.as_deref(), call)?;
+            pair.as_deref().unwrap_or(name)
+        }
+        _ => name,
+    };
     let exists = find_table(h, name)?.is_some();
     // pass one: the names and types of the columns (a CSV file into a table that exists needs
     // only its header: the table says the types)
@@ -2042,7 +2054,22 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             c.as_str()
         };
         if !table_cols.iter().any(|t| t.name == d) {
-            return Err(column_error(name, d, &shape.columns, input));
+            // `ALTER TABLE` of the type's name would change a table that SQL made under it
+            if pair.is_some() && find_table(h, relationship_type)?.is_some() {
+                return Err(Error::Misuse(crate::Message::with_fix(
+                    format!("the relationship type {relationship_type} has no property {d}: "),
+                    format!(
+                        "a table made in SQL is also named {relationship_type}: rename it, then add the property with ALTER TABLE {relationship_type} ADD {d} <type>, or leave the column out of the {input}"
+                    ),
+                )));
+            }
+            // the table of a pair is changed by the name of its type
+            let changed = if pair.is_some() {
+                relationship_type
+            } else {
+                name
+            };
+            return Err(column_error(changed, d, &shape.columns, input));
         }
         if dest.iter().any(|x| x == d) {
             return Err(Error::Misuse(
@@ -2483,6 +2510,66 @@ fn row_error<H: Host>(
     match e.fix().and_then(|fix| Some((text.strip_suffix(fix)?, fix))) {
         Some((why, fix)) => data(crate::Message::with_fix(format!("{pos}: {why}"), fix)),
         None => data(format!("{pos}: {text}")),
+    }
+}
+
+/// The table of the pair that `source` and `target` name, where `name` is a relationship type
+/// that joins several pairs; `None` where it is none.
+fn pair_table<H: Host>(
+    h: &H,
+    name: &str,
+    source: Option<&str>,
+    target: Option<&str>,
+    call: &str,
+) -> Result<Option<String>> {
+    let record = h.query(
+        "SELECT 1 FROM main.sqlite_schema WHERE name = 'humemdb_objects'",
+        &[],
+    )?;
+    if record.is_empty() {
+        return Ok(None);
+    }
+    let rows = h.query(
+        "SELECT tbl, sql FROM main.humemdb_objects WHERE kind = ?1 AND entity = 'REL'",
+        &[Value::Text(graph_schema::KIND.to_owned())],
+    )?;
+    let declared: Vec<Declared> = rows
+        .to_values()
+        .into_iter()
+        .filter_map(|r| match (&r[0], &r[1]) {
+            (Value::Text(table), Value::Text(text)) => Some(Declared {
+                table: table.clone(),
+                node: false,
+                by_constraint: false,
+                text: text.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    let Some(spelled) = graph_schema::declared_spelling(&declared, name) else {
+        return Ok(None);
+    };
+    // Cypher's types differ by case
+    if spelled != name {
+        return Err(Error::Misuse(crate::Message::with_fix(
+            format!("the relationship type is {spelled}, not {name}: "),
+            format!("write relationship='{spelled}'"),
+        )));
+    }
+    match (source, target) {
+        (Some(from), Some(to)) => match graph_schema::pair_table(&declared, name, from, to) {
+            Some(table) => Ok(Some(table.to_owned())),
+            None => Err(Error::Misuse(crate::Message::with_fix(
+                format!("the relationship type {name} does not join {from} to {to}: "),
+                "name a pair that CREATE REL TABLE declared",
+            ))),
+        },
+        _ => Err(Error::Misuse(crate::Message::with_fix(
+            format!("the relationship type {name} joins several pairs of labels: "),
+            format!(
+                "say which one the rows are of, as in {call}, relationship='{name}', source='<label>', target='<label>')"
+            ),
+        ))),
     }
 }
 

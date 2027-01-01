@@ -278,7 +278,8 @@ fn facts(db: &Connection, table: &str) -> rusqlite::Result<Vec<FactRow>> {
 
 /// Up to 0.11.0 a file could hold a graph that was stored in the record, under this kind, and
 /// that the tables were read through. It is not read any more, and reading the tables without it
-/// would give other labels and relationships, so such a file is not opened.
+/// would give other labels and relationships, so such a file is not opened, and none of its
+/// mappings is read (another process can add the record while the file is open).
 pub(crate) fn refuse_stored_graph(db: &Connection) -> Result<()> {
     let stored = read_record_rows(db)?
         .into_iter()
@@ -292,9 +293,9 @@ pub(crate) fn refuse_stored_graph(db: &Connection) -> Result<()> {
             r.name
         ),
         format!(
-            "open it with HumemDB 0.11.0 and run DROP PROPERTY GRAPH {}, after which the tables \
+            "open it with HumemDB 0.11.0 and run DROP PROPERTY GRAPH \"{}\", after which the tables \
              are read by their keys and declarations",
-            r.name
+            r.name.replace('"', "\"\"")
         ),
     )))
 }
@@ -411,6 +412,7 @@ fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
 /// The mapping to compile against: the one given at open, or the one inferred from the catalog,
 /// with the declared tables on top, the record and the facts of its node tables added.
 pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
+    refuse_stored_graph(db)?;
     let catalog = read_catalog(db)?;
     let mut mapping = base_mapping(&catalog, declared)?;
     let declared = read_declared(db)?;

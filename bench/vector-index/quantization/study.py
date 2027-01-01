@@ -257,8 +257,14 @@ def recall(a, base, queries, truth, cutoff):
                 total += K
             found[name] = hits / total
     return dict(
-        dataset=a.dataset, rows=n, precision=a.precision, bits=a.bits, code_bytes=code, queries=len(queries) - split,
-        wheel_version=humemdb.__version__, recall_at_10=found,
+        dataset=a.dataset,
+        rows=n,
+        precision=a.precision,
+        bits=a.bits,
+        code_bytes=code,
+        queries=len(queries) - split,
+        wheel_version=humemdb.__version__,
+        recall_at_10=found,
     )
 
 

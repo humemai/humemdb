@@ -3048,8 +3048,8 @@ fn grammar_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mu
         );
     });
     println!(
-        "GRAMMAR seed={seed} routed_with_filter={} routed_with_with={} routed_compound={}",
-        g.filtered, g.with, g.compound
+        "GRAMMAR seed={seed} routed_with_filter={} routed_with_with={} routed_compound={} skipped_as_too_slow={}",
+        g.filtered, g.with, g.compound, g.timed_out
     );
     st.cases += g.cases;
     st.routed += g.routed;

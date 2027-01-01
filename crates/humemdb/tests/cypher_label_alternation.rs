@@ -221,3 +221,25 @@ fn after_the_match_a_node_is_deleted_but_not_set_or_linked() {
         .unwrap();
     assert_eq!(left.to_values(), [[Value::Integer(3)]]);
 }
+
+#[test]
+fn a_variable_named_twice_in_one_match_meets_both_labels() {
+    check(&[
+        ("MATCH (m:Post), (m:Comment|Person) RETURN count(*)", "0"),
+        ("MATCH (m:Post|Comment), (m:Comment) RETURN count(*)", "3"),
+        ("MATCH (m), (m:Post|Comment) RETURN count(*)", "5"),
+        (
+            "MATCH (m:Post|Comment)-[:HAS_CREATOR]->(p), (m:Comment) RETURN p.name",
+            "Ann; Ann; Bob",
+        ),
+        (
+            "MATCH (m)-[:HAS_CREATOR]->(:Person {id: 1}), (m:Post) RETURN m.id",
+            "1",
+        ),
+    ]);
+    let db = db();
+    db.cypher("MATCH (m:Post), (m:Comment|Person) DETACH DELETE m", &[])
+        .unwrap();
+    let left = db.cypher("MATCH (m:Post) RETURN count(*)", &[]).unwrap();
+    assert_eq!(left.to_values(), [[Value::Integer(2)]]);
+}

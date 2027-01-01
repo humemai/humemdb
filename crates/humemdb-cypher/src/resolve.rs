@@ -3312,10 +3312,16 @@ impl Resolver<'_> {
                     ));
                 };
                 if let Some(l) = np.labels.first() {
-                    // a label on a bound variable only checks what it already is
                     let have = have.clone();
                     let want = self.label_sources(&np.labels, np.any_label);
-                    if !have.iter().all(|i| want.contains(i)) {
+                    if let Some(set) = labels.get_mut(&v) {
+                        // named twice in one MATCH: the node meets both
+                        *set = Some(set.take().map_or_else(|| want.clone(), |s| &s & &want));
+                        if self.mistypes(np) {
+                            self.mistyped.insert(v);
+                        }
+                    } else if !have.iter().all(|i| want.contains(i)) {
+                        // a label on a bound variable only checks what it already is
                         return Err(self.refuse(
                             "read.match.multi_label",
                             l.span,
@@ -3344,11 +3350,7 @@ impl Resolver<'_> {
                 } else {
                     Some(self.label_sources(&np.labels, np.any_label))
                 };
-                if np
-                    .labels
-                    .iter()
-                    .any(|l| self.m.sources_of(&l.text).next().is_none())
-                {
+                if self.mistypes(np) {
                     self.mistyped.insert(v);
                 }
                 labels.insert(v, set);
@@ -3357,6 +3359,16 @@ impl Resolver<'_> {
             }
         };
         Ok(v)
+    }
+
+    /// Whether a label that no table has leaves the pattern without a table to look at.
+    fn mistypes(&self, np: &ast::NodePattern) -> bool {
+        let unknown = |l: &ast::Name| self.m.sources_of(&l.text).next().is_none();
+        if np.any_label {
+            np.labels.iter().all(unknown)
+        } else {
+            np.labels.iter().any(unknown)
+        }
     }
 
     fn rel(&mut self, rp: &ast::RelationshipPattern, predicate: bool) -> Result<VarId, Error> {

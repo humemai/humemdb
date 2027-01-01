@@ -54,8 +54,33 @@ All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carri
 | `BOOL` | `BOOLEAN` | boolean |
 | `BLOB` | `BLOB` | bytes |
 | `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` | `TEXT` in the [standard form](dates.md) | date, local datetime, datetime |
+| `STRING[]`, `INT64[]`, `DOUBLE[]`, `BOOL[]` | `JSON` | a [list](#list-properties) of one type |
 
-The other types of LadybugDB (`UUID`, `INTERVAL`, lists, structs, maps, `DECIMAL`, the unsigned integers) are refused, and so is a multiplicity such as `MANY_ONE`, which nothing would enforce. Each refusal names the type to write instead (`STRING` for a UUID, a `STRING` of JSON for a list).
+The other types of LadybugDB (`UUID`, `INTERVAL`, lists of other types, nested and fixed-size lists, structs, maps, `DECIMAL`, the unsigned integers) are refused, and so is a multiplicity such as `MANY_ONE`, which nothing would enforce. Each refusal names the type to write instead (`STRING` for a UUID, a `STRING` of JSON for a map).
+
+### List properties
+
+From 0.13.0. `STRING[]`, `INT64[]`, `DOUBLE[]`, and `BOOL[]` (and the other names of the four item types) declare a list, in `CREATE NODE TABLE`, `CREATE REL TABLE`, and `ALTER TABLE ... ADD`. As in Neo4j, a list holds items of one type and no null, and may be empty.
+
+```python
+memory = humemdb.connect(":memory:")
+memory.cypher("CREATE NODE TABLE memory(id INT64 PRIMARY KEY, tags STRING[])")
+memory.cypher("CREATE (:memory {id: 1, tags: ['work', 'urgent']})")
+print(memory.cypher("MATCH (m:memory) WHERE 'work' IN m.tags RETURN m.tags AS tags, size(m.tags) AS n").data())
+try:
+    memory.cypher("MATCH (m:memory) SET m.tags = [1, 2]")
+except humemdb.Error as error:
+    print(error)
+```
+
+```text
+[{'tags': ['work', 'urgent'], 'n': 2}]
+not supported yet (write.set.property): a value of the property tags is not a list of strings without null
+```
+
+The column is declared `JSON` in SQLite, so it reads and behaves as [a column declared JSON](#a-column-declared-json) does, with the same refusals: `+`, `ORDER BY`, and `MERGE` on the whole list. Only writes in Cypher check the item type: SQL and [imports](data-models.md#load-a-csv-or-json-file) can put anything into the column.
+
+Also refused: a list as a key (a primary key, `IS UNIQUE`, or `IS NODE KEY`) or with a `DEFAULT`, `DATE[]`, `BLOB[]`, and other item types, `STRING[][]`, a fixed size such as `DOUBLE[3]` (a [vector](cypher.md#vector-storage-and-index-codes) is a `BLOB` column), `IS :: LIST<STRING>`, and a vector index on a list column.
 
 ### Renaming a label or a relationship type
 

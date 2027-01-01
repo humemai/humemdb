@@ -69,7 +69,7 @@ fn type_name(t: ValueType) -> &'static str {
         ValueType::DateTime => "DATE_TIME",
         ValueType::LocalDateTime => "LOCAL_DATE_TIME",
         // Java's byte[] is a list to APOC
-        ValueType::Vector | ValueType::Bytes => "LIST",
+        ValueType::List(_) | ValueType::Vector | ValueType::Bytes => "LIST",
         ValueType::Point => "POINT",
         ValueType::Json | ValueType::Any => "ANY",
     }

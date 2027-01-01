@@ -89,6 +89,9 @@ pub enum ValueType {
     /// A list or a map stored as JSON text, as SQLite's `json_array` and `json_object` write it.
     /// Inferred for a column declared `JSON`, and declared by a mapping.
     Json,
+    /// A list of one simple type without null, stored as [`ValueType::Json`] is. Declared
+    /// (`STRING[]`), never inferred: it reads as JSON, and a write is checked for the type.
+    List(ListItem),
     /// A date stored as text, `2026-01-01` ([`crate::temporal`]). Declared, never inferred.
     Date,
     /// A date and time in UTC stored as text, `2026-01-01T09:30:00+00:00`, with `.ffffff` only
@@ -104,6 +107,15 @@ pub enum ValueType {
     /// index sets it on the indexed property. A text column that holds a JSON array is read as
     /// before.
     Vector,
+}
+
+/// The type of the items of a [`ValueType::List`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListItem {
+    Integer,
+    Float,
+    String,
+    Boolean,
 }
 
 impl ValueType {

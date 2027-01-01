@@ -17,7 +17,7 @@
 
 use crate::Message;
 use crate::mapping::{
-    Catalog, End, Mapping, MappingError, NodeSource, Property, RelationshipOrigin,
+    Catalog, End, ListItem, Mapping, MappingError, NodeSource, Property, RelationshipOrigin,
     RelationshipSource, Table, ValueType,
 };
 use std::collections::BTreeSet;
@@ -147,6 +147,10 @@ fn type_name(t: ValueType) -> Option<&'static str> {
         ValueType::Boolean => "BOOLEAN",
         ValueType::Bytes | ValueType::Vector => "BLOB",
         ValueType::Json => "JSON",
+        ValueType::List(ListItem::Integer) => "INTEGER LIST",
+        ValueType::List(ListItem::Float) => "DOUBLE LIST",
+        ValueType::List(ListItem::String) => "VARCHAR LIST",
+        ValueType::List(ListItem::Boolean) => "BOOLEAN LIST",
         ValueType::Date => "DATE",
         ValueType::DateTime => "TIMESTAMP WITH TIME ZONE",
         ValueType::LocalDateTime => "TIMESTAMP",
@@ -323,6 +327,10 @@ impl Parser {
             ValueType::Boolean,
             ValueType::Bytes,
             ValueType::Json,
+            ValueType::List(ListItem::Integer),
+            ValueType::List(ListItem::Float),
+            ValueType::List(ListItem::String),
+            ValueType::List(ListItem::Boolean),
             ValueType::Date,
             ValueType::DateTime,
             ValueType::LocalDateTime,

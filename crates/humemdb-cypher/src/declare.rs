@@ -28,8 +28,8 @@ struct Written<'a> {
     ends: Option<(&'a str, &'a str)>,
 }
 
-#[derive(Default)]
 struct Walk<'a> {
+    mapping: &'a Mapping,
     written: Vec<Written<'a>>,
     /// Variables of one label or one type: the name, and whether it is a type.
     variables: Vec<(&'a str, &'a str, bool)>,
@@ -87,6 +87,12 @@ impl<'a> Walk<'a> {
         key: &'a str,
         value: &ast::Expr,
     ) -> Result<(), No> {
+        // a list that the property exists for needs nothing declared, empty or not
+        if matches!(value.kind, ast::ExprKind::List(_))
+            && declared(self.mapping, name, is_type, key)
+        {
+            return Ok(());
+        }
         let Some(ty) = literal(value, &format!("{name}.{key}"))? else {
             return Ok(());
         };
@@ -122,6 +128,15 @@ impl<'a> Walk<'a> {
             return Err(None);
         }
         // a `MERGE` writes one relationship at most
+        if merge
+            && nodes().any(|n| {
+                matches!(&n.properties, Some(ast::Properties::Map(e)) if e.iter().any(|(_, v)| matches!(v.kind, ast::ExprKind::List(_))))
+            })
+        {
+            return Err(Some(
+                "MERGE does not find a node by a list: MERGE on a property of a simple type, and write the list in ON CREATE SET".to_owned(),
+            ));
+        }
         if merge && path.steps.len() > 1 {
             return Err(None);
         }
@@ -353,6 +368,27 @@ fn rewrites(m: &ast::Merge) -> bool {
         })
 }
 
+/// Whether the label or the type `name` has the property `key`.
+fn declared(m: &Mapping, name: &str, is_type: bool, key: &str) -> bool {
+    let has = |p: &[crate::mapping::Property]| p.iter().any(|p| p.name == key);
+    if is_type {
+        m.relationships
+            .iter()
+            .any(|r| r.rel_type == name && has(&r.properties))
+    } else {
+        m.nodes
+            .iter()
+            .any(|n| n.labels.iter().any(|l| l == name) && has(&n.properties))
+    }
+}
+
+fn list_fix(what: &str) -> String {
+    format!(
+        "{what} is a list, and a column holds a list of strings, integers, floats, or booleans, \
+         all of one type and with no null: declare it as STRING[], INT64[], DOUBLE[], or BOOL[]"
+    )
+}
+
 /// The column type of a literal; `None` for a null, which writes no property.
 fn literal(e: &ast::Expr, what: &str) -> Result<Option<&'static str>, No> {
     use ast::ExprKind as E;
@@ -367,9 +403,24 @@ fn literal(e: &ast::Expr, what: &str) -> Result<Option<&'static str>, No> {
             E::Float(_) => "DOUBLE",
             _ => return Err(None),
         },
-        E::List(_) | E::Map(_) => {
+        E::List(items) => {
+            let mut types = items.iter().map(|x| literal(x, what));
+            let list = match types.next() {
+                Some(Ok(Some("STRING"))) => "STRING[]",
+                Some(Ok(Some("INT64"))) => "INT64[]",
+                Some(Ok(Some("DOUBLE"))) => "DOUBLE[]",
+                Some(Ok(Some("BOOL"))) => "BOOL[]",
+                _ => return Err(Some(list_fix(what))),
+            };
+            let first = list.strip_suffix("[]");
+            if types.any(|t| t.ok().flatten() != first) {
+                return Err(Some(list_fix(what)));
+            }
+            list
+        }
+        E::Map(_) => {
             return Err(Some(format!(
-                "{what} is a list or a map, and a graph table has no such type: write it as a string of JSON"
+                "{what} is a map, and a graph table has no such type: write it as a string of JSON"
             )));
         }
         E::Function {
@@ -480,7 +531,13 @@ fn alter(
 
 /// The statements that declare what `tree` writes and the mapping lacks.
 fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
-    let mut walk = Walk::default();
+    let mut walk = Walk {
+        mapping: m,
+        written: Vec::new(),
+        variables: Vec::new(),
+        matched: false,
+        made: Vec::new(),
+    };
     for clause in &tree.clauses {
         walk.clause(clause)?;
     }

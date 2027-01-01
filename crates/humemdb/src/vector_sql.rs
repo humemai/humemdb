@@ -348,6 +348,8 @@ struct Shape {
     column: String,
     /// Cosine, not Euclidean.
     cosine: bool,
+    /// The metric is `hamming`.
+    hamming: bool,
     query: (usize, usize),
     limit: (usize, usize),
     /// The end of `FROM table [alias] [WHERE column IS NOT NULL]`, and whether it has the `WHERE`.
@@ -931,7 +933,8 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         return None;
     }
     // the negative inner product is an exact scan: no index ranks by it
-    let cosine = match sql[m.s + 1..m.e - 1].trim().to_ascii_lowercase().as_str() {
+    let metric = sql[m.s + 1..m.e - 1].trim().to_ascii_lowercase();
+    let cosine = match metric.as_str() {
         "cosine" => true,
         // an index of bit vectors under l2 ranks by the Hamming distance
         "l2" | "hamming" => false,
@@ -966,6 +969,7 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         owners,
         column,
         cosine,
+        hamming: metric == "hamming",
         query,
         limit: (k.s, k.e),
         at: toks[order - 1].e,
@@ -1019,6 +1023,8 @@ pub(crate) struct Index {
     pub key_table: Option<String>,
     pub key_column: String,
     pub dimensions: Option<i64>,
+    /// The index holds bit vectors, and so can answer a search by the Hamming distance.
+    pub bits: bool,
 }
 
 /// The statement rewritten so that each `SELECT` of the shape asks the vector index of its column for the `k` nearest
@@ -1039,6 +1045,10 @@ pub(crate) fn rewrite(
         .filter_map(|s| {
             let (owner, index) = s.owners.iter().find_map(|o| {
                 let index = find(o.table.as_deref()?, &s.column, s.cosine, s.named.as_ref())?;
+                // an exact scan refuses a number that is no bit, and an index of other numbers would pass it over
+                if s.hamming && !index.bits {
+                    return None;
+                }
                 Some((o, index))
             })?;
             let query = numbered(sql, &numbers, s.query);
@@ -2289,6 +2299,7 @@ mod tests {
             key_table: None,
             key_column: "id".into(),
             dimensions: Some(8),
+            bits: false,
         })
     }
 

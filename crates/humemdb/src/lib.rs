@@ -4782,6 +4782,9 @@ impl Connection {
                     dimensions: mapping
                         .packed(&found.table, &found.columns[0])
                         .and_then(|p| p.dimensions),
+                    bits: mapping
+                        .packed(&found.table, &found.columns[0])
+                        .is_some_and(|p| p.vector_type == humemdb_vector::VectorType::Bit),
                 })
             },
             // not from the cache, which does not see that a table has changed since

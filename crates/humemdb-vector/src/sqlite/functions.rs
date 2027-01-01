@@ -13,8 +13,8 @@ fn refuse<T>(message: String) -> Result<T> {
     Err(rusqlite::Error::UserFunctionError(message.into()))
 }
 
-/// The floats of a JSON array of finite numbers, `[0.1, 0.9]`.
-fn json_floats(text: &str) -> Option<Vec<f32>> {
+/// The numbers of a JSON array of finite numbers, `[0.1, 0.9]`, each finite also as a 32-bit float.
+fn json_numbers(text: &str) -> Option<Vec<f64>> {
     let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?;
     if inner.trim().is_empty() {
         return Some(Vec::new());
@@ -25,11 +25,14 @@ fn json_floats(text: &str) -> Option<Vec<f32>> {
             t.trim()
                 .parse::<f64>()
                 .ok()
-                .map(|x| x as f32)
                 // finite as a 32-bit float: `1e100` is finite as a double and not as a float
-                .filter(|x| x.is_finite())
+                .filter(|x| (*x as f32).is_finite())
         })
         .collect()
+}
+
+fn json_floats(text: &str) -> Option<Vec<f32>> {
+    json_numbers(text).map(|v| v.into_iter().map(|x| x as f32).collect())
 }
 
 /// A vector argument: a vector blob, or a JSON array as text. `who` names the function
@@ -189,7 +192,22 @@ fn packed(ctx: &Context<'_>, t: VectorType) -> Result<S> {
             t.packed(b.to_vec())
         }
         other => {
-            let v = floats(who, other)?;
+            // text is looked at as it is written: a number is not narrowed first
+            let numbers = match other {
+                ValueRef::Text(text) => std::str::from_utf8(text).ok().and_then(json_numbers),
+                _ => None,
+            };
+            let v = match numbers {
+                Some(v) => v,
+                None => floats(who, other)?.into_iter().map(f64::from).collect(),
+            };
+            if v.len() > form::MAX_VECTOR_DIMENSIONS {
+                return refuse(format!(
+                    "{who}: a vector has at most {} numbers, and this one has {}",
+                    form::MAX_VECTOR_DIMENSIONS,
+                    v.len()
+                ));
+            }
             if v.is_empty() {
                 Vec::new()
             } else {

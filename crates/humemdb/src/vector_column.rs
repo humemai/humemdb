@@ -52,12 +52,12 @@ fn encode(text: &[u8], ty: VectorType) -> Result<Vec<u8>> {
             form::MAX_VECTOR_DIMENSIONS
         ));
     }
-    let values = serde_json::from_slice::<Vec<f32>>(text).map_err(|_| {
+    let values = serde_json::from_slice::<Vec<f64>>(text).map_err(|_| {
         Error::UserFunctionError(
             "a vector column needs a JSON array of numbers or a vector blob".into(),
         )
     })?;
-    if values.iter().any(|x| !x.is_finite()) {
+    if values.iter().any(|x| !(*x as f32).is_finite()) {
         return refuse("a vector column holds only finite numbers".into());
     }
     ty.encode(&values)
@@ -77,6 +77,8 @@ fn valid(ctx: &Context<'_>) -> Result<bool> {
     if !(1..=form::MAX_VECTOR_DIMENSIONS).contains(&n)
         || bytes.len() != ty.bytes(n)
         || VectorType::of(bytes) != Some(ty)
+        // one and two bytes of numbers make blobs of one length
+        || form::dimensions(bytes) != Some(n)
     {
         return Ok(false);
     }
@@ -186,7 +188,7 @@ fn column(sql: &str, col: &[Tok], edits: &mut Edits) -> Result<()> {
         }
         let text = &sql[value.s + 1..value.e - 1];
         let bytes = encode(text.as_bytes(), ty)?;
-        if bytes.len() != ty.bytes(n) {
+        if form::dimensions(&bytes) != Some(n) {
             return refuse(format!("the vector default must have {n} dimensions"));
         }
         let mut literal = String::from("X'");

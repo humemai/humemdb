@@ -1223,8 +1223,8 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>, t: VectorType) -> Result<Out, Ra
         Arg::Integer(d) => Some(d),
         _ => None,
     };
-    let encoded = |x: &[f32]| {
-        t.encode(x).map(Out::Blob).map_err(|e| Raised {
+    let encoded = |x: Result<Vec<u8>, form::Unheld>| {
+        x.map(Out::Blob).map_err(|e| Raised {
             code: ARGUMENT_ERROR,
             message: e.to_string(),
         })
@@ -1243,7 +1243,7 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>, t: VectorType) -> Result<Out, Ra
                     b.len()
                 )));
             };
-            return encoded(&v);
+            return encoded(t.encode(&v));
         }
         Arg::Text(t) => t,
         _ => return Err(refuse("a vector column takes a list of numbers".into())),
@@ -1257,7 +1257,7 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>, t: VectorType) -> Result<Out, Ra
             x.len()
         )));
     }
-    encoded(&narrow(&x))
+    encoded(t.encode(&x))
 }
 
 /// The elements of a JSON list of numbers as 32-bit floats, widened. `None` for anything else:

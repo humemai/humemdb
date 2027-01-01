@@ -206,39 +206,54 @@ impl VectorType {
             (_, None) => format!("length({column}) > 1 AND length({column}) % 2 = 1"),
         };
         let last = format!("substr({column}, -1)");
-        match (self, self.tag()) {
-            (VectorType::Float32, _) => length,
-            (_, Some(tag)) => format!("{length} AND {last} IN (x'{tag:02x}', x'{:02x}')", tag + 1),
-            (_, None) => format!("{length} AND {last} = x'05'"),
+        let Some(tag) = self.tag() else {
+            return match self {
+                VectorType::Float32 => length,
+                _ => format!("{length} AND {last} = x'05'"),
+            };
+        };
+        let even = format!("{last} = x'{tag:02x}'");
+        let odd = format!(
+            "{last} = x'{:02x}' AND substr({column}, -2, 1) = x'00'",
+            tag + 1
+        );
+        // one and two bytes of numbers make blobs of one length, which the tail tells apart
+        match n.map(|n| if self == VectorType::Bit { n / 8 } else { n }) {
+            Some(bytes) if bytes % 2 == 0 => format!("{length} AND {even}"),
+            Some(_) => format!("{length} AND {odd}"),
+            None => format!("{length} AND ({even} OR {odd})"),
         }
     }
 
     /// The numbers as a blob of this type. `int8`, `uint8`, and `bit` take only numbers that they hold as they are.
-    pub fn encode(self, v: &[f32]) -> Result<Vec<u8>, Unheld> {
-        let exact = |low: f32, high: f32| {
-            let unheld = v
-                .iter()
-                .find(|x| !(x.fract() == 0.0 && (low..=high).contains(*x)));
-            unheld.map_or(Ok(()), |x| Err(Unheld::Number(self, *x)))
+    /// The numbers are looked at as they are given, before any is narrowed to 32 bits.
+    pub fn encode<T: Copy + Into<f64>>(self, v: &[T]) -> Result<Vec<u8>, Unheld> {
+        let wide = || v.iter().map(|x| (*x).into());
+        let narrow = || wide().map(|x| x as f32).collect::<Vec<f32>>();
+        let exact = |low: f64, high: f64| {
+            let unheld = wide().find(|x| !(x.fract() == 0.0 && (low..=high).contains(x)));
+            unheld.map_or(Ok(()), |x| Err(Unheld::Number(self, x)))
         };
         Ok(match self {
-            VectorType::Float32 => float32(v),
-            VectorType::Float16 => float16(v)?,
+            VectorType::Float32 => float32(&narrow()),
+            VectorType::Float16 => float16(&narrow())?,
             VectorType::Int8 => {
                 exact(-128.0, 127.0)?;
-                self.packed(v.iter().map(|x| (*x as i8) as u8).collect())
+                self.packed(wide().map(|x| (x as i8) as u8).collect())
             }
             VectorType::Uint8 => {
                 exact(0.0, 255.0)?;
-                self.packed(v.iter().map(|x| *x as u8).collect())
+                self.packed(wide().map(|x| x as u8).collect())
             }
             VectorType::Bit => {
                 exact(0.0, 1.0)?;
                 if !self.takes(v.len()) {
                     return Err(Unheld::Bits(v.len()));
                 }
-                let byte =
-                    |bits: &[f32]| bits.iter().fold(0u8, |b, x| (b << 1) | u8::from(*x == 1.0));
+                let byte = |bits: &[T]| {
+                    let one = |x: &T| u8::from((*x).into() == 1.0);
+                    bits.iter().fold(0u8, |b, x| (b << 1) | one(x))
+                };
                 self.packed(v.chunks(8).map(byte).collect())
             }
         })
@@ -266,7 +281,7 @@ pub fn float16(v: &[f32]) -> Result<Vec<u8>, Unheld> {
     let mut half = vec![f16::ZERO; v.len()];
     half.convert_from_f32_slice(v);
     if let Some(at) = half.iter().position(|x| !x.is_finite()) {
-        return Err(Unheld::Number(VectorType::Float16, v[at]));
+        return Err(Unheld::Number(VectorType::Float16, v[at].into()));
     }
     let mut b = Vec::with_capacity(VectorType::Float16.bytes(v.len()));
     b.extend(half.iter().flat_map(|x| x.to_le_bytes()));
@@ -315,7 +330,7 @@ pub fn decode(b: &[u8]) -> Option<Vec<f32>> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Unheld {
     /// A number that the type does not hold.
-    Number(VectorType, f32),
+    Number(VectorType, f64),
     /// A count of bits that does not fill whole bytes.
     Bits(usize),
 }
@@ -523,6 +538,10 @@ mod tests {
             (Bit, 2.0),
         ] {
             assert!(t.encode(&[x; 8]).is_err(), "{t:?} {x}");
+        }
+        // a number that is whole only once it is narrowed
+        for t in [Int8, Uint8, Bit] {
+            assert!(t.encode(&[1.000_000_001_f64; 8]).is_err(), "{t:?}");
         }
         assert_eq!(Bit.encode(&[1.0; 9]), Err(Unheld::Bits(9)));
         assert_eq!(declaration("bitvec(16)"), Some((Bit, 16)));

@@ -304,3 +304,83 @@ fn an_import_stores_the_declared_type_and_the_file_keeps_the_bytes() {
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_column_counts_numbers_and_not_bytes() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, i i8vec(2), j i8vec(1), b bitvec(8))",
+    )
+    .unwrap();
+    // one and two bytes of numbers make blobs of three bytes
+    for sql in [
+        "INSERT INTO doc(i) VALUES (vector_int8('[1]'))",
+        "INSERT INTO doc(j) VALUES (vector_int8('[1,2]'))",
+        "INSERT INTO doc(b) VALUES (vector_bit(X'FFFF'))",
+    ] {
+        let e = refused(&db, sql, &[]);
+        assert!(e.contains("CHECK constraint failed"), "{sql}: {e}");
+    }
+    let e = db
+        .execute_batch("CREATE TABLE d(v i8vec(2) DEFAULT '[1]')")
+        .unwrap_err();
+    assert!(e.to_string().contains("2 dimensions"), "{e}");
+}
+
+#[test]
+fn a_number_is_not_made_whole_by_narrowing_it() {
+    let db = Database::open_in_memory().unwrap();
+    for call in [
+        "vector_int8('[127.000001]')",
+        "vector_uint8('[1.00000001]')",
+        "vector_bit('[1.00000001,0,0,0,0,0,0,0]')",
+    ] {
+        let e = db.query(&format!("SELECT {call}"), &[]).unwrap_err();
+        assert!(e.to_string().contains("nothing is rounded"), "{call}: {e}");
+    }
+    let e = db
+        .execute_batch("CREATE TABLE d(v i8vec(1) DEFAULT '[1.00000001]')")
+        .unwrap_err();
+    assert!(e.to_string().contains("nothing is rounded"), "{e}");
+    let many = format!("[{}]", vec!["0"; 4097].join(","));
+    let e = db
+        .query("SELECT vector_uint8(?1)", &[many.into()])
+        .unwrap_err();
+    assert!(e.to_string().contains("at most 4096"), "{e}");
+}
+
+#[test]
+fn hamming_is_not_answered_by_an_index_of_other_numbers() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, v vector(1))")
+        .unwrap();
+    db.execute("CREATE VECTOR INDEX d ON doc(v) WITH (metric = 'l2')", &[])
+        .unwrap();
+    db.execute(
+        "INSERT INTO doc VALUES (1, vector_from_json('[0]')), (2, vector_from_json('[2]'))",
+        &[],
+    )
+    .unwrap();
+    let e = db
+        .query(
+            "SELECT id FROM doc ORDER BY vector_distance(v, '[0]', 'hamming') LIMIT 1",
+            &[],
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("bit vectors"), "{e}");
+}
+
+#[test]
+fn a_blob_with_another_zero_byte_is_not_reported_as_a_vector() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    db.execute("INSERT INTO doc VALUES (1, X'010207')", &[])
+        .unwrap();
+    let e = refused(
+        &db,
+        "CREATE VECTOR INDEX d ON doc(v) WITH (dimensions = 2)",
+        &[],
+    );
+    assert!(e.contains("not a blob of 8 bytes"), "{e}");
+}

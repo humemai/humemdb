@@ -431,7 +431,7 @@ fn make(
     if !graph.is_valid() {
         let (degrees, lists) = (GraphSettings::MAX_DEGREES, GraphSettings::BUILD_LIST_SIZES);
         return Err(fail(format!(
-            "quantization_bits is 1, 2, 4, 8, or 32, max_degree from {} to {}, and build_list_size from {} to {}, not {}, {}, and {}",
+            "quantization_bits is 1, 2, 4, 8, 16, or 32, max_degree from {} to {}, and build_list_size from {} to {}, not {}, {}, and {}",
             degrees.start(),
             degrees.end(),
             lists.start(),
@@ -442,7 +442,10 @@ fn make(
         )));
     }
     if CodeBits::from_width(graph.quantization_bits).is_none() {
-        return Err(fail("quantization_bits = 32 needs a little-endian machine"));
+        return Err(fail(format!(
+            "quantization_bits = {} needs a little-endian machine",
+            graph.quantization_bits
+        )));
     }
     write::refuse_shadows(conn)?;
     if dimensions == Some(0) {

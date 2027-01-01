@@ -1,4 +1,5 @@
-//! The settings of the graph: codes of float32 (`quantization_bits` 32), `max_degree`, and `build_list_size`.
+//! The settings of the graph: codes of float16 and float32 (`quantization_bits` 16 and 32), `max_degree`, and
+//! `build_list_size`.
 
 #[allow(dead_code)] // the other test targets use the rest
 mod common;
@@ -14,6 +15,12 @@ use rusqlite::{Connection, params};
 
 const FULL: GraphSettings = GraphSettings {
     quantization_bits: 32,
+    max_degree: 32,
+    build_list_size: 64,
+};
+
+const HALF: GraphSettings = GraphSettings {
+    quantization_bits: 16,
     max_degree: 32,
     build_list_size: 64,
 };
@@ -116,10 +123,19 @@ fn check(c: &Connection, metric: Metric, ty: VectorType) {
 }
 
 #[test]
-fn codes_of_32_bits_are_the_vectors_through_every_write() {
+fn codes_of_16_and_32_bits_are_the_vectors_through_every_write() {
+    for graph in [HALF, FULL] {
+        every_write(graph);
+    }
+}
+
+fn every_write(graph: GraphSettings) {
     for metric in [Metric::Cosine, Metric::L2] {
         for ty in [VectorType::Float32, VectorType::Float16] {
-            let dir = Dir::new(&format!("full-{metric:?}-{ty:?}"));
+            let dir = Dir::new(&format!(
+                "codes-{}-{metric:?}-{ty:?}",
+                graph.quantization_bits
+            ));
             let c = open(&dir);
             let put = match ty {
                 VectorType::Float32 => "?2",
@@ -137,11 +153,12 @@ fn codes_of_32_bits_are_the_vectors_through_every_write() {
                 write(&c, new, id, &mut rng);
             }
             c.execute_batch("COMMIT").unwrap();
-            index(&c, metric, ty, FULL);
-            let full = DIM as i64 * 4;
+            index(&c, metric, ty, graph);
+            let bytes = DIM as i64 * i64::from(graph.quantization_bits) / 8;
             let settled = |c: &Connection| {
-                assert_eq!(graph_settings(c, "i").unwrap(), FULL);
-                assert_eq!(code_bytes(c), (full, full));
+                assert_eq!(graph_settings(c, "i").unwrap(), graph);
+                assert_eq!(code_bytes(c), (bytes, bytes));
+                as_stored(c, metric, graph.quantization_bits);
                 let format: i64 = one(c, "SELECT v FROM humemdb_vector_i_meta WHERE k = 'format'");
                 assert_eq!(format, 6);
                 check(c, metric, ty);
@@ -161,10 +178,102 @@ fn codes_of_32_bits_are_the_vectors_through_every_write() {
             settled(&c);
             // made anew
             drop_index(&c, "i").unwrap();
-            index(&c, metric, ty, FULL);
+            index(&c, metric, ty, graph);
             settled(&c);
         }
     }
+}
+
+/// Each code of 16 or 32 bits is its row's vector, of length 1 for cosine, with nothing taken off it or scaled.
+fn as_stored(c: &Connection, metric: Metric, bits: u8) {
+    let sql =
+        "SELECT t.v, c.code FROM humemdb_vector_i_code AS c JOIN t ON t.id = c.id WHERE c.slot > 0";
+    let rows: Vec<(Vec<u8>, Vec<u8>)> = c
+        .prepare(sql)
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(!rows.is_empty());
+    for (stored, code) in rows {
+        let mut v = humemdb_vector_form::decode(&stored).unwrap();
+        if metric == Metric::Cosine {
+            let n = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+            v.iter_mut().for_each(|x| *x = (f64::from(*x) / n) as f32);
+        }
+        let mut want = match bits {
+            16 => humemdb_vector_form::float16(&v).unwrap(),
+            _ => humemdb_vector_form::float32(&v),
+        };
+        // the byte that marks a float16 value is not part of a code
+        want.truncate(DIM * usize::from(bits) / 8);
+        assert_eq!(code, want, "{metric:?} {bits}");
+    }
+}
+
+/// The number of rows of an l2 table, before and after its graph starts.
+const FEW_AND_MANY: [i64; 2] = [10, 600];
+
+#[test]
+fn l2_codes_of_16_bits_refuse_numbers_that_no_float16_holds() {
+    let refused = |e: rusqlite::Error| {
+        let e = e.to_string();
+        assert!(e.contains("too large for the 16-bit codes"), "{e}");
+    };
+    let with = |x: f32| {
+        let mut v = vec![0.25; DIM];
+        v[3] = x;
+        v
+    };
+    for rows in FEW_AND_MANY {
+        let dir = Dir::new(&format!("half-range-{rows}"));
+        let c = open(&dir);
+        table(&c, rows, &mut Rng(5));
+        // a row that is there already refuses the index
+        insert(&c, 9000, &with(-70000.0));
+        let vectors = Vectors {
+            dimensions: Some(DIM),
+            vector_type: VectorType::Float32,
+        };
+        refused(create_index_with(&c, "i", "t", "v", vectors, Metric::L2, HALF).unwrap_err());
+        c.execute("DELETE FROM t WHERE id = 9000", []).unwrap();
+        index(&c, Metric::L2, VectorType::Float32, HALF);
+
+        // and so does a write of one, which leaves nothing behind
+        for x in [70000.0, -65520.0, 1e17] {
+            let new = "INSERT INTO t(id, v) VALUES(9001, ?1)";
+            refused(c.execute(new, [blob(&with(x))]).unwrap_err());
+            let change = "UPDATE t SET v = ?1 WHERE id = 1";
+            refused(c.execute(change, [blob(&with(x))]).unwrap_err());
+        }
+        assert_eq!(one::<i64>(&c, "SELECT count(*) FROM t"), rows);
+
+        // what rounds to the largest float16 is taken
+        insert(&c, 9002, &with(65519.0));
+        insert(&c, 9003, &with(-65504.0));
+        assert_eq!(search(&c, &with(65519.0), 1).unwrap(), [(9002, 0.0)]);
+
+        // a query may hold any number: the distances are those of the vectors
+        let far = with(1e9);
+        let got: Vec<i64> = search(&c, &far, 1).unwrap().iter().map(|r| r.0).collect();
+        assert_eq!(got, nearest(&c, &far, 1, Metric::L2), "{rows}");
+    }
+}
+
+#[test]
+fn cosine_codes_of_16_bits_take_vectors_of_any_length() {
+    let dir = Dir::new("half-long");
+    let c = open(&dir);
+    let mut rng = Rng(5);
+    table(&c, 600, &mut rng);
+    index(&c, Metric::Cosine, VectorType::Float32, HALF);
+    for id in 601..=700 {
+        let long: Vec<f32> = rng.vector().iter().map(|x| x * 1e12).collect();
+        insert(&c, id, &long);
+    }
+    as_stored(&c, Metric::Cosine, 16);
+    check(&c, Metric::Cosine, VectorType::Float32);
 }
 
 #[test]
@@ -275,7 +384,7 @@ fn settings_without_sense_are_refused() {
     let c = open(&dir);
     table(&c, 900, &mut Rng(5));
     for (quantization_bits, max_degree, build_list_size) in [
-        (16, 32, 64),
+        (24, 32, 64),
         (8, 7, 64),
         (8, 513, 64),
         (8, 32, 7),
@@ -318,7 +427,7 @@ fn settings_without_sense_are_refused() {
 
 /// The share of the ten nearest rows that a search finds where the codes alone pick them, with no rescoring.
 #[test]
-fn recall_of_32_bits_is_at_least_that_of_8() {
+fn recall_of_16_and_32_bits_is_at_least_that_of_8() {
     let found = |quantization_bits| {
         let dir = Dir::new(&format!("recall-{quantization_bits}"));
         let c = open_tuned(
@@ -347,8 +456,9 @@ fn recall_of_32_bits_is_at_least_that_of_8() {
             })
             .sum::<usize>()
     };
-    let (full, eight, one) = (found(32), found(8), found(1));
-    println!("found of 1000: {full} at 32 bits, {eight} at 8, {one} at 1");
+    let (full, half, eight, one) = (found(32), found(16), found(8), found(1));
+    println!("found of 1000: {full} at 32 bits, {half} at 16, {eight} at 8, {one} at 1");
+    assert!(half >= eight && half >= 990, "{half}, and {eight} at 8");
     assert!(full >= eight, "{full} < {eight}");
     assert!(full > one, "{full} <= {one}");
     assert!(full >= 990, "{full}");

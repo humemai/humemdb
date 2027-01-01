@@ -32,6 +32,8 @@ use diskann_quantization::num::Positive;
 use diskann_utils::Reborrow;
 use diskann_vector::distance::{Distance, Metric};
 use diskann_vector::{DistanceFunction, UnalignedSlice};
+use half::f16;
+use humemdb_vector_form as form;
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{Mutex, RawRwLock, RwLock};
 
@@ -63,6 +65,8 @@ const LARGEST: f64 = 1e15;
 /// How far from zero a vector without a direction is coded: 1 + sqrt(2), so that its squared distance from any row of length 1 is 2
 /// or more, which is a cosine distance of 1.
 const NOWHERE: f64 = 1.0 + std::f64::consts::SQRT_2;
+/// The largest number of a code of [`CodeBits::Half`], up or down.
+pub(crate) const LARGEST_HALF: f32 = f16::MAX.to_f32_const();
 /// The most threads a build is ever given.
 const MOST_THREADS: usize = 64;
 /// How often a build inserts again the rows that no walk reaches.
@@ -84,14 +88,15 @@ pub(crate) fn prepare(mut v: Vec<f32>, cosine: bool) -> Vec<f32> {
 }
 
 /// What the graph walks for each vector, of the width that `quantization_bits` names: a MinMax code of 1, 2, 4, or 8 bits for
-/// each number, which also holds its own range and compensation terms, or, at 32, the float32 numbers themselves. The original
-/// vectors still determine the reported distances.
+/// each number, which also holds its own range and compensation terms, or, at 16 and 32, the numbers themselves, as float16 or
+/// float32. The original vectors still determine the reported distances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeBits {
     One = 1,
     Two = 2,
     Four = 4,
     Eight = 8,
+    Half = 16,
     Full = 32,
 }
 
@@ -103,6 +108,7 @@ impl CodeBits {
             4 => Some(Self::Four),
             8 => Some(Self::Eight),
             // the library's distances read the numbers as they lie in memory, and the file holds them little-endian
+            16 if cfg!(target_endian = "little") => Some(Self::Half),
             32 if cfg!(target_endian = "little") => Some(Self::Full),
             _ => None,
         }
@@ -114,13 +120,14 @@ impl CodeBits {
             Self::Two => Data::<2>::canonical_bytes(dim),
             Self::Four => Data::<4>::canonical_bytes(dim),
             Self::Eight => Data::<8>::canonical_bytes(dim),
+            Self::Half => dim * size_of::<f16>(),
             Self::Full => dim * size_of::<f32>(),
         }
     }
 }
 
 /// The codes of the rows and the distance between them: MinMax codes, each with a range of its own, or the numbers themselves,
-/// which are kept as they are, with nothing of the `center` and `scale` below. Nothing is trained: a row of any size is coded as
+/// which are kept as they are, or rounded to float16, with nothing of the `center` and `scale` below. Nothing is trained: a row of any size is coded as
 /// well as the first. The codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
 /// products, which keep little of the difference between rows that are far from zero and close to each other. And they are of it times
 /// `scale`, which makes the usual distance 1: the library tells no numbers apart that are within 1e-8, and its products must not
@@ -141,6 +148,8 @@ pub(crate) struct Coder {
     nowhere: Vec<f32>,
     /// the library's squared l2 distance of two codes of [`CodeBits::Full`]
     full: Distance<f32, f32>,
+    /// that of two codes of [`CodeBits::Half`]
+    half: Distance<f16, f16>,
 }
 
 impl Coder {
@@ -175,6 +184,7 @@ impl Coder {
             scale,
             nowhere,
             full: Distance::new(Metric::L2, Some(dim)),
+            half: Distance::new(Metric::L2, Some(dim)),
         })
     }
 
@@ -211,6 +221,18 @@ impl Coder {
             CodeBits::Two => self.compress::<2>(&moved()),
             CodeBits::Four => self.compress::<4>(&moved()),
             CodeBits::Eight => self.compress::<8>(&moved()),
+            // the code is the vector rounded to float16. No row holds a number beyond its range, which the write refuses; a
+            // query may, and is walked as the largest number there is
+            CodeBits::Half => {
+                let v: Vec<f32> = v
+                    .iter()
+                    .map(|x| x.clamp(-LARGEST_HALF, LARGEST_HALF))
+                    .collect();
+                let mut code = form::float16(&v).map_err(err)?;
+                // the byte that marks a float16 vector among the values of a column
+                code.pop();
+                Ok(code.into())
+            }
             // the code is the vector itself, with nothing taken off it or clipped
             CodeBits::Full => Ok(v.iter().flat_map(|x| x.to_le_bytes()).collect()),
         }
@@ -239,6 +261,16 @@ impl Coder {
                 [x, y].map(|c| unsafe { UnalignedSlice::new(c.as_ptr().cast(), self.dim) });
             return Some(self.full.call_unaligned(x, y));
         }
+        if self.bits == CodeBits::Half {
+            let bytes = self.bits.code_bytes(self.dim);
+            if x.len() != bytes || y.len() != bytes {
+                return None;
+            }
+            // SAFETY: each slice holds `dim` numbers of 2 bytes, which need not be aligned, and any bytes are a number
+            let [x, y] =
+                [x, y].map(|c| unsafe { UnalignedSlice::new(c.as_ptr().cast(), self.dim) });
+            return Some(self.half.call_unaligned(x, y));
+        }
         // The SIMD targets are implemented for concrete widths.
         macro_rules! product {
             ($bits:literal) => {{
@@ -254,7 +286,7 @@ impl Coder {
             CodeBits::Two => product!(2),
             CodeBits::Four => product!(4),
             CodeBits::Eight => product!(8),
-            CodeBits::Full => return None,
+            CodeBits::Half | CodeBits::Full => return None,
         };
         let product = (x.a * y.a) * product + x.n * y.b + y.n * x.b + (x.b * y.b) * self.dim as f32;
         Some(-2.0 * product + x.norm_squared + y.norm_squared)
@@ -1468,7 +1500,7 @@ mod tests {
                             CodeBits::Two => evaluate!(2),
                             CodeBits::Four => evaluate!(4),
                             CodeBits::Eight => evaluate!(8),
-                            CodeBits::Full => unreachable!("no MinMax code"),
+                            CodeBits::Half | CodeBits::Full => unreachable!("no MinMax code"),
                         };
                         assert_eq!(coder.distance(x, y), library.ok(), "{bits:?}, {dim}");
                     }

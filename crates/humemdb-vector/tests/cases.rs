@@ -1517,7 +1517,7 @@ fn minmax_width_is_per_index_and_survives_reopen() {
             ).unwrap();
             assert_eq!(min, max);
             // a MinMax code has 20 bytes of its range beside its numbers
-            let range = if bits == 32 { 0 } else { 20 };
+            let range = if bits <= 8 { 20 } else { 0 };
             assert_eq!(min, range + DIM as i64 * i64::from(bits) / 8);
             let actual: (i64, f64) = c
                 .query_row(

@@ -26,8 +26,8 @@ pub const MAX_VECTOR_DIMENSIONS: usize = 4096;
 /// How the graph of a vector index is made, from `CREATE VECTOR INDEX` on. The index keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GraphSettings {
-    /// bits for each number of the codes that the graph walks: 1, 2, 4, or 8 for MinMax codes, 32 for the float32 numbers
-    /// themselves
+    /// bits for each number of the codes that the graph walks: 1, 2, 4, or 8 for MinMax codes, 16 or 32 for the numbers
+    /// themselves, as float16 or float32
     pub quantization_bits: u8,
     /// the most links a vector holds
     pub max_degree: u16,
@@ -37,7 +37,7 @@ pub struct GraphSettings {
 
 impl GraphSettings {
     /// The widths that `quantization_bits` takes.
-    pub const QUANTIZATION_BITS: [u8; 5] = [1, 2, 4, 8, 32];
+    pub const QUANTIZATION_BITS: [u8; 6] = [1, 2, 4, 8, 16, 32];
     /// The values that `max_degree` takes.
     pub const MAX_DEGREES: RangeInclusive<u16> = 8..=512;
     /// The values that `build_list_size` takes.

@@ -299,27 +299,48 @@ fn both_engines_give_the_same_answers() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = graph(Database::open(dir.join("a.db")).unwrap());
-    let mut copied = 0;
+    let run = |q: &str, engine| {
+        let r = db
+            .cypher_on(q, &[("w", Value::Integer(1))], engine)
+            .unwrap_or_else(|e| panic!("{q}: {e}"));
+        let mut rows: Vec<String> = r
+            .rows
+            .to_values()
+            .iter()
+            .map(|v| format!("{v:?}"))
+            .collect();
+        rows.sort();
+        (rows, r.engine)
+    };
     for (q, _) in cases() {
-        let run = |engine| {
-            let r = db
-                .cypher_on(&q, &[("w", Value::Integer(1))], engine)
-                .unwrap_or_else(|e| panic!("{q}: {e}"));
-            let mut rows: Vec<String> = r
-                .rows
-                .to_values()
-                .iter()
-                .map(|v| format!("{v:?}"))
-                .collect();
-            rows.sort();
-            (rows, r.engine)
-        };
-        let (sqlite, _) = run(Engine::Sqlite);
-        let (duck, engine) = run(Engine::DuckDb);
-        assert_eq!(sqlite, duck, "{q}");
-        copied += usize::from(engine == Engine::DuckDb);
+        assert_eq!(run(&q, Engine::Sqlite).0, run(&q, Engine::DuckDb).0, "{q}");
     }
-    // the bounded paths run on the copy; the searches and the unbounded paths do not
-    assert!(copied >= 5, "{copied}");
+    // A path of one length is one join, which the copy runs, with or without a condition. A range
+    // of lengths is a UNION, which never goes to the copy.
+    for (q, want) in [
+        ("MATCH (a:person)-[:knows*3]->(b:person) RETURN count(*)", 8),
+        (
+            "MATCH p = (a:person)-[:knows*3]->(b:person) WHERE all(r IN relationships(p) WHERE r.valid_to IS NULL) RETURN count(*)",
+            5,
+        ),
+        (
+            "MATCH p = (a:person)-[:knows*3]->(b:person) WHERE none(r IN relationships(p) WHERE r.w > 1) RETURN count(*)",
+            5,
+        ),
+        (
+            "MATCH (a:person)-[:knows*3 {w: $w}]->(b:person) RETURN count(*)",
+            5,
+        ),
+    ] {
+        let want = vec![format!("{:?}", vec![Value::Integer(want)])];
+        assert_eq!(
+            run(q, Engine::Sqlite),
+            (want.clone(), Engine::Sqlite),
+            "{q}"
+        );
+        assert_eq!(run(q, Engine::DuckDb), (want, Engine::DuckDb), "{q}");
+    }
+    let range = "MATCH (a:person)-[:knows*1..3]->(b:person) RETURN count(*)";
+    assert_eq!(run(range, Engine::DuckDb).1, Engine::Sqlite);
     let _ = std::fs::remove_dir_all(&dir);
 }

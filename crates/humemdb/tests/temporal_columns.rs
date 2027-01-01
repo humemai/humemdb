@@ -499,3 +499,133 @@ fn a_call_union_compares_strings_derived_from_datetime_columns() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows, answer(&db, &plain, &[]).0);
 }
+
+/// Tables that Cypher declares, with a date or datetime that is `NOT NULL`: a plain property, a
+/// relationship property, and a part of a key, beside one that may be null.
+fn declared(db: &Database, ty: &str, value: &str) {
+    for ddl in [
+        format!("CREATE NODE TABLE note(id INT64 PRIMARY KEY, at {ty} NOT NULL, may {ty})"),
+        format!("CREATE NODE TABLE event(name STRING, at {ty}, PRIMARY KEY (name, at))"),
+        format!("CREATE REL TABLE saw(FROM note TO note, at {ty} NOT NULL)"),
+        format!(
+            "CREATE (:note {{id: 1, at: {value}}})-[:saw {{at: {value}}}]->(:note {{id: 2, at: {value}}})"
+        ),
+        format!("CREATE (:event {{name: 'a', at: {value}}})"),
+    ] {
+        db.cypher(&ddl, &[])
+            .unwrap_or_else(|e| panic!("{ddl}: {e}"));
+    }
+}
+
+/// Every comparison asks for the index and then answers. `SQLite` reads `at IS NOT NULL` of a `NOT NULL` column as true in a `WHERE` of a query, but
+/// not in that of a partial index, so the index cannot be asked for in those words (#1391).
+#[test]
+fn a_not_null_date_or_datetime_is_compared() {
+    for (ty, value, earlier) in [
+        ("DATE", "date('2026-01-01')", "date('2025-01-01')"),
+        (
+            "TIMESTAMP",
+            "localdatetime('2026-01-01T09:30:00')",
+            "localdatetime('2025-01-01T00:00:00')",
+        ),
+        (
+            "TIMESTAMPTZ",
+            "datetime('2026-01-01T09:30:00Z')",
+            "datetime('2025-01-01T00:00:00Z')",
+        ),
+    ] {
+        let dir =
+            std::env::temp_dir().join(format!("humemdb-not-null-{ty}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("a.db")).unwrap();
+        declared(&db, ty, value);
+        for (q, rows) in [
+            (
+                format!("MATCH (n:note) WHERE n.at > {earlier} RETURN n.id AS id ORDER BY id"),
+                2,
+            ),
+            (
+                format!("MATCH (n:note) WHERE n.at = {value} RETURN n.id AS id"),
+                2,
+            ),
+            (
+                format!("MATCH (n:note) WHERE n.at IN [{value}] RETURN n.id AS id"),
+                2,
+            ),
+            (
+                format!("MATCH (n:note {{at: {value}}}) RETURN n.id AS id"),
+                2,
+            ),
+            (
+                "MATCH (n:note) RETURN n.id AS id ORDER BY n.at, id".to_owned(),
+                2,
+            ),
+            (
+                format!(
+                    "MATCH (n:note) WHERE n.at > {earlier} AND n.at <= {value} RETURN n.id AS id ORDER BY n.at DESC"
+                ),
+                2,
+            ),
+            (
+                format!("MATCH (n:note) WHERE n.may > {earlier} RETURN n.id AS id"),
+                0,
+            ),
+            (
+                format!("MATCH ()-[r:saw]->() WHERE r.at > {earlier} RETURN r.at AS at"),
+                1,
+            ),
+            (
+                "MATCH ()-[r:saw]->() RETURN r.at AS at ORDER BY at".to_owned(),
+                1,
+            ),
+            (
+                format!("MATCH (e:event) WHERE e.at > {earlier} RETURN e.name AS name"),
+                1,
+            ),
+            (
+                format!("MATCH (e:event {{name: 'a', at: {value}}}) RETURN e.name AS name"),
+                1,
+            ),
+        ] {
+            let (got, _) = answer(&db, &q, &[]);
+            assert_eq!(got.len(), rows, "{ty}: {q}");
+            assert_eq!(answer(&db, &q, &[]).1, Vec::<String>::new(), "{ty}: {q}");
+            #[cfg(feature = "analytics")]
+            {
+                let copy = db
+                    .cypher_on(&q, &[], humemdb::Engine::DuckDb)
+                    .unwrap_or_else(|e| panic!("{ty}: {q}: {e}"));
+                // the checks make it more than one query, so it does not go to the copy
+                assert_eq!(copy.engine, humemdb::Engine::Sqlite, "{ty}: {q}");
+                assert_eq!(copy.rows.to_values(), got, "{ty}: {q}");
+            }
+        }
+        // MERGE compares too
+        let q = format!(
+            "MATCH (a:note {{id: 1}}), (b:note {{id: 2}}) MERGE (a)-[r:saw {{at: {value}}}]->(b) RETURN r.at AS at"
+        );
+        assert_eq!(answer(&db, &q, &[]).0.len(), 1, "{ty}");
+        // the index finds a value in another form: the check reads it with `INDEXED BY`
+        db.execute("UPDATE note SET at = 'soon' WHERE id = 2", &[])
+            .unwrap();
+        let fix = refusal(&db, "MATCH (n:note) RETURN n.id ORDER BY n.at", &[]);
+        assert!(fix.contains("note.at holds 'soon'"), "{ty}: {fix}");
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// The index that 0.12.0 named did not serve a `NOT NULL` column; it is replaced for every column.
+#[test]
+fn the_index_of_an_older_version_is_replaced() {
+    let db = database(ValueType::DateTime, &STANDARD);
+    let t = [("t", datetime("2026-01-01T09:30:00+00:00"))];
+    let fix = refusal(&db, BY_ID, &t);
+    let new = fix.split_once("run: ").unwrap().1;
+    let old = new.replace("typeof(\"at\") <> 'null'", "\"at\" IS NOT NULL");
+    assert_ne!(old, new);
+    db.execute(&old, &[]).unwrap();
+    assert!(refusal(&db, BY_ID, &t).contains("run: DROP INDEX"));
+    assert_eq!(answer(&db, BY_ID, &t), (ids(&[1, 2]), vec!["DROP".into()]));
+}

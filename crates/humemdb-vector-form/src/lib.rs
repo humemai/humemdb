@@ -36,17 +36,6 @@ pub const FORMS: &str = "a vector blob is 4 bytes for each number (float32), 2 b
 /// The bytes of the smallest and the largest number of an `sq8`, `sq4`, or `sq2` vector.
 const RANGE: usize = 8;
 
-/// Whether the payload of `sq8`, `sq4`, or `sq2` is some codes and then a range: two finite numbers, the smaller first. With
-/// any other, what is read back would not be stored as the same bytes.
-fn has_range(payload: &[u8]) -> bool {
-    let Some((codes, [a, b, c, d, e, f, g, h])) = payload.split_last_chunk::<RANGE>() else {
-        return false;
-    };
-    let low = f32::from_le_bytes([*a, *b, *c, *d]);
-    let high = f32::from_le_bytes([*e, *f, *g, *h]);
-    !codes.is_empty() && low.is_finite() && high.is_finite() && low <= high
-}
-
 /// The largest dimension accepted by a vector index.
 pub const MAX_VECTOR_DIMENSIONS: usize = 4096;
 
@@ -256,7 +245,35 @@ impl VectorType {
             _ => None,
         }
         // codes come with their range, and at least one byte of them
-        .filter(|t| t.code_bits().is_none() || has_range(t.payload(b)))
+        .filter(|t| t.code_bits().is_none() || t.holds_codes(t.payload(b)))
+    }
+
+    /// Whether the payload of `sq8`, `sq4`, or `sq2` is codes and a range as `encode` writes them: two finite numbers, the
+    /// smaller first, and a code for each of the two (only codes of 0 where they are one number). With anything else, what is
+    /// read back could be stored as other numbers.
+    fn holds_codes(self, payload: &[u8]) -> bool {
+        let Some(w) = self.code_bits() else {
+            return false;
+        };
+        let Some((codes, [a, b, c, d, e, f, g, h])) = payload.split_last_chunk::<RANGE>() else {
+            return false;
+        };
+        let low = f32::from_le_bytes([*a, *b, *c, *d]);
+        let high = f32::from_le_bytes([*e, *f, *g, *h]);
+        let top = u8::MAX >> (8 - w);
+        let has = |code: u8| {
+            codes.iter().any(|byte| {
+                (0..8)
+                    .step_by(w as usize)
+                    .any(|at| (byte >> at) & top == code)
+            })
+        };
+        let ends = if low == high {
+            codes.iter().all(|byte| *byte == 0)
+        } else {
+            low < high && has(0) && has(top)
+        };
+        !codes.is_empty() && low.is_finite() && high.is_finite() && ends
     }
 
     /// The SQL condition that the blob `column` is a vector of this type, of `n` numbers where that is known: what [`VectorType::of`]
@@ -330,7 +347,7 @@ impl VectorType {
                 self.packed(v.chunks(8).map(byte).collect())
             }
             VectorType::Sq8 | VectorType::Sq4 | VectorType::Sq2 => {
-                if !self.takes(v.len()) {
+                if v.is_empty() || !self.takes(v.len()) {
                     return Err(Unheld::Codes(self, v.len()));
                 }
                 self.quantized(&narrow())?
@@ -782,5 +799,11 @@ mod tests {
             let blob = [vec![0xff, 0xff], range(low, high), vec![12]].concat();
             assert_eq!(VectorType::of(&blob), None, "{low} {high}");
         }
+        // codes that never reach an end of their range, and codes of one number that are not 0
+        for (codes, low, high) in [(0x18, 0.0, 3.0), (0x1b, 1.0, 1.0)] {
+            let blob = [vec![codes], range(low, high), vec![0, 17]].concat();
+            assert_eq!(VectorType::of(&blob), None, "{codes:x} {low} {high}");
+        }
+        assert_eq!(Sq8.encode(&[] as &[f32]), Err(Unheld::Codes(Sq8, 0)));
     }
 }

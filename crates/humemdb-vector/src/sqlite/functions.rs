@@ -228,7 +228,12 @@ fn quantized(ctx: &Context<'_>, t: VectorType) -> Result<S> {
     let who = t.function();
     let v = match ctx.get_raw(0) {
         ValueRef::Null => return Ok(S::Null),
-        ValueRef::Blob(b) if VectorType::of(b) == Some(t) => return Ok(S::Blob(b.to_vec())),
+        ValueRef::Blob(b)
+            if VectorType::of(b) == Some(t)
+                && form::dimensions(b).is_some_and(|n| n <= form::MAX_VECTOR_DIMENSIONS) =>
+        {
+            return Ok(S::Blob(b.to_vec()));
+        }
         other => floats(who, other)?,
     };
     if v.is_empty() {

@@ -119,6 +119,19 @@ fn floats_are_converted_only_by_the_function_of_the_type() {
         let e = db.query(&format!("SELECT {call}"), &[]).unwrap_err();
         assert!(e.to_string().contains(says), "{call}: {e}");
     }
+    // a vector of the type is returned as it is, but not one of too many numbers
+    let long = humemdb::Value::Blob(
+        [
+            vec![0, 255],
+            vec![0; 4095],
+            vec![0; 4],
+            1f32.to_le_bytes().to_vec(),
+            vec![0, 13],
+        ]
+        .concat(),
+    );
+    let e = db.query("SELECT vector_sq8(?1)", &[long]).unwrap_err();
+    assert!(e.to_string().contains("at most 4096"), "{e}");
     let e = db
         .execute_batch("CREATE TABLE odd(b sq2vec(6))")
         .unwrap_err();

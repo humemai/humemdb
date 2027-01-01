@@ -48,7 +48,7 @@ Which reads may use the copy is decided from the parsed statement, with the type
 
 Where the order of tied rows decides the answer (`row_number`, `lag`, `lead`, and a running `ROWS` frame), a read in which two rows of a partition tie in the `ORDER BY` of `OVER` runs on SQLite; add a key, such as `ORDER BY created, id`, to let it use the copy. These run on SQLite too: a constant, a parameter, a subquery, or a sum of integers inside `OVER`, a named window (`WINDOW`), a `LIMIT` without `ORDER BY` in a statement with a window function or a compound `SELECT`, a sum of integers inside a table of `WITH` or a part of a compound `SELECT`, and every other window function, such as `first_value` or `ntile`.
 
-A text that holds a NUL character sends a `LIKE` or `substr` read of it to SQLite, and after `PRAGMA case_sensitive_like` every `LIKE` read of that handle runs on SQLite.
+A text that holds a NUL character sends a `LIKE` or `substr` read of it to SQLite, and while `PRAGMA case_sensitive_like` is on every `LIKE` read of that handle runs on SQLite. While `PRAGMA reverse_unordered_selects` is on, every read of the handle runs on SQLite.
 
 What it costs:
 

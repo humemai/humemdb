@@ -1112,11 +1112,16 @@ impl Database {
                 .map_err(|e| format!("SQLite does not take the statement: {e}"))?
                 .ok_or("SQLite does not take the statement as a read")?;
             let duck_sql = verdict(sql, params, &facts)?;
-            // the pragma is a setting of the writer's connection, which the copy does not follow
-            if duck_sql.contains(" LIKE ") && self.writer_has_case_like() {
+            // these pragmas are settings of SQLite's connections, which the copy does not follow
+            if self.reverses_unordered_selects() {
                 return Err(
-                    "this handle set `PRAGMA case_sensitive_like`, which the copy does not follow"
+                    "`PRAGMA reverse_unordered_selects` is on, which the copy does not follow"
                         .into(),
+                );
+            }
+            if duck_sql.contains(" LIKE ") && self.case_sensitive_like() {
+                return Err(
+                    "`PRAGMA case_sensitive_like` is on, which the copy does not follow".into(),
                 );
             }
             if let (Some(t), Some(at)) = (timer, facts_at) {
@@ -1564,10 +1569,20 @@ impl Database {
 
     /// The names SQLite gives the columns of a read, `None` when the statement is not read only.
     fn sqlite_columns(&self, sql: &str, facts: &Facts) -> Result<Option<Vec<String>>> {
-        if let Some(known) = lock(&facts.names).get(sql) {
+        // the names are kept as a new connection gives them; `PRAGMA full_column_names` and `short_column_names`
+        // change them
+        let as_new = |settings: u8| {
+            settings & crate::COLUMN_NAMES == crate::NEW_SETTINGS & crate::COLUMN_NAMES
+        };
+        if as_new(
+            self.shared
+                .settings
+                .load(std::sync::atomic::Ordering::Relaxed),
+        ) && let Some(known) = lock(&facts.names).get(sql)
+        {
             return Ok(known.clone());
         }
-        let (version, found) = self.snapshot(|c| {
+        let (version, settings, found) = self.snapshot(|c| {
             // `prepare` uses the schema this connection loaded last, however old: a statement that runs on the
             // schema table makes it load the one of this snapshot
             crate::analytics::row_cached(
@@ -1583,11 +1598,10 @@ impl Database {
             let names: Option<Vec<String>> = st
                 .readonly()
                 .then(|| st.column_names().map(String::from).collect());
-            Ok((version, names))
+            Ok((version, c.settings.get(), names))
         })?;
-        // kept for the schema of the facts only, and only from a reader: on the writer a caller can change how
-        // SQLite names columns (`PRAGMA full_column_names`)
-        if version != facts.version || self.shared.readers.max == 0 {
+        // kept for the schema of the facts only
+        if version != facts.version || !as_new(settings) {
             return Ok(found);
         }
         let mut known = lock(&facts.names);

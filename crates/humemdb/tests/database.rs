@@ -1260,6 +1260,53 @@ fn foreign_keys_set_through_execute_reach_the_readers() {
 }
 
 #[test]
+fn settings_that_change_an_answer_reach_the_readers() {
+    let file = TempFile::new("pragma-read-settings");
+    let db = Database::open(&file.0).unwrap();
+    db.execute_batch("CREATE TABLE t(label TEXT); INSERT INTO t VALUES ('apple')")
+        .unwrap();
+    // a second thread's reads run on readers
+    let read = |sql: &str| {
+        std::thread::scope(|s| {
+            let found = s.spawn(|| {
+                let by_query = db.query(sql, &[]).unwrap();
+                assert_eq!(by_query.to_values(), db.read(sql, &[]).unwrap().to_values());
+                by_query
+            });
+            found.join().unwrap()
+        })
+    };
+    let like = "SELECT count(*) FROM t WHERE label LIKE 'A%'";
+    assert_eq!(one(&db.query(like, &[]).unwrap()), Value::from(1));
+    for (value, found) in [("ON", 0), ("OFF", 1), ("1", 0), ("no", 1), ("yes", 0)] {
+        db.execute(&format!("PRAGMA case_sensitive_like = {value}"), &[])
+            .unwrap();
+        assert_eq!(one(&read(like)), Value::from(found), "{value}");
+        assert_eq!(one(&db.query(like, &[]).unwrap()), Value::from(found));
+        let block = db.read_transaction(|tx| tx.query(like, &[])).unwrap();
+        assert_eq!(one(&block), Value::from(found), "{value}");
+    }
+    for (name, value) in [("reverse_unordered_selects", 1), ("trusted_schema", 0)] {
+        let ask = format!("SELECT * FROM pragma_{name}");
+        db.execute_batch(&format!("PRAGMA {name} = {value}"))
+            .unwrap();
+        assert_eq!(one(&read(&ask)), Value::from(value), "{name}");
+        db.execute_batch(&format!("PRAGMA {name} = {}", 1 - value))
+            .unwrap();
+        assert_eq!(one(&read(&ask)), Value::from(1 - value), "{name}");
+    }
+    // the names of a result's columns
+    let names = || read("SELECT label FROM t").columns.to_vec();
+    assert_eq!(names(), ["label"]);
+    db.execute_batch("PRAGMA short_column_names = OFF; PRAGMA full_column_names = ON")
+        .unwrap();
+    assert_eq!(names(), ["t.label"]);
+    db.execute_batch("PRAGMA short_column_names = ON; PRAGMA full_column_names = OFF")
+        .unwrap();
+    assert_eq!(names(), ["label"]);
+}
+
+#[test]
 fn pragmas_that_break_the_one_writer_are_refused() {
     let file = TempFile::new("pragma-refused");
     let db = Database::open(&file.0).unwrap();
@@ -1565,4 +1612,38 @@ fn the_cache_survives_giving_the_capture_up() {
     assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
     let s = db.cache_stats();
     assert_eq!((s.misses, s.entries), (1, 1), "{s:?}");
+}
+
+#[test]
+fn a_setting_applied_by_an_interrupted_statement_still_reaches_the_readers() {
+    let file = TempFile::new("pragma-interrupted");
+    let stop = Arc::new(AtomicBool::new(false));
+    let asked = stop.clone();
+    let mut options = Options::default();
+    options.progress = Some(Progress {
+        every: 1,
+        check: Arc::new(move || asked.load(Ordering::Relaxed)),
+    });
+    let db = Database::open_with(&file.0, options).unwrap();
+    db.execute_batch("CREATE TABLE t(label TEXT); INSERT INTO t VALUES ('apple')")
+        .unwrap();
+    // SQLite applies this one while it prepares, so the stop comes after it
+    stop.store(true, Ordering::Relaxed);
+    let ran = db.execute("PRAGMA case_sensitive_like = ON", &[]);
+    stop.store(false, Ordering::Relaxed);
+    let like = "SELECT count(*) FROM t WHERE label LIKE 'A%'";
+    assert_eq!(
+        one(&db.query(like, &[]).unwrap()),
+        Value::from(0),
+        "{ran:?}"
+    );
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            assert_eq!(
+                one(&db.query(like, &[]).unwrap()),
+                Value::from(0),
+                "{ran:?}"
+            )
+        });
+    });
 }

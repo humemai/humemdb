@@ -1375,7 +1375,7 @@ own.close()
 ```
 
 ```text
-recall@10: RECALL_OUTPUT
+recall@10: 1.0
 ```
 
 Measured on 100,000 vectors of two real sets, recall@10 of 100 queries by cosine, against an exact search of the float32 vectors: OpenAI `text-embedding-3-large` (1536 numbers, from DBpedia) and Cohere Wikipedia (768 numbers). "Exact" compares every row; "index" is a vector index with the default settings. The file sizes are after `VACUUM`.

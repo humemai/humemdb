@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use humemdb_vector_form::VectorType;
+use humemdb_vector_form::{GraphSettings, VectorType};
 
 /// What the database says about its tables, read by the caller.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -380,9 +380,8 @@ pub struct Recorded {
     /// The type of the vectors of a vector index, which the index itself keeps and not the record: whoever reads the record asks
     /// it of `humemdb_vector::vector_type`.
     pub vector_type: VectorType,
-    /// Search code width from `humemdb_vector::quantization_bits`, kept by the index itself.
-    /// A legacy vector index with no recorded width uses 8 bits per dimension.
-    pub quantization_bits: Option<u8>,
+    /// From `humemdb_vector::graph_settings`, kept by the index itself.
+    pub graph: Option<GraphSettings>,
 }
 
 /// How a value is stored in a vector column.
@@ -508,8 +507,8 @@ pub struct SearchIndex {
     /// `trigram`, or what an older index has), read from the record. `None` for a vector index
     /// and for an index the mapping declares, whose table the record does not describe.
     pub tokenizer: Option<String>,
-    /// Bits per dimension of a vector index's search codes. `None` for full-text indexes.
-    pub quantization_bits: Option<u8>,
+    /// How a vector index's graph is made. `None` for full-text indexes.
+    pub graph: Option<GraphSettings>,
 }
 
 /// What inference reports so that a person can check it.
@@ -1132,8 +1131,7 @@ impl Mapping {
                 key_table,
                 columns,
                 tokenizer: r.tokenizer.clone(),
-                quantization_bits: matches!(kind, SearchKind::Vector(_))
-                    .then_some(r.quantization_bits.unwrap_or(8)),
+                graph: matches!(kind, SearchKind::Vector(_)).then(|| r.graph.unwrap_or_default()),
             });
         }
         for r in rows
@@ -1301,10 +1299,24 @@ impl Mapping {
             let dimensions = r
                 .dimensions
                 .map_or(String::new(), |d| format!(", dimensions = {d}"));
-            let quantization = match r.quantization_bits {
-                None | Some(8) => String::new(),
-                Some(bits) => format!(", quantization_bits = {bits}"),
-            };
+            let (graph, default) = (r.graph.unwrap_or_default(), GraphSettings::default());
+            let settings: String = [
+                (
+                    "quantization_bits",
+                    u16::from(graph.quantization_bits),
+                    u16::from(default.quantization_bits),
+                ),
+                ("max_degree", graph.max_degree, default.max_degree),
+                (
+                    "build_list_size",
+                    graph.build_list_size,
+                    default.build_list_size,
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, value, default)| value != default)
+            .map(|(option, value, _)| format!(", {option} = {value}"))
+            .collect();
             let vector_type = match r.vector_type {
                 VectorType::Float32 => String::new(),
                 t => format!(", type = '{}'", t.name()),
@@ -1320,7 +1332,7 @@ impl Mapping {
                 }
             };
             format!(
-                "CREATE VECTOR INDEX {} ON {}({}) WITH (metric = '{metric}'{dimensions}{vector_type}{quantization})",
+                "CREATE VECTOR INDEX {} ON {}({}) WITH (metric = '{metric}'{dimensions}{vector_type}{settings})",
                 name(&r.name),
                 name(&r.table),
                 name(column)

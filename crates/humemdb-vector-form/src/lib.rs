@@ -9,6 +9,7 @@
 //! The form of `float16` is libSQL's. Its length is odd, so no blob can be read as the other type.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use half::f16;
 use half::slice::HalfFloatSliceExt;
@@ -21,6 +22,44 @@ pub const FORMS: &str = "a vector blob is 4 bytes for each number (float32), or 
 
 /// The largest dimension accepted by a vector index.
 pub const MAX_VECTOR_DIMENSIONS: usize = 4096;
+
+/// How the graph of a vector index is made, from `CREATE VECTOR INDEX` on. The index keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GraphSettings {
+    /// bits for each number of the codes that the graph walks: 1, 2, 4, or 8 for MinMax codes, 32 for the float32 numbers
+    /// themselves
+    pub quantization_bits: u8,
+    /// the most links a vector holds
+    pub max_degree: u16,
+    /// the length of the search list while a vector is inserted
+    pub build_list_size: u16,
+}
+
+impl GraphSettings {
+    /// The widths that `quantization_bits` takes.
+    pub const QUANTIZATION_BITS: [u8; 5] = [1, 2, 4, 8, 32];
+    /// The values that `max_degree` takes.
+    pub const MAX_DEGREES: RangeInclusive<u16> = 8..=512;
+    /// The values that `build_list_size` takes.
+    pub const BUILD_LIST_SIZES: RangeInclusive<u16> = 8..=4096;
+
+    /// Whether every setting has a value it takes.
+    pub fn is_valid(&self) -> bool {
+        Self::QUANTIZATION_BITS.contains(&self.quantization_bits)
+            && Self::MAX_DEGREES.contains(&self.max_degree)
+            && Self::BUILD_LIST_SIZES.contains(&self.build_list_size)
+    }
+}
+
+impl Default for GraphSettings {
+    fn default() -> Self {
+        Self {
+            quantization_bits: 8,
+            max_degree: 32,
+            build_list_size: 64,
+        }
+    }
+}
 
 /// Read a SQL column declaration `vector(N)` or `halfvec(N)`, case-insensitively.
 /// Only decimal dimensions in 1..=4096 are valid. Other types and malformed

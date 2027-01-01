@@ -7,7 +7,7 @@ fn each_index_spelling_inherits_an_empty_columns_precision_and_dimensions() {
         ("vector", "vector_cosine_ops", 12),
         ("halfvec", "halfvec_cosine_ops", 7),
     ] {
-        for bits in [1, 2, 4, 8] {
+        for bits in [1, 2, 4, 8, 32] {
             for syntax in ["sql", "pg", "cypher"] {
                 let db = Database::open_in_memory().unwrap();
                 db.execute(
@@ -80,6 +80,13 @@ fn precision_conflicts_and_invalid_widths_fail_before_index_creation() {
         "quantization_bits = 3",
         "quantization_bits = '8'",
         "quantization_bits = 1, quantization_bits = 4",
+        "max_degree = 7",
+        "max_degree = 513",
+        "max_degree = '32'",
+        "max_degree = 32, max_degree = 32",
+        "build_list_size = 7",
+        "build_list_size = 4097",
+        "build_list_size = 64, build_list_size = 64",
     ] {
         let sql = format!("CREATE VECTOR INDEX v ON docs(embedding) WITH ({clause})");
         assert!(db.execute(&sql, &[]).is_err(), "{sql}");
@@ -92,4 +99,85 @@ fn precision_conflicts_and_invalid_widths_fail_before_index_creation() {
         .is_err()
     );
     db.execute("CREATE INDEX v ON docs USING ivfflat (embedding halfvec_l2_ops) WITH (quantization_bits = 4)", &[]).unwrap();
+}
+
+#[test]
+fn every_spelling_keeps_the_graph_settings_and_a_reopen_has_them() {
+    for syntax in ["sql", "pg", "cypher"] {
+        let path =
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("settings-{syntax}.db"));
+        let _ = std::fs::remove_file(&path);
+        let db = Database::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE docs(id INTEGER PRIMARY KEY, embedding vector(3))")
+            .unwrap();
+        match syntax {
+            "sql" => db.execute("CREATE VECTOR INDEX docs_v ON docs(embedding) WITH (max_degree = 64, build_list_size = 200)", &[]).map(drop),
+            "pg" => db.execute("CREATE INDEX docs_v ON docs USING hnsw (embedding vector_cosine_ops) WITH (max_degree = 64, build_list_size = 200)", &[]).map(drop),
+            _ => db.cypher("CREATE VECTOR INDEX docs_v IF NOT EXISTS FOR (d:docs) ON d.embedding OPTIONS {indexConfig: {`vector.max_degree`: 64, `vector.build_list_size`: 200}}", &[]).map(drop),
+        }
+        .unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        let held = db
+            .query("SELECT v FROM humemdb_vector_docs_v_meta WHERE k IN ('max_degree', 'build_list_size') ORDER BY k", &[])
+            .unwrap()
+            .to_values();
+        assert_eq!(
+            held,
+            vec![vec![Value::from(200)], vec![Value::from(64)]],
+            "{syntax}"
+        );
+        // the same settings, or none, are no conflict; others are
+        for same in [
+            "",
+            " WITH (max_degree = 64)",
+            " WITH (build_list_size = 200)",
+        ] {
+            db.execute(
+                &format!("CREATE VECTOR INDEX IF NOT EXISTS docs_v ON docs(embedding){same}"),
+                &[],
+            )
+            .unwrap();
+        }
+        db.cypher("CREATE VECTOR INDEX docs_v IF NOT EXISTS FOR (d:docs) ON d.embedding OPTIONS {indexConfig: {`vector.max_degree`: 64}}", &[]).unwrap();
+        for option in ["max_degree", "build_list_size"] {
+            let sql = format!(
+                "CREATE VECTOR INDEX IF NOT EXISTS docs_v ON docs(embedding) WITH ({option} = 100)"
+            );
+            let err = db.execute(&sql, &[]).unwrap_err();
+            assert!(err.to_string().contains(option), "{err}");
+            let cypher = format!(
+                "CREATE VECTOR INDEX docs_v IF NOT EXISTS FOR (d:docs) ON d.embedding OPTIONS {{indexConfig: {{`vector.{option}`: 100}}}}"
+            );
+            let err = db.cypher(&cypher, &[]).unwrap_err();
+            assert!(err.to_string().contains(option), "{err}");
+        }
+        drop(db);
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[test]
+fn the_statements_that_make_a_broken_index_again_keep_its_settings() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings-broken.db");
+    let _ = std::fs::remove_file(&path);
+    let db = Database::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE docs(id INTEGER PRIMARY KEY, embedding vector(3))")
+        .unwrap();
+    db.execute("CREATE VECTOR INDEX docs_v ON docs(embedding) WITH (quantization_bits = 32, max_degree = 64, build_list_size = 200)", &[]).unwrap();
+    db.execute("DROP TRIGGER humemdb_vector_docs_v_insert", &[])
+        .unwrap();
+    let err = db
+        .execute(
+            "CREATE VECTOR INDEX IF NOT EXISTS docs_v ON docs(embedding)",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("quantization_bits = 32, max_degree = 64, build_list_size = 200)"),
+        "{err}"
+    );
+    drop(db);
+    std::fs::remove_file(&path).unwrap();
 }

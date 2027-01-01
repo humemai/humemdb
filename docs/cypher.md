@@ -1135,7 +1135,9 @@ sized.close()
 
 The result is `blob` and `7`. HumemDB stores a sized column with SQLite BLOB affinity and a check on the packed values. For SQL writes, bind a packed blob or convert a JSON array with `vector_from_json(x)` for float32 or `vector16(x)` for float16. A plain string fails the check. JSON Lines imports use the declared precision automatically. Existing tables are never converted on open. The plain `BLOB` form below remains available.
 
-The index has a separate setting for the MinMax codes used during search. It defaults to 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
+The index has a separate setting for the codes that a search walks. It defaults to MinMax codes of 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. At 32 (from 0.12.0) there are no codes: the graph holds and walks the vectors as float32 numbers, also over a `halfvec` column. Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
+
+The index holds one code for each vector in memory, and a copy of it in the file: `4 * N` bytes for `N` dimensions at 32 bits, and `N + 20` bytes at 8. Each vector also holds its links there, at most 132 bytes by default. For 1 million vectors of 768 dimensions that is about 3.2 GB of memory at 32 bits and 0.9 GB at 8.
 
 | Index declaration | Example of the width option |
 |---|---|
@@ -1143,6 +1145,42 @@ The index has a separate setting for the MinMax codes used during search. It def
 | Cypher `CREATE VECTOR INDEX` | ``OPTIONS {indexConfig: {`vector.quantization.bits`: 4}}`` |
 
 These width settings are HumemDB extensions. Unsupported quantization options now raise an error, including Neo4j's `vector.quantization.type`. A 1-bit MinMax code uses each vector's own range.
+
+### Graph settings
+
+From 0.12.0, two more settings shape the graph of a vector index. The index keeps them, later inserts use them, and changing one requires recreating the index.
+
+| SQL and pgvector spelling | Cypher `indexConfig` | Default | Values |
+|---|---|---|---|
+| `max_degree` | `vector.max_degree` | 32 | 8 to 512: the most links a vector holds. A prune aims for 7/8 of it, 28 of 32 |
+| `build_list_size` | `vector.build_list_size` | 64 | 8 to 4096: the candidates that an insert looks at, as `ef_construction` of HNSW |
+
+More links and a longer list can find more of the right rows, and take more time to build. A link takes 4 bytes a vector, and room for `max_degree` of them is held for each.
+
+```python
+shaped = humemdb.connect(":memory:")
+shaped.executescript(
+    """
+    CREATE TABLE docs(id INTEGER PRIMARY KEY, embedding vector(3));
+    CREATE VECTOR INDEX docs_v ON docs(embedding)
+        WITH (quantization_bits = 32, max_degree = 64, build_list_size = 200);
+    INSERT INTO docs VALUES (1, vector_from_json('[0.1, 0.9, 0.0]'));
+    """
+)
+print(shaped.execute("SELECT name, v FROM (SELECT k AS name, v FROM humemdb_vector_docs_v_meta) "
+                     "WHERE name IN ('bits', 'max_degree', 'build_list_size') ORDER BY name").fetchall())
+shaped.cypher(
+    "CREATE VECTOR INDEX docs_w IF NOT EXISTS FOR (d:docs) ON d.embedding "
+    "OPTIONS {indexConfig: {`vector.max_degree`: 16, `vector.build_list_size`: 100}}"
+)
+shaped.close()
+```
+
+```text
+[('bits', 32), ('build_list_size', 200), ('max_degree', 64)]
+```
+
+An index of 32 bits, or with another `max_degree` or `build_list_size` than the default, cannot be read by 0.11.0 or older, which also refuses writes to its table: drop it before you go back.
 
 ### Search list
 
@@ -1653,7 +1691,7 @@ misuse: `::halfvec` is not supported: drop the cast, or write `::vector`, since 
 - PostgreSQL's `::type` cast of a value that is not a vector (`created::date`, `id::text`) is not read: HumemDB's SQL is SQLite's, which has no such cast. A statement that fails on it is refused with the SQLite form: `date(x)`, `datetime(x)`, `CAST(x AS INTEGER)`, `CAST(x AS REAL)` or `CAST(x AS TEXT)` (#618).
 - The operators have no precedence of their own: the statement is rewritten before SQLite reads it, so each operand is one name, parameter, literal, function call, or parenthesised expression. An operand beside `+`, `-`, `*`, `/`, `||`, or beside another distance operator (`a <=> b <=> c`) is refused with the fix: wrap it in parentheses. A distance compares like a number: `WHERE a <=> ? < 0.5`.
 - One difference from pgvector: the cosine distance of a zero vector is 1 here (pgvector gives NaN), so a zero vector ranks as far from every query without breaking the sort. A vector of the wrong length is an error in both.
-- pgvector's index statement is read as `CREATE VECTOR INDEX` (#617): `CREATE INDEX [IF NOT EXISTS] name ON table USING hnsw (embedding vector_cosine_ops)`, or `USING ivfflat`, or `vector_l2_ops`. SQLite's `CREATE INDEX` has no `USING`, so no SQLite statement changes its answer. The method word is an alias: it chooses no algorithm, and the index is HumemDB's own, a DiskANN graph in tables named `humemdb_vector_<name>_...`, never `hnsw`. The operator class sets the metric: `vector_cosine_ops` is `'cosine'` and `vector_l2_ops` is `'l2'`. Use `halfvec_cosine_ops` and `halfvec_l2_ops` for float16. The [code width](#vector-storage-and-index-codes) is the only supported `WITH` option. A `WITH (m = 16, ef_construction = 64)` or `WITH (lists = 100)` list is refused with the fix (drop the `WITH` clause: HumemDB picks its own parameters), never ignored. `vector_ip_ops` is refused too, since no index ranks by the inner product (`<#>` runs as an exact scan), as is any other operator class or method word.
+- pgvector's index statement is read as `CREATE VECTOR INDEX` (#617): `CREATE INDEX [IF NOT EXISTS] name ON table USING hnsw (embedding vector_cosine_ops)`, or `USING ivfflat`, or `vector_l2_ops`. SQLite's `CREATE INDEX` has no `USING`, so no SQLite statement changes its answer. The method word is an alias: it chooses no algorithm, and the index is HumemDB's own, a DiskANN graph in tables named `humemdb_vector_<name>_...`, never `hnsw`. The operator class sets the metric: `vector_cosine_ops` is `'cosine'` and `vector_l2_ops` is `'l2'`. Use `halfvec_cosine_ops` and `halfvec_l2_ops` for float16. The [code width](#vector-storage-and-index-codes) and the [graph settings](#graph-settings) are the only supported `WITH` options. A `WITH (m = 16, ef_construction = 64)` or `WITH (lists = 100)` list is refused with the fix (drop the `WITH` clause: HumemDB picks its own parameters), never ignored. `vector_ip_ops` is refused too, since no index ranks by the inner product (`<#>` runs as an exact scan), as is any other operator class or method word.
 
 What the index changes and what it does not:
 

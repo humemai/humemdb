@@ -30,18 +30,18 @@ use diskann_quantization::distances;
 use diskann_quantization::minmax::{Data, DataMutRef, DataRef, MinMaxQuantizer};
 use diskann_quantization::num::Positive;
 use diskann_utils::Reborrow;
-use diskann_vector::DistanceFunction;
-use diskann_vector::distance::Metric;
+use diskann_vector::distance::{Distance, Metric};
+use diskann_vector::{DistanceFunction, UnalignedSlice};
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{Mutex, RawRwLock, RwLock};
 
 use crate::store::{Changes, Node, SLOTS, START, Slots, Store, View};
 
-/// Links per node that the prune aims for, and the most a node holds (the values of the library's stream example).
-pub(crate) const DEGREE: usize = 28;
-pub(crate) const MAX_DEGREE: usize = 32;
-/// Length of the search list while a row is inserted.
-const BUILD_LIST: usize = 64;
+/// The links per node that the prune aims for, of the `max_degree` a node holds: 28 of 32 (the values of the library's stream
+/// example).
+fn pruned_degree(max_degree: usize) -> usize {
+    max_degree * 7 / 8
+}
 const ALPHA: f32 = 1.2;
 /// The share of a vector's own range that its codes span: all of it.
 const GRID_SCALE: f32 = 1.0;
@@ -82,20 +82,29 @@ pub(crate) fn prepare(mut v: Vec<f32>, cosine: bool) -> Vec<f32> {
     v
 }
 
-/// Bits per dimension of the graph's MinMax codes. Each code also holds its own range and
-/// compensation terms. The original vectors still determine the reported distances.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CodeBits {
+/// What the graph walks for each vector, of the width that `quantization_bits` names: a MinMax code of 1, 2, 4, or 8 bits for
+/// each number, which also holds its own range and compensation terms, or, at 32, the float32 numbers themselves. The original
+/// vectors still determine the reported distances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodeBits {
     One = 1,
     Two = 2,
     Four = 4,
-    #[default]
     Eight = 8,
+    Full = 32,
 }
 
 impl CodeBits {
-    pub const fn get(self) -> u8 {
-        self as u8
+    pub(crate) fn from_width(bits: u8) -> Option<Self> {
+        match bits {
+            1 => Some(Self::One),
+            2 => Some(Self::Two),
+            4 => Some(Self::Four),
+            8 => Some(Self::Eight),
+            // the library's distances read the numbers as they lie in memory, and the file holds them little-endian
+            32 if cfg!(target_endian = "little") => Some(Self::Full),
+            _ => None,
+        }
     }
 
     pub(crate) fn code_bytes(self, dim: usize) -> usize {
@@ -104,11 +113,13 @@ impl CodeBits {
             Self::Two => Data::<2>::canonical_bytes(dim),
             Self::Four => Data::<4>::canonical_bytes(dim),
             Self::Eight => Data::<8>::canonical_bytes(dim),
+            Self::Full => dim * size_of::<f32>(),
         }
     }
 }
 
-/// MinMax codes, each with a range of its own, and the distance between them. Nothing is trained: a row of any size is coded as
+/// The codes of the rows and the distance between them: MinMax codes, each with a range of its own, or the numbers themselves,
+/// which are kept as they are, with nothing of the `center` and `scale` below. Nothing is trained: a row of any size is coded as
 /// well as the first. The codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
 /// products, which keep little of the difference between rows that are far from zero and close to each other. And they are of it times
 /// `scale`, which makes the usual distance 1: the library tells no numbers apart that are within 1e-8, and its products must not
@@ -127,6 +138,8 @@ pub(crate) struct Coder {
     scale: f64,
     /// what a zero vector is coded as
     nowhere: Vec<f32>,
+    /// the library's squared l2 distance of two codes of [`CodeBits::Full`]
+    full: Distance<f32, f32>,
 }
 
 impl Coder {
@@ -160,6 +173,7 @@ impl Coder {
             center,
             scale,
             nowhere,
+            full: Distance::new(Metric::L2, Some(dim)),
         })
     }
 
@@ -181,19 +195,23 @@ impl Coder {
         } else {
             v
         };
-        let v: Vec<f32> = v
-            .iter()
-            .zip(&self.center)
-            .map(|(x, c)| {
-                let x = (f64::from(*x) - f64::from(*c)) * self.scale;
-                x.clamp(-LARGEST, LARGEST) as f32
-            })
-            .collect();
+        // what a narrower code is made of
+        let moved = || -> Vec<f32> {
+            v.iter()
+                .zip(&self.center)
+                .map(|(x, c)| {
+                    let x = (f64::from(*x) - f64::from(*c)) * self.scale;
+                    x.clamp(-LARGEST, LARGEST) as f32
+                })
+                .collect()
+        };
         match self.bits {
-            CodeBits::One => self.compress::<1>(&v),
-            CodeBits::Two => self.compress::<2>(&v),
-            CodeBits::Four => self.compress::<4>(&v),
-            CodeBits::Eight => self.compress::<8>(&v),
+            CodeBits::One => self.compress::<1>(&moved()),
+            CodeBits::Two => self.compress::<2>(&moved()),
+            CodeBits::Four => self.compress::<4>(&moved()),
+            CodeBits::Eight => self.compress::<8>(&moved()),
+            // the code is the vector itself, with nothing taken off it or clipped
+            CodeBits::Full => Ok(v.iter().flat_map(|x| x.to_le_bytes()).collect()),
         }
     }
 
@@ -210,6 +228,16 @@ impl Coder {
     /// The library's `MinMaxL2Squared`, but for one thing: that uses the instructions of the CPU that the program is compiled for,
     /// which is any x86-64 for a wheel, and this those of the CPU it runs on.
     fn distance(&self, x: &[u8], y: &[u8]) -> Option<f32> {
+        if self.bits == CodeBits::Full {
+            let bytes = self.bits.code_bytes(self.dim);
+            if x.len() != bytes || y.len() != bytes {
+                return None;
+            }
+            // SAFETY: each slice holds `dim` numbers of 4 bytes, which need not be aligned, and any bytes are a number
+            let [x, y] =
+                [x, y].map(|c| unsafe { UnalignedSlice::new(c.as_ptr().cast(), self.dim) });
+            return Some(self.full.call_unaligned(x, y));
+        }
         // The SIMD targets are implemented for concrete widths.
         macro_rules! product {
             ($bits:literal) => {{
@@ -225,6 +253,7 @@ impl Coder {
             CodeBits::Two => product!(2),
             CodeBits::Four => product!(4),
             CodeBits::Eight => product!(8),
+            CodeBits::Full => return None,
         };
         let product = (x.a * y.a) * product + x.n * y.b + y.n * x.b + (x.b * y.b) * self.dim as f32;
         Some(-2.0 * product + x.norm_squared + y.norm_squared)
@@ -361,10 +390,11 @@ impl Provider {
 
     /// Appends what fits, never a neighbor twice. In one step for threads that append to the same slot.
     fn append(&self, slot: u32, neighbors: &[u32]) {
+        let most = self.base.max_degree();
         let add = |list: &mut Vec<u32>| {
             let before = list.len();
             for &n in neighbors {
-                if list.len() < MAX_DEGREE && !list.contains(&n) {
+                if list.len() < most && !list.contains(&n) {
                     list.push(n);
                 }
             }
@@ -475,7 +505,7 @@ impl<'a> Search<'a> {
         Self {
             p,
             query,
-            list: Vec::with_capacity(MAX_DEGREE),
+            list: Vec::with_capacity(p.base.max_degree()),
         }
     }
 
@@ -790,10 +820,11 @@ fn index(
 ) -> ANNResult<DiskANNIndex<Provider>> {
     use graph::config::{Builder, MaxDegree};
     let metric = Metric::L2;
+    let max_degree = base.max_degree();
     let mut config = Builder::new(
-        DEGREE,
-        MaxDegree::new(MAX_DEGREE),
-        BUILD_LIST,
+        pruned_degree(max_degree),
+        MaxDegree::new(max_degree),
+        base.build_list_size(),
         metric.into(),
     );
     config.alpha(ALPHA);
@@ -923,19 +954,26 @@ impl Drop for StopsOnPanic<'_> {
 /// Which slots a walk from the start point reaches.
 struct Reached<'a> {
     built: &'a [Mutex<Vec<u32>>],
+    /// the most links a list holds
+    max_degree: usize,
     seen: Vec<bool>,
     todo: Vec<u32>,
 }
 
 impl<'a> Reached<'a> {
-    fn new(built: &'a [Mutex<Vec<u32>>]) -> ANNResult<Self> {
+    fn new(built: &'a [Mutex<Vec<u32>>], max_degree: usize) -> ANNResult<Self> {
         let mut seen = Vec::new();
         seen.try_reserve_exact(built.len()).map_err(err)?;
         seen.resize(built.len(), false);
         // a slot is put on the list once, when it is first seen
         let mut todo = Vec::new();
         todo.try_reserve_exact(built.len()).map_err(err)?;
-        let mut reached = Self { built, seen, todo };
+        let mut reached = Self {
+            built,
+            max_degree,
+            seen,
+            todo,
+        };
         reached.from(START);
         Ok(reached)
     }
@@ -978,7 +1016,7 @@ impl<'a> Reached<'a> {
     /// so that a walk to its place finds it. No link is taken away, so nothing that was reached is lost.
     fn link_the_lost(&mut self) -> ANNResult<()> {
         let room = |reached: &Self, slot: u32| {
-            reached.holds(slot) && reached.built[slot as usize].lock().len() < MAX_DEGREE
+            reached.holds(slot) && reached.built[slot as usize].lock().len() < reached.max_degree
         };
         let mut next = 0;
         for slot in self.lost()? {
@@ -1069,12 +1107,13 @@ pub(crate) fn build(
         changes: &Changes::default(),
     }
     .end();
+    let max_degree = base.max_degree();
     // every list at its full size now, so that no list grows while the threads run
     let mut built = Vec::new();
     built.try_reserve_exact(end as usize).map_err(err)?;
     for _ in 0..end {
         let mut links = Vec::new();
-        links.try_reserve_exact(MAX_DEGREE).map_err(err)?;
+        links.try_reserve_exact(max_degree).map_err(err)?;
         built.push(Mutex::new(links));
     }
     let threads = threads.clamp(1, MOST_THREADS);
@@ -1097,7 +1136,7 @@ pub(crate) fn build(
     // links to it would never be found: it is inserted again.
     for _ in 0..REPAIRS {
         let built = index.provider().built.as_deref().unwrap_or_default();
-        let lost = Reached::new(built)?.lost()?;
+        let lost = Reached::new(built, max_degree)?.lost()?;
         if lost.is_empty() {
             break;
         }
@@ -1107,7 +1146,7 @@ pub(crate) fn build(
     }
     // what the inserts did not mend is linked by hand
     let built = index.provider_mut().built.take().unwrap_or_default();
-    Reached::new(&built)?.link_the_lost()?;
+    Reached::new(&built, max_degree)?.link_the_lost()?;
     drop(index);
     let mut store = store.write();
     for (slot, links) in (0..).zip(built) {
@@ -1279,6 +1318,8 @@ pub(crate) fn search(
 
 #[cfg(test)]
 mod tests {
+    use humemdb_vector_form::GraphSettings;
+
     use super::*;
 
     #[test]
@@ -1357,6 +1398,7 @@ mod tests {
                             CodeBits::Two => evaluate!(2),
                             CodeBits::Four => evaluate!(4),
                             CodeBits::Eight => evaluate!(8),
+                            CodeBits::Full => unreachable!("no MinMax code"),
                         };
                         assert_eq!(coder.distance(x, y), library.ok(), "{bits:?}, {dim}");
                     }
@@ -1416,7 +1458,7 @@ mod tests {
         let coder = Arc::new(Coder::new(2, false, vec![0.0; 2], 1.0, CodeBits::Eight).unwrap());
         let store = Arc::new(RwLock::new(Store::new(
             CodeBits::Eight.code_bytes(2),
-            MAX_DEGREE,
+            GraphSettings::default(),
         )));
         let mut changes = Changes::default();
         let code = coder.encode(&[1.0, 2.0]).unwrap();
@@ -1462,9 +1504,12 @@ mod tests {
         // 1 and 2 hang on the start; 3 to 5 point at each other and at 1, and nothing points at them; 6 is alone
         let lists: [&[u32]; 7] = [&[1], &[2], &[], &[1, 4], &[5], &[3], &[]];
         let built: Vec<_> = lists.iter().map(|l| Mutex::new(l.to_vec())).collect();
-        assert_eq!(Reached::new(&built).unwrap().lost().unwrap(), [3, 4, 5, 6]);
-        Reached::new(&built).unwrap().link_the_lost().unwrap();
-        assert!(Reached::new(&built).unwrap().lost().unwrap().is_empty());
+        assert_eq!(
+            Reached::new(&built, 32).unwrap().lost().unwrap(),
+            [3, 4, 5, 6]
+        );
+        Reached::new(&built, 32).unwrap().link_the_lost().unwrap();
+        assert!(Reached::new(&built, 32).unwrap().lost().unwrap().is_empty());
         // from its own neighbor
         assert_eq!(*built[1].lock(), [2, 3]);
     }

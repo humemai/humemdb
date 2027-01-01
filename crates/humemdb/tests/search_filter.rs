@@ -657,7 +657,7 @@ fn range_mapping() -> humemdb_cypher::mapping::Mapping {
         kind: SearchKind::Vector(Similarity::Cosine),
         table: "memory".into(),
         search_table: "mem_vec".into(),
-        quantization_bits: Some(8),
+        graph: Some(Default::default()),
         key_table: None,
         columns: vec!["embedding".into()],
         tokenizer: None,

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use humemdb_vector_form::{self as form, VectorType};
+use humemdb_vector_form::{self as form, GraphSettings, VectorType};
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use rusqlite::types::ValueRef;
 use rusqlite::{
@@ -28,7 +28,7 @@ use rusqlite::{
 
 use super::write::listen;
 use super::{Metric, Session, Tuning, Used, check_name, fail, quoted};
-use crate::graph::{self, CodeBits, Coder, MAX_DEGREE, prepare};
+use crate::graph::{self, CodeBits, Coder, prepare};
 use crate::store::{Changes, History, Node, SLOTS, START, Stamp, Store, View};
 
 /// The graph starts at this many vectors that are clearly apart, see [`apart_from_all`].
@@ -43,9 +43,17 @@ const KEPT: i64 = 10_000;
 const PREFIX: &str = "humemdb_vector_";
 /// Versions 2 and 3 use 8-bit codes for float32 and float16 respectively.
 /// Version 4 requires an explicit vector type and a narrower code width.
-pub(super) fn format_of(vectors: VectorType, bits: CodeBits) -> i64 {
-    if bits != CodeBits::Eight {
+/// Version 5 is an index of float32 codes, or of another `max_degree` or `build_list_size` than the default.
+pub(super) fn format_of(vectors: VectorType, graph: GraphSettings) -> i64 {
+    let default = GraphSettings::default();
+    if graph.quantization_bits == 32
+        || graph.max_degree != default.max_degree
+        || graph.build_list_size != default.build_list_size
+    {
         return NEWEST;
+    }
+    if graph.quantization_bits != default.quantization_bits {
+        return NARROW;
     }
     match vectors {
         VectorType::Float32 => OLDEST,
@@ -55,14 +63,25 @@ pub(super) fn format_of(vectors: VectorType, bits: CodeBits) -> i64 {
 const OLDEST: i64 = 2;
 const FLOAT16: i64 = 3;
 // Older readers must reject packed codes even where the byte count happens to match.
-const NEWEST: i64 = 4;
+const NARROW: i64 = 4;
+// Older readers would walk float32 codes as MinMax ones, or write lists and rows with the default settings.
+const NEWEST: i64 = 5;
 
-fn bits_for(format: i64, bits: Option<u8>) -> Option<CodeBits> {
-    match (format, bits) {
-        (OLDEST | FLOAT16, None) => Some(CodeBits::Eight),
-        (NEWEST, Some(bits)) if bits != 8 => CodeBits::try_from(bits).ok(),
-        _ => None,
-    }
+/// The settings that a `meta` table writes down, each only where it is not the default; [`format_of`] checks them against the
+/// format. `None` where a value is none that a setting takes.
+fn settings_of(
+    bits: Option<i64>,
+    max_degree: Option<i64>,
+    build_list_size: Option<i64>,
+) -> Option<GraphSettings> {
+    let default = GraphSettings::default();
+    let graph = GraphSettings {
+        quantization_bits: bits.map_or(Some(default.quantization_bits), |v| v.try_into().ok())?,
+        max_degree: max_degree.map_or(Some(default.max_degree), |v| v.try_into().ok())?,
+        build_list_size: build_list_size
+            .map_or(Some(default.build_list_size), |v| v.try_into().ok())?,
+    };
+    graph.is_valid().then_some(graph)
 }
 /// The slots that are looked at for each written row, for a row that the table no longer has, see [`sweep`].
 const SWEEP: u32 = 8;
@@ -85,6 +104,7 @@ pub(super) struct Meta {
     pub(super) metric: Metric,
     /// that of the vectors in the column; a format 2 index that says nothing is one of float32
     vector_type: VectorType,
+    pub(super) graph: GraphSettings,
     bits: CodeBits,
 }
 
@@ -101,13 +121,13 @@ impl Meta {
             }
         };
         let mut q = conn
-            .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'keys', 'keyed', 'dimensions', 'metric', 'type', 'format', 'bits')"))
+            .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'keys', 'keyed', 'dimensions', 'metric', 'type', 'format', 'bits', 'max_degree', 'build_list_size')"))
             .map_err(missing)?;
         let mut rows = q.query([])?;
         let (mut table, mut column, mut key, mut dimensions, mut metric) =
             (None, None, None, 0i64, None);
         let mut format = 0i64;
-        let mut bits = None;
+        let (mut bits, mut max_degree, mut build_list_size) = (None, None, None);
         let (mut keys, mut keyed) = (None, None);
         let mut vector_type = None;
         // a statement that was prepared before the table went finds that out here
@@ -115,6 +135,8 @@ impl Meta {
             match r.get::<_, String>(0)?.as_str() {
                 "format" => format = r.get(1)?,
                 "bits" => bits = Some(r.get(1)?),
+                "max_degree" => max_degree = Some(r.get(1)?),
+                "build_list_size" => build_list_size = Some(r.get(1)?),
                 "table" => table = Some(r.get::<_, String>(1)?),
                 "column" => column = Some(r.get::<_, String>(1)?),
                 "key" => key = Some(r.get::<_, String>(1)?),
@@ -148,7 +170,8 @@ impl Meta {
             key,
             usize::try_from(dimensions),
             metric.zip(vector_type),
-            bits_for(format, bits),
+            settings_of(bits, max_degree, build_list_size)
+                .and_then(|g| Some((g, CodeBits::from_width(g.quantization_bits)?))),
         ) {
             (
                 Some(table),
@@ -156,8 +179,8 @@ impl Meta {
                 Some(key),
                 Ok(dimensions),
                 Some((metric, vector_type)),
-                Some(bits),
-            ) if format == format_of(vector_type, bits) => {
+                Some((graph, bits)),
+            ) if format == format_of(vector_type, graph) => {
                 let meta = Meta {
                     p,
                     table,
@@ -167,6 +190,7 @@ impl Meta {
                     dimensions,
                     metric,
                     vector_type,
+                    graph,
                     bits,
                 };
                 meta.follows(conn, name)?;
@@ -392,7 +416,7 @@ pub(super) fn load(conn: &Connection, meta: &Meta) -> Result<Store> {
     let p = &meta.p;
     let (stamp, _) = state(conn, p)?;
     let n = meta.bits.code_bytes(meta.dimensions);
-    let mut store = Store::new(n, MAX_DEGREE);
+    let mut store = Store::new(n, meta.graph);
     let mut q = conn.prepare_cached(&format!(
         "SELECT c.slot, c.id, c.code, l.links FROM main.{p}_code AS c LEFT JOIN main.{p}_link AS l USING (slot) ORDER BY c.slot"
     ))?;
@@ -556,7 +580,7 @@ impl Shared {
         )?;
         reader.busy_timeout(Duration::ZERO)?;
         reader.execute_batch("PRAGMA query_only = ON")?;
-        let store = Store::new(meta.bits.code_bytes(meta.dimensions), MAX_DEGREE);
+        let store = Store::new(meta.bits.code_bytes(meta.dimensions), meta.graph);
         let s = Arc::new(Shared {
             store: Arc::new(RwLock::new(store)),
             reader: Mutex::new(reader),
@@ -1157,7 +1181,7 @@ fn start(
     };
     let store = Arc::new(RwLock::new(Store::new(
         meta.bits.code_bytes(meta.dimensions),
-        MAX_DEGREE,
+        meta.graph,
     )));
     let mut changes = Changes::default();
     changes.put(START, start);

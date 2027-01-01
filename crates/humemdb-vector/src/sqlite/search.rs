@@ -606,8 +606,9 @@ fn search(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Tuning, add, create_index};
+    use super::super::{Tuning, add, create_index, create_index_with};
     use super::*;
+    use humemdb_vector_form::GraphSettings;
 
     // Fix the candidate order independently of graph construction. ID 1 is the closest,
     // IDs 2 through 11 fill the heap, and the remaining IDs are farther away.
@@ -619,6 +620,14 @@ mod tests {
     }
 
     fn with_rows<T>(k: usize, f: impl FnOnce(&Connection, Nearest<'_>) -> T) -> T {
+        with_graph(k, GraphSettings::default(), f)
+    }
+
+    fn with_graph<T>(
+        k: usize,
+        graph: GraphSettings,
+        f: impl FnOnce(&Connection, Nearest<'_>) -> T,
+    ) -> T {
         let db = Connection::open_in_memory().unwrap();
         add(&db, Arc::new(Session::new(Tuning::default()))).unwrap();
         db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
@@ -631,7 +640,7 @@ mod tests {
             db.execute("INSERT INTO t VALUES (?1, ?2)", (id, v))
                 .unwrap();
         }
-        create_index(&db, "i", "t", "v", 2, Metric::L2).unwrap();
+        create_index_with(&db, "i", "t", "v", 2, Metric::L2, graph).unwrap();
         let meta = Meta::read(&db, "i").unwrap();
         let nearest = Nearest {
             query: &[0.0, 0.0],

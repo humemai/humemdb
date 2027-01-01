@@ -142,7 +142,8 @@ case "$kind" in
         ;;
     infer)
         # plain x86-64, no AVX: what a model may assume where HumemDB runs
-        py "$B/infer.py" "$WORK" "$O/infer.jsonl" | tee "$O/run.log"
+        # from src/, where rust-toolchain.toml says which rustc: a host may have no default toolchain
+        (cd src && py "$B/infer.py" "$WORK" "$O/infer.jsonl") | tee "$O/run.log"
         ;;
 esac
 t1="$(date +%s%3N)"

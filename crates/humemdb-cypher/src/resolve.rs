@@ -861,12 +861,19 @@ fn vector_read(vars: &[Var], m: &Mapping, e: &Expr) -> Option<VectorRead> {
     match e {
         Expr::Prop(v, name) => {
             let every = |test: &dyn Fn(&str, &str) -> bool| every_column(vars, m, *v, name, test);
-            let float16 = |table: &str, column: &str| {
+            let stored = |table: &str, column: &str| {
                 m.packed(table, column)
-                    .is_some_and(|p| p.vector_type == VectorType::Float16)
+                    .map_or(VectorType::Float32, |p| p.vector_type)
             };
+            let float16 = |table: &str, column: &str| stored(table, column) == VectorType::Float16;
             every(&|table, column| m.is_vector(table, column)).then(|| {
-                if every(&float16) {
+                // a list is rounded to codes only where every column has the same
+                let codes = [VectorType::Sq8, VectorType::Sq4, VectorType::Sq2]
+                    .into_iter()
+                    .find(|t| every(&|table, column| stored(table, column) == *t));
+                if let Some(t) = codes {
+                    VectorRead::Fixed(t)
+                } else if every(&float16) {
                     VectorRead::Fixed(VectorType::Float16)
                 } else if every(&|table, column| !float16(table, column)) {
                     VectorRead::Fixed(VectorType::Float32)

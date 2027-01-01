@@ -2133,7 +2133,10 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             // the text that reaches a BLOB column is the JSON of a vector; bytes go as they are
             let p = i + 1;
             let given = match w {
-                Want::Vector(VectorType::Float16) => format!("vector16(?{p})"),
+                // converted from the type that they come in, and left as they are where they have the column's
+                Want::Vector(
+                    t @ (VectorType::Float16 | VectorType::Sq8 | VectorType::Sq4 | VectorType::Sq2),
+                ) => format!("{}(?{p})", t.function()),
                 // bytes are stored as they are: the column checks their type
                 Want::Blob | Want::Vector(_) => {
                     let make = match w {

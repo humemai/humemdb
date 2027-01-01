@@ -489,8 +489,8 @@ const FULLTEXT_OPTIONS_FIX: &str = "a full-text index reads `fulltext.analyzer` 
      and `fulltext.eventually_consistent`; send the command without the other options";
 
 const VECTOR_TYPE_FIX: &str = "`vector.type` is the type of the numbers that a vector index \
-     holds: write 'float32', the default, 'float16', which takes half the space, or, for data that arrives that way, 'int8', \
-     'uint8', or 'bit'";
+     holds: write 'float32', the default, 'float16', which takes half the space, for data that arrives that way, 'int8', \
+     'uint8', or 'bit', or, to round the numbers to codes, 'sq8', 'sq4', or 'sq2'";
 
 const QUANTIZATION_FIX: &str = "the only quantization option is `vector.quantization.bits`: \
      write it once as the integer 1, 2, 4, 8, 16, or 32, or omit it for the default of 8 bits per dimension";
@@ -500,7 +500,7 @@ const GRAPH_FIX: &str = "write `vector.max_degree` once as an integer from 8 to 
 
 const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to 4096), \
      `vector.similarity_function` ('cosine' or 'euclidean'), `vector.type` ('float32', \
-     'float16', 'int8', 'uint8', or 'bit'), `vector.quantization.bits` (1, 2, 4, 8, 16, or 32), `vector.max_degree` (8 to 512), \
+     'float16', 'int8', 'uint8', 'bit', 'sq8', 'sq4', or 'sq2'), `vector.quantization.bits` (1, 2, 4, 8, 16, or 32), `vector.max_degree` (8 to 512), \
      and `vector.build_list_size` (8 to 4096), and ignores vector.hnsw settings; send the command without the other options";
 
 /// The table a search index ranks: a node table, or the edge table of a relationship type, whose
@@ -775,8 +775,12 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             .and_then(|d| usize::try_from(d).ok())
             .is_some_and(|d| !vector_type.takes(d))
     {
-        let fix = "a bit vector has a multiple of 8 numbers: write such a `vector.dimensions`";
-        return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix.to_owned()).into());
+        let fix = format!(
+            "a {} vector has a multiple of {} numbers: write such a `vector.dimensions`",
+            vector_type.name(),
+            vector_type.per_byte()
+        );
+        return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
     }
     let name = index_name(s.name.as_ref(), s.kind, n.table, &columns, false);
     let search_table = if fulltext {
@@ -881,7 +885,9 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         let convert = vector_type.function();
         // from a vector of any type: refused where a number does not fit, never rounded, but for float16
         let converted = match vector_type {
-            VectorType::Float16 => format!("vector16({c})"),
+            VectorType::Float16 | VectorType::Sq8 | VectorType::Sq4 | VectorType::Sq2 => {
+                format!("{convert}({c})")
+            }
             _ => format!("{convert}(vector_to_json({c}))"),
         };
         let size = dimensions.and_then(|d| usize::try_from(d).ok());
@@ -909,6 +915,9 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             VectorType::Int8 => "int8 numbers",
             VectorType::Uint8 => "uint8 numbers",
             VectorType::Bit => "bits",
+            VectorType::Sq8 => "sq8 numbers",
+            VectorType::Sq4 => "sq4 numbers",
+            VectorType::Sq2 => "sq2 numbers",
         };
         let wrong = format!(
             "typeof({c}) NOT IN ('null', 'text') AND NOT (typeof({c}) = 'blob' AND {})",

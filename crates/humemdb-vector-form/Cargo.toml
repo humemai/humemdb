@@ -1,7 +1,7 @@
 [package]
 name = "humemdb-vector-form"
 version = "0.13.0"
-description = "The stored form of a vector of HumemDB: a blob of float32 or float16 numbers"
+description = "The stored form of a vector of HumemDB: a blob of float32, float16, int8, uint8, bit, or scalar-quantized numbers"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

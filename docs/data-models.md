@@ -391,7 +391,7 @@ In Cypher, pass `humemdb.fts_text(text)` (`humemdb::fts_text` in Rust) as the [p
 
 ## Vector
 
-A vector is a `BLOB` of packed 32-bit floats, of 16-bit ones in about half the space ([half-size vectors](cypher.md#half-size-vectors-float16)), or of [`int8`, `uint8`, or bits](cypher.md#int8-uint8-and-bit-vectors) for data that arrives that way. `vector_from_json` makes one, and `vector_distance` compares two, with the metric `'cosine'` or `'l2'`. The query below reads every row, so its time grows with the table.
+A vector is a `BLOB` of packed 32-bit floats, of 16-bit ones in about half the space ([half-size vectors](cypher.md#half-size-vectors-float16)), or of [`int8`, `uint8`, or bits](cypher.md#int8-uint8-and-bit-vectors) for data that arrives that way. To save space, floats can be [rounded to 8, 4, or 2 bits](cypher.md#sq8-sq4-and-sq2-vectors). `vector_from_json` makes one, and `vector_distance` compares two, with the metric `'cosine'` or `'l2'`. The query below reads every row, so its time grows with the table.
 
 ```python
 query = "[0.1, 0.9, 0]"

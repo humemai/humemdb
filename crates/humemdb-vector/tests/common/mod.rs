@@ -76,7 +76,7 @@ pub fn open_with(path: &Path, compare_up_to: usize, effort: usize) -> Connection
         &c,
         Tuning {
             compare_up_to,
-            effort,
+            search_list_size: Some(effort),
             ..Tuning::default()
         },
     )

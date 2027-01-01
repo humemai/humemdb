@@ -53,6 +53,19 @@ def test_the_arguments_are_checked(tmp_path):
     conn.close()
 
 
+def test_search_list_size_is_a_setting_of_the_open_file(tmp_path):
+    conn = humemdb.connect(tmp_path / "l.db", search_list_size=20)
+    humemdb.connect(tmp_path / "l.db").close()
+    with pytest.raises(humemdb.ProgrammingError, match="search_list_size=20"):
+        humemdb.connect(tmp_path / "l.db", search_list_size=40)
+    conn.close()
+    humemdb.connect(tmp_path / "l.db", search_list_size=40).close()
+    with pytest.raises(humemdb.ProgrammingError, match="search_list_size is 0"):
+        humemdb.connect(tmp_path / "zero.db", search_list_size=0)
+    with pytest.raises(TypeError, match="search_list_size"):
+        humemdb.connect("http://localhost:1", search_list_size=40)
+
+
 def test_search_oversampling_is_a_setting_of_the_open_file(tmp_path):
     conn = humemdb.connect(tmp_path / "r.db", search_oversampling=0)
     with pytest.raises(humemdb.ProgrammingError, match="search_oversampling=0"):

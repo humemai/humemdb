@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut tuning = Tuning {
-        effort: effort.parse()?,
+        search_list_size: Some(effort.parse()?),
         ..Tuning::default()
     };
     if let Some(floor) = floor {

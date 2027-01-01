@@ -19,7 +19,7 @@ use rusqlite::vtab::{
 use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
 
 use super::index::{self, Meta, Open};
-use super::{Metric, Session, fail, functions};
+use super::{Metric, SEARCH_LIST_SIZE, Session, fail, functions};
 use crate::distance::{self, Glance};
 use crate::graph::{self, Of, prepare};
 use crate::store::{Changes, START, View};
@@ -360,11 +360,12 @@ fn read_all_up_to(k: usize, oversampling: Option<usize>) -> usize {
     oversampling.map_or(0, |n| n.saturating_mul(k).saturating_mul(4))
 }
 
-/// The most rows that a walk for `k` is asked for, one of them the start point. Where the caller set how many rows for each asked
-/// for are rescored, the walk is asked for that many.
-fn longest_list(effort: usize, k: usize, oversampling: Option<usize>) -> usize {
-    let per_row = oversampling.map_or(3, |n| n.max(3));
-    effort.max(k.saturating_mul(per_row)).saturating_add(1)
+/// The length of the list of a search for `k`, as [`super::Tuning::search_list_size`] says. It is never below `k`, nor below the rows
+/// that the caller has rescored.
+fn list_length(list_size: Option<usize>, k: usize, oversampling: Option<usize>) -> usize {
+    // unset, three rows are looked at for each asked for: the farther down a row is in the answer, the easier the graph misses it
+    let length = list_size.map_or_else(|| SEARCH_LIST_SIZE.max(k.saturating_mul(3)), |n| n.max(k));
+    length.max(oversampling.map_or(0, |n| n.saturating_mul(k)))
 }
 
 /// `None` where every row is to be compared.
@@ -459,10 +460,13 @@ fn candidates(
         return Ok(None);
     }
     let v = prepare(query.to_vec(), meta.cosine());
-    // the farther down a row is in the answer, the easier the graph misses it: three rows are looked at for each asked for. One
-    // place more, since the start point takes one and is no answer
-    let list = longest_list(session.tuning.effort, k, session.tuning.oversampling);
-    let list = list.min(len.saturating_add(1));
+    // one place more than is looked at, since the start point takes one and is no answer
+    let list = list_length(
+        session.tuning.search_list_size,
+        k,
+        session.tuning.oversampling,
+    );
+    let list = list.min(len).saturating_add(1);
     // the graph has these as they were, or not at all: it is asked for others
     written.extend(waiting);
     let asked: Vec<i64>;
@@ -553,7 +557,11 @@ fn search(
         held: BinaryHeap::new(),
     };
     // no more rows than are read from the table anyway
-    let anyway = session.tuning.effort.max(k.saturating_mul(3));
+    let anyway = list_length(
+        session.tuning.search_list_size,
+        k,
+        session.tuning.oversampling,
+    );
     let anyway = anyway.max(read_all_up_to(k, session.tuning.oversampling));
     if allowed.is_some_and(|a| a.len() <= anyway) {
         return exact(conn, nearest(), allowed);
@@ -634,14 +642,93 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_is_as_long_as_the_rows_to_rescore() {
-        assert_eq!(longest_list(200, 10, None), 201);
-        assert_eq!(longest_list(200, 100, None), 301);
+    fn the_list_is_never_shorter_than_k_or_the_rows_to_rescore() {
+        assert_eq!(list_length(None, 10, None), 200);
+        assert_eq!(list_length(None, 100, None), 300);
         for n in [0, 1, 20] {
-            assert_eq!(longest_list(200, 10, Some(n)), 201, "{n}");
+            assert_eq!(list_length(None, 10, Some(n)), 200, "{n}");
         }
-        assert_eq!(longest_list(200, 10, Some(30)), 301);
-        assert_eq!(longest_list(200, 10, Some(usize::MAX)), usize::MAX);
+        assert_eq!(list_length(None, 10, Some(30)), 300);
+        assert_eq!(list_length(None, 10, Some(usize::MAX)), usize::MAX);
+        // a set length is kept, also where it is below three rows for each asked for
+        assert_eq!(list_length(Some(40), 10, None), 40);
+        assert_eq!(list_length(Some(120), 100, None), 120);
+        assert_eq!(list_length(Some(1), 10, None), 10);
+        assert_eq!(list_length(Some(40), 10, Some(8)), 80);
+        assert_eq!(list_length(Some(500), 10, Some(8)), 500);
+    }
+
+    /// The rows that the graph gives a search, which are all that it may read from the table.
+    #[test]
+    fn a_shorter_list_gives_fewer_rows_to_read_and_each_connection_has_its_own() {
+        let path = std::env::temp_dir().join(format!("humemdb-vector-list-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let open = |search_list_size| {
+            let conn = Connection::open(&path).unwrap();
+            let session = Arc::new(Session::new(Tuning {
+                compare_up_to: 100,
+                search_list_size,
+                ..Tuning::default()
+            }));
+            add(&conn, session.clone()).unwrap();
+            (conn, session)
+        };
+        let (short, of_short) = open(Some(20));
+        short
+            .execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB); BEGIN")
+            .unwrap();
+        for id in 1..=1_000_i64 {
+            let v: Vec<u8> = [(id % 40) as f32, (id / 40) as f32]
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect();
+            short
+                .execute("INSERT INTO t VALUES (?1, ?2)", (id, v))
+                .unwrap();
+        }
+        create_index(&short, "i", "t", "v", 2, Metric::L2).unwrap();
+        short.execute_batch("COMMIT").unwrap();
+        let (unset, of_unset) = open(None);
+        let (long, of_long) = open(Some(600));
+        let allowed: Vec<i64> = (1..=1_000).filter(|id| id % 2 == 0).collect();
+        let few: Vec<i64> = allowed[..90].to_vec();
+        let found = |conn: &Connection, session: &Session, allowed: Option<&[i64]>| {
+            let meta = Meta::read(conn, "i").unwrap();
+            let rows = candidates(conn, session, "i", &meta, &[20.0, 12.0], 10, allowed);
+            rows.unwrap().unwrap().found.len()
+        };
+        // in turn, over one memory copy of the index
+        for _ in 0..2 {
+            for (conn, session, length) in [
+                (&short, &of_short, 20),
+                (&long, &of_long, 600),
+                (&unset, &of_unset, 200),
+            ] {
+                // the walk, which may give back the start point's place too
+                let n = found(conn, session, None);
+                assert!((length..=length + 1).contains(&n), "{n} of {length}");
+                // the walk with a filter
+                let n = found(conn, session, Some(&allowed));
+                assert!(n <= length + 1 && n >= 10, "{n} of {length}");
+                // the comparison of the codes of the allowed rows
+                let n = found(conn, session, Some(&few));
+                assert!(n >= length.min(90) && n < 90.min(length) + 10, "{n}");
+            }
+        }
+        // as many allowed rows as the list is long are all read, with no look at their codes
+        let all_read = |conn: &Connection, session: &Session| {
+            let before = compared_all();
+            let query: Vec<u8> = [20.0_f32, 12.0]
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect();
+            search(conn, session, "i", &query, 10, Some(&few)).unwrap();
+            compared_all() > before
+        };
+        assert!(all_read(&unset, &of_unset));
+        assert!(!all_read(&short, &of_short));
+        drop((short, unset, long));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

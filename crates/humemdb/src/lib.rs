@@ -269,6 +269,13 @@ pub struct Options {
     /// row, as one does where `n * k` is a quarter of the rows or more, is exact.
     /// Added in 0.12.0.
     pub search_oversampling: Option<u32>,
+    /// The length of the list of a vector search: how many candidates the walk of the index holds
+    /// and gives back, as `ef_search` of HNSW and the search list of DiskANN. A shorter list reads
+    /// less and can find fewer of the right rows. `None` (the default): 200, or `3 * k` where that
+    /// is more. `Some(n)`: `n`, and never fewer than `k`, nor than the rows that
+    /// [`Options::search_oversampling`] rescores. It applies to this handle only and changes
+    /// nothing in the file. `Some(0)` is refused. Added in 0.12.0.
+    pub search_list_size: Option<u32>,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
     /// (#343). `false` creates a file without them. A file that exists is opened as it is: see
@@ -344,6 +351,7 @@ impl Default for Options {
             progress: None,
             search_scan_up_to: humemdb_vector::COMPARE_UP_TO as i64,
             search_oversampling: None,
+            search_list_size: None,
             checksums: true,
             durability: Durability::Relaxed,
             duckdb: true,
@@ -370,15 +378,37 @@ impl Options {
         self
     }
 
-    /// `search_scan_up_to` and `search_oversampling` as the vector index takes them.
+    /// These options, with another length of the list of a vector search
+    /// ([`Options::search_list_size`]).
+    #[must_use]
+    pub fn with_search_list_size(mut self, length: Option<u32>) -> Options {
+        self.search_list_size = length;
+        self
+    }
+
+    /// `search_scan_up_to`, `search_list_size`, and `search_oversampling` as the vector index
+    /// takes them.
     fn tuning(&self) -> Tuning {
         Tuning {
             compare_up_to: usize::try_from(self.search_scan_up_to.max(0)).unwrap_or(usize::MAX),
             oversampling: self
                 .search_oversampling
                 .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+            search_list_size: self
+                .search_list_size
+                .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
             ..Tuning::default()
         }
+    }
+
+    fn check_search_list_size(&self) -> Result<()> {
+        if self.search_list_size == Some(0) {
+            return Err(Error::Misuse(Message::with_fix(
+                "search_list_size is 0: ",
+                "leave it out for the default (200, or 3 * k where that is more), or give a number of at least 1",
+            )));
+        }
+        Ok(())
     }
 
     /// These options, with page checksums on or off for a file that HumemDB creates.
@@ -724,6 +754,7 @@ impl Database {
 
     pub fn open_with(path: impl AsRef<Path>, options: Options) -> Result<Database> {
         check_floor()?;
+        options.check_search_list_size()?;
         if options.duckdb_memory == Some(0) {
             return Err(Error::Misuse(Message::with_fix(
                 "duckdb_memory is 0 bytes: ",
@@ -812,6 +843,7 @@ impl Database {
 
     pub fn open_in_memory_with(options: Options) -> Result<Database> {
         check_floor()?;
+        options.check_search_list_size()?;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // a memdb database whose name starts with '/' is shared by the connections of this
         // process that open the same name, with SQLite's ordinary locking

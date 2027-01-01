@@ -901,3 +901,60 @@ fn search_oversampling_is_changed_by_opening_again() {
     assert_eq!(search(Some(u32::MAX)), scanned);
     assert_eq!(search(None), unset);
 }
+
+/// With 1-bit codes a short list misses rows that a long one finds. Two handles of one file, which
+/// share the memory copy of the index, each search with their own list.
+#[test]
+fn each_handle_searches_with_its_own_list_size() {
+    let dir = Dir::new("list");
+    let db = filled(&dir, "INTEGER");
+    db.execute("DROP INDEX doc_v", &[]).unwrap();
+    db.execute(
+        "CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (metric = 'cosine', quantization_bits = 1)",
+        &[],
+    )
+    .unwrap();
+    drop(db);
+    let open =
+        |length| Database::open_with(dir.file(), walking().with_search_list_size(length)).unwrap();
+    let (short, long, unset) = (open(Some(10)), open(Some(600)), open(None));
+    let top = "SELECT id FROM doc ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 10";
+    let exact =
+        "SELECT id FROM doc ORDER BY vector_distance(+embedding, ?1, 'cosine'), id LIMIT 10";
+    let ids = |db: &Database, sql: &str, q: &Value| -> Vec<i64> {
+        let rows = db.query(sql, std::slice::from_ref(q)).unwrap().to_values();
+        rows.iter().map(|r| id(&r[0])).collect()
+    };
+    let queries: Vec<Value> = (0..40).map(|i| blob(&vector(ROWS + i))).collect();
+    let answers =
+        |db: &Database| -> Vec<Vec<i64>> { queries.iter().map(|q| ids(db, top, q)).collect() };
+    let truth: Vec<Vec<i64>> = queries.iter().map(|q| ids(&unset, exact, q)).collect();
+    let right = |found: &[Vec<i64>]| -> usize {
+        let both = found.iter().zip(&truth);
+        both.map(|(f, t)| f.iter().filter(|id| t.contains(id)).count())
+            .sum()
+    };
+    let walks = humemdb_vector::compared_all();
+    let first = [answers(&short), answers(&long), answers(&unset)];
+    assert_eq!(humemdb_vector::compared_all(), walks, "every search walked");
+    let [few, many, default] = [right(&first[0]), right(&first[1]), right(&first[2])];
+    assert!(few < default && default <= many, "{few} {default} {many}");
+    // the other handles have changed nothing of what one finds
+    assert_eq!([answers(&short), answers(&long), answers(&unset)], first);
+    // a list shorter than `k` is as long as `k`
+    let shorter = open(Some(1));
+    assert_eq!(answers(&shorter), first[0]);
+}
+
+#[test]
+fn a_search_list_of_no_length_is_refused() {
+    let dir = Dir::new("list-0");
+    let none = Options::default().with_search_list_size(Some(0));
+    for opened in [
+        Database::open_with(dir.file(), none.clone()),
+        Database::open_in_memory_with(none),
+    ] {
+        let message = opened.err().unwrap().to_string();
+        assert!(message.contains("search_list_size is 0"), "{message}");
+    }
+}

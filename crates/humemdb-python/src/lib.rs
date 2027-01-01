@@ -271,6 +271,7 @@ struct Opened {
     restricted: bool,
     duckdb_memory: Option<u64>,
     search_oversampling: Option<u32>,
+    search_list_size: Option<u32>,
 }
 
 /// What `humemdb.limits` returns: the limits hold on this thread inside its `with` block.
@@ -1673,7 +1674,7 @@ fn fts_text(text: &str) -> String {
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, duckdb=None, restricted=None, duckdb_memory=None, search_oversampling=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, duckdb=None, restricted=None, duckdb_memory=None, search_oversampling=None, search_list_size=None))]
 #[allow(clippy::too_many_arguments)] // one per keyword of humemdb.connect
 fn connect(
     py: Python<'_>,
@@ -1685,6 +1686,7 @@ fn connect(
     restricted: Option<bool>,
     duckdb_memory: Option<u64>,
     search_oversampling: Option<u32>,
+    search_list_size: Option<u32>,
 ) -> PyResult<Connection> {
     let durability = durability
         .map(|d| match d {
@@ -1704,6 +1706,7 @@ fn connect(
     options.restricted = restricted.unwrap_or(options.restricted);
     options.duckdb_memory = duckdb_memory;
     options.search_oversampling = search_oversampling;
+    options.search_list_size = search_list_size;
     options.progress = Some(humemdb::Progress {
         every: SIGNAL_EVERY,
         check: Arc::new(signal_check),
@@ -1719,6 +1722,7 @@ fn connect(
         restricted: options.restricted,
         duckdb_memory: options.duckdb_memory,
         search_oversampling: options.search_oversampling,
+        search_list_size: options.search_list_size,
     };
     let out = py.detach(|| -> Result<Arc<Opened>, ConnectError> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
@@ -1800,11 +1804,12 @@ fn connect(
                 || duckdb.is_some_and(|d| d != opened.duckdb)
                 || restricted.is_some_and(|r| r != opened.restricted)
                 || duckdb_memory.is_some_and(|m| Some(m) != opened.duckdb_memory)
-                || search_oversampling.is_some_and(|n| Some(n) != opened.search_oversampling);
+                || search_oversampling.is_some_and(|n| Some(n) != opened.search_oversampling)
+                || search_list_size.is_some_and(|n| Some(n) != opened.search_list_size);
             if differs {
                 return Err(ConnectError::Options(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}, duckdb={}, restricted={}, duckdb_memory={}, search_oversampling={}): ",
+                     cache_entries={}, durability={}, duckdb={}, restricted={}, duckdb_memory={}, search_oversampling={}, search_list_size={}): ",
                     key.display(),
                     opened.readers,
                     opened.cache_entries,
@@ -1813,6 +1818,7 @@ fn connect(
                     opened.restricted,
                     opened.duckdb_memory.map_or("None".to_owned(), |m| m.to_string()),
                     opened.search_oversampling.map_or("None".to_owned(), |n| n.to_string()),
+                    opened.search_list_size.map_or("None".to_owned(), |n| n.to_string()),
                 )));
             }
             return Ok(opened);

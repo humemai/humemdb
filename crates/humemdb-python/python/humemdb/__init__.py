@@ -98,6 +98,7 @@ def connect(
     restricted: bool | None = None,
     duckdb_memory: int | None = None,
     search_oversampling: int | None = None,
+    search_list_size: int | None = None,
 ) -> Connection:
     """Open a handle on the database of a file, or a new one for ":memory:", or connect to a
     server (``humemdb serve``) by its URL.
@@ -117,7 +118,9 @@ def connect(
     started, and the triggers and change log of an earlier copy are dropped at the open (on by default;
     docs/limits.md, "Keeping DuckDB off"). `search_oversampling` (from 0.12.0) sets how many candidates of
     a vector search are ranked again by their vectors: unset, the search decides when to stop; 0,
-    none; N, N for each row asked for (docs/cypher.md, "Rescoring").
+    none; N, N for each row asked for (docs/cypher.md, "Rescoring"). `search_list_size` (from 0.12.0) is
+    the number of candidates a vector search takes from the index, as `ef_search` of HNSW: unset, 200,
+    or 3 * k if that is more; N, N, and never fewer than k; 0 is refused (docs/cypher.md, "Search list").
 
     The graph mapping is inferred from the tables (docs, "Tables as a graph"). A "date", "datetime", or
     "localdatetime" column holds one standard text form; a statement that compares it is refused
@@ -131,6 +134,7 @@ def connect(
         "restricted": restricted,
         "duckdb_memory": duckdb_memory,
         "search_oversampling": search_oversampling,
+        "search_list_size": search_list_size,
     }
     if _is_url(database):
         given = [name for name, value in options.items() if value is not None]

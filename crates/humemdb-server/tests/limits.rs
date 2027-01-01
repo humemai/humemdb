@@ -186,3 +186,30 @@ fn a_request_that_says_read_never_writes() {
     );
     assert_eq!(read["rows"], json!([[3]]));
 }
+
+#[test]
+fn the_search_list_size_is_an_option_of_the_server() {
+    let folder = Folder::new("search-list");
+    let server = started(&folder, &["--search-list-size", "40"]);
+    server.ok(
+        "/v1/sql",
+        json!({"query": "CREATE TABLE note(id INTEGER PRIMARY KEY, embedding VECTOR(2))"}),
+    );
+    server.ok(
+        "/v1/sql",
+        json!({"query": "INSERT INTO note VALUES (1, vector_from_json('[0.0, 1.0]'))"}),
+    );
+    let found = server.ok(
+        "/v1/sql",
+        json!({"query": "SELECT id FROM note ORDER BY embedding <=> '[0, 1]' LIMIT 1"}),
+    );
+    assert_eq!(found["rows"], json!([[1]]));
+
+    let none = common::program(&["serve", "x.db", "--search-list-size", "0"])
+        .current_dir(&folder.0)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&none.stderr);
+    assert_eq!(none.status.code(), Some(2), "{said}");
+    assert!(said.contains("--search-list-size 0"), "{said}");
+}

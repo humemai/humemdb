@@ -724,6 +724,11 @@ fn execute(db: &Connection, steps: &[Step]) -> Response {
                 Step::Execute { sql, binds } if binds.is_empty() => db.execute_batch(sql)?,
                 Step::CreateVectorIndex(new) => make_vector_index(db, new)?,
                 Step::DropVectorIndex { index } => humemdb_vector::drop_index(db, index)?,
+                Step::CheckLegacyAlter { message, .. } => {
+                    if db.pragma_query_value(None, "legacy_alter_table", |r| r.get::<_, bool>(0))? {
+                        return Err(rusqlite::Error::InvalidParameterName(message.clone()));
+                    }
+                }
                 Step::RenameVectorIndex { index, to } => {
                     humemdb_vector::table_renamed(db, index, to)?
                 }

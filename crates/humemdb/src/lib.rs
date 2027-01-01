@@ -5996,6 +5996,14 @@ impl Connection {
                 Step::CreateVectorIndex(new) => {
                     make_vector_index(&self.conn, new)?;
                 }
+                Step::CheckLegacyAlter { code, message } => {
+                    if self
+                        .conn
+                        .pragma_query_value(None, "legacy_alter_table", |r| r.get::<_, bool>(0))?
+                    {
+                        return Err(stopped(code.clone(), message.clone()));
+                    }
+                }
                 Step::RenameVectorIndex { index, to } => {
                     humemdb_vector::table_renamed(&self.conn, index, to)?;
                 }

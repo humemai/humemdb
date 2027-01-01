@@ -23,7 +23,9 @@
 //! | `TIMESTAMPTZ` | `TEXT` | datetime |
 
 use crate::element::{self, Element, EndRef, PropertyDef};
-use crate::mapping::{Catalog, Mapping, Recorded, RelationshipOrigin, Table, ValueType};
+use crate::mapping::{
+    Catalog, Mapping, Recorded, RelationshipOrigin, Table, ValueType, parse_json_strings,
+};
 use crate::render::quote;
 use crate::schema;
 use crate::syntax::ast::{Schema, SchemaKind, SchemaTarget};
@@ -1509,6 +1511,17 @@ fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Er
     }
     if !eq(&old, to) {
         check_names(q, "table", &[to])?;
+        // such a table is read in place of the pragma of the name, which HumemDB reads the
+        // schema with
+        if to.to_ascii_lowercase().starts_with("pragma_") {
+            return Err(fail(
+                q,
+                format!(
+                    "the table name {to} is not allowed: a table that starts with pragma_ hides \
+                     the SQLite pragma of that name: use another name"
+                ),
+            ));
+        }
         let label = w
             .mapping
             .nodes
@@ -1546,14 +1559,12 @@ fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Er
             ),
         ));
     }
-    let mut steps = vec![check(format!(
-        "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message \
-         FROM pragma_legacy_alter_table WHERE legacy_alter_table",
-        lit(
-            "with PRAGMA legacy_alter_table on, SQLite leaves foreign keys and triggers on the \
-             old name: run PRAGMA legacy_alter_table = OFF first"
-        )
-    ))];
+    let mut steps = vec![Step::CheckLegacyAlter {
+        code: format!("HumemDB.Unsupported.{FEATURE}"),
+        message: "with PRAGMA legacy_alter_table on, SQLite leaves foreign keys and triggers on \
+                  the old name: run PRAGMA legacy_alter_table = OFF first"
+            .to_owned(),
+    }];
     let names = if eq(&old, to) {
         // a temp view that reads the table would be left on the temp table of the name
         steps.push(check(format!(
@@ -1567,6 +1578,20 @@ fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Er
         )));
         vec![(old.as_str(), RENAMING), (RENAMING, to)]
     } else {
+        // SQLite rewrites a temp view or trigger that reads the table to the new name without
+        // `main.`, which a temp table of that name would then take
+        steps.push(check(format!(
+            "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM temp.sqlite_schema \
+             WHERE type IN ('table', 'view') AND name = {} COLLATE NOCASE AND EXISTS (SELECT 1 \
+             FROM temp.sqlite_schema WHERE type IN ('view', 'trigger') AND instr(lower(sql), \
+             lower({})) > 0)",
+            lit(&format!(
+                "temp.{to} exists, and a temp view or trigger that reads {old} would read it \
+                 after the rename: drop one of the two first, or use another name"
+            )),
+            lit(to),
+            lit(&old),
+        )));
         vec![(old.as_str(), to)]
     };
     for (from, into) in names {
@@ -1663,7 +1688,7 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
     let (mut name, mut object, mut sql) = (r.name.clone(), r.object.clone(), r.sql.clone());
     let mut after = Vec::new();
     if r.object_type == "index" {
-        let columns = serde_columns(&r.columns);
+        let columns = parse_json_strings(&r.columns).unwrap_or_default();
         let default = format!("humemdb_{}_{}", r.table, columns.join("_"));
         let made = if r.kind == crate::traversal::RECORD_KIND {
             let t = Traversal {
@@ -1768,7 +1793,7 @@ fn alter(
     // a column that an index of the record covers (a search index too: its virtual table names
     // the column) is not dropped or renamed in place
     for r in recorded(w, &m.name) {
-        for c in serde_columns(&r.columns) {
+        for c in parse_json_strings(&r.columns).unwrap_or_default() {
             if !m.cols.iter().any(|x| x.name == c) {
                 let fix = if r.object_type == "index" {
                     format!(
@@ -1786,31 +1811,6 @@ fn alter(
         }
     }
     Ok(program(finish(q, w, m)?))
-}
-
-/// The strings of a JSON array of strings, as the record writes `columns`.
-fn serde_columns(json: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut inside = false;
-    let mut chars = json.chars();
-    while let Some(c) = chars.next() {
-        match (inside, c) {
-            (false, '"') => inside = true,
-            (true, '\\') => {
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                }
-            }
-            (true, '"') => {
-                inside = false;
-                out.push(std::mem::take(&mut cur));
-            }
-            (true, c) => cur.push(c),
-            _ => {}
-        }
-    }
-    out
 }
 
 fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program, Error> {
@@ -2637,10 +2637,5 @@ mod tests {
         );
         assert_eq!(route("CREATE TABLE p(x)"), None);
         assert_eq!(route("MATCH (n) RETURN n"), None);
-    }
-
-    #[test]
-    fn the_columns_of_a_record_read_back() {
-        assert_eq!(serde_columns(r#"["a","b\"c"]"#), ["a", "b\"c"]);
     }
 }

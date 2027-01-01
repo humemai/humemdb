@@ -786,6 +786,21 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         );
         return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
     }
+    // an unnamed index keeps its name when its table is renamed, so a new table of the old name
+    // can make the same name, which is no success either
+    if s.name.is_none()
+        && let Some(other) = mapping
+            .record
+            .iter()
+            .find(|r| r.name.eq_ignore_ascii_case(&name) && !r.table.eq_ignore_ascii_case(n.table))
+    {
+        let fix = format!(
+            "the name {name}, which HumemDB gives to this unnamed index, is taken by an index on \
+             {}: give this index a name",
+            other.table
+        );
+        return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
+    }
     // `IF NOT EXISTS` is no success for an index that does not fit its table (#817): it is
     // refused, with the statements that make it again
     if let Some(fix) = mapping.broken_index(&name) {

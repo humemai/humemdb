@@ -802,7 +802,7 @@ fn a_table_that_a_search_index_of_the_given_mapping_names_is_not_renamed() {
         key_table: None,
         columns: vec!["name".into()],
         tokenizer: None,
-        quantization_bits: None,
+        graph: None,
     });
     let db = Database::open_with(&path, Options::with_mapping(mapping)).unwrap();
     let e = db
@@ -815,4 +815,108 @@ fn a_table_that_a_search_index_of_the_given_mapping_names_is_not_renamed() {
     );
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_table_is_not_renamed_to_the_name_of_a_pragma() {
+    let db = db();
+    let before = dump(&db);
+    for to in ["pragma_table_list", "PRAGMA_x"] {
+        let e = db
+            .cypher(&format!("ALTER TABLE city RENAME TO {to}"), &[])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("starts with pragma_"), "{e}");
+    }
+    assert_eq!(dump(&db), before);
+    assert_eq!(rows(&db, "MATCH (p:person) RETURN p.id").len(), 2);
+}
+
+/// A table of that name takes the place of the table-valued form of the pragma.
+#[test]
+fn a_table_named_as_the_legacy_alter_pragma_does_not_hide_the_setting() {
+    for made in [
+        "CREATE TABLE pragma_legacy_alter_table(x); INSERT INTO pragma_legacy_alter_table VALUES (1)",
+        "CREATE TEMP TABLE pragma_legacy_alter_table(legacy_alter_table)",
+    ] {
+        let db = db();
+        db.execute_batch(made).unwrap();
+        db.execute("PRAGMA legacy_alter_table = ON", &[]).unwrap();
+        let e = db
+            .cypher("ALTER TABLE person RENAME TO human", &[])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("legacy_alter_table = OFF"), "{made}: {e}");
+        db.execute("PRAGMA legacy_alter_table = OFF", &[]).unwrap();
+        db.cypher("ALTER TABLE person RENAME TO human", &[])
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_temp_view_of_the_table_is_not_handed_to_a_temp_table_of_the_new_name() {
+    let db = db();
+    db.execute_batch(
+        "CREATE TEMP TABLE human(name);
+         CREATE TEMP VIEW seen AS SELECT name FROM person;",
+    )
+    .unwrap();
+    let before = dump(&db);
+    let e = db
+        .cypher("ALTER TABLE person RENAME TO Human", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("temp.Human exists"), "{e}");
+    assert_eq!(dump(&db), before);
+    assert_eq!(sql(&db, "SELECT count(*) FROM seen"), [[Value::Integer(2)]]);
+}
+
+/// The index of the renamed table keeps the name that HumemDB gave it, which an unnamed one of a
+/// new table of the old name would have too.
+#[test]
+fn an_unnamed_search_index_does_not_take_a_renamed_index_for_its_own() {
+    let db = db();
+    let creates = [
+        "CREATE FULLTEXT INDEX IF NOT EXISTS FOR (p:person) ON EACH [p.name]",
+        "CREATE VECTOR INDEX IF NOT EXISTS FOR (p:person) ON p.e \
+         OPTIONS {indexConfig: {`vector.dimensions`: 2}}",
+    ];
+    for q in creates {
+        db.cypher(q, &[]).unwrap();
+        // the same statement again is the index that is there
+        db.cypher(q, &[]).unwrap();
+    }
+    db.cypher("ALTER TABLE person RENAME TO human", &[])
+        .unwrap();
+    db.execute_batch("CREATE NODE TABLE person(id INT64, name STRING, e BLOB, PRIMARY KEY (id))")
+        .unwrap();
+    let before = dump(&db);
+    for q in creates {
+        let e = db.cypher(q, &[]).unwrap_err().to_string();
+        assert!(e.contains("is taken by an index on human"), "{q}: {e}");
+    }
+    assert_eq!(dump(&db), before);
+    db.cypher(
+        "CREATE FULLTEXT INDEX names IF NOT EXISTS FOR (p:person) ON EACH [p.name]",
+        &[],
+    )
+    .unwrap();
+}
+
+/// The record holds the columns of an index as JSON, which escapes a newline as `\u000a`.
+#[test]
+fn a_rename_reads_the_columns_of_the_record_as_json() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE pair(`a\nb` INT64, c INT64, PRIMARY KEY (`a\nb`, c));
+         CREATE REL TABLE link(FROM pair TO pair);",
+    )
+    .unwrap();
+    db.cypher("ALTER TABLE link RENAME TO joined", &[]).unwrap();
+    let columns = sql(
+        &db,
+        "SELECT i.name FROM pragma_index_list('joined') AS l, pragma_index_info(l.name) AS i \
+         WHERE l.name LIKE 'humemdb_traversal_%'",
+    );
+    assert!(columns.contains(&vec![text("src_a\nb")]), "{columns:?}");
 }

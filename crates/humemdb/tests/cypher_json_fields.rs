@@ -355,3 +355,32 @@ fn an_object_or_a_list_field_compares_by_value() {
         ]
     );
 }
+
+#[test]
+fn a_string_that_holds_json_is_not_opened_as_an_object() {
+    let db = humemdb::Database::open_in_memory().unwrap();
+    db.execute_batch(
+        r#"CREATE TABLE person(id INTEGER PRIMARY KEY, profile TEXT);
+           INSERT INTO person VALUES
+             (1, '{"address": {"city": "Delft"}, "tags": ["a"]}'),
+             (2, '{"address": "Delft", "tags": "[1]"}'),
+             (3, '{"address": "{\"city\": \"Delft\"}"}');"#,
+    )
+    .unwrap();
+    let text = |s: &str| humemdb::Value::Text(s.to_owned());
+    let null = humemdb::Value::Null;
+    let rows = db
+        .cypher(
+            "MATCH (p:person) RETURN p.profile.address.city AS c, p.profile.tags[0] AS t ORDER BY p.id",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        rows.to_values(),
+        vec![
+            vec![text("Delft"), text("a")],
+            vec![null.clone(), null.clone()],
+            vec![null.clone(), null],
+        ]
+    );
+}

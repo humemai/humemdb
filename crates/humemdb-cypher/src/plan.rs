@@ -5607,22 +5607,21 @@ impl Planner<'_> {
         }
     }
 
-    /// [`Planner::container`] of the base that `entry` reads from: a key of a text column also
+    /// [`Planner::container`] of the base that `path` reads from: a key of a text column also
     /// checks that the column holds an object. A position (`list[0]`) does not.
-    fn entry_base(&mut self, entry: &Expr, base: &Expr) -> Result<SExpr, Error> {
-        let by_key = match entry {
-            Expr::Field(..) => true,
-            Expr::Index(_, i) => matches!(**i, Expr::Str(_)),
-            _ => false,
-        };
-        if by_key
+    fn entry_base(&mut self, path: &str, base: &Expr) -> Result<SExpr, Error> {
+        if path.starts_with("$.")
             && let Expr::Prop(v, name) = base
-            && !matches!(self.b.vars[*v].kind, VarKind::Value(_))
-            && self.b.type_of(self.m, base) == Type::String
+            && self.is_text_column(base)
         {
             return self.json_text(*v, name, base);
         }
         self.container(base)
+    }
+
+    fn is_text_column(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Prop(v, _) if !matches!(self.b.vars[*v].kind, VarKind::Value(_)))
+            && self.b.type_of(self.m, e) == Type::String
     }
 
     /// A text column read as the JSON object it holds (#1325): a value that is no object is an
@@ -5659,7 +5658,7 @@ impl Planner<'_> {
 
     /// The map or list that `e` takes one entry out of, and the path of the entry in it.
     fn entry_path<'e>(&self, e: &'e Expr) -> Result<Option<(&'e Expr, String)>, Error> {
-        Ok(match e {
+        let found: Option<(&'e Expr, String)> = match e {
             Expr::Field(base, key) => {
                 self.no_tagged_read(base, key)?;
                 Some((base, key_path(key)))
@@ -5677,7 +5676,16 @@ impl Planner<'_> {
                 Some((&args[0], end_path(*f).into()))
             }
             _ => None,
-        })
+        };
+        // a field of a field of a text column is one path into its JSON: read step by step, a
+        // string that holds JSON would be opened as if it were an object
+        if let Some((base, path)) = &found
+            && let Some((root, inner)) = self.entry_path(base)?
+            && self.is_text_column(root)
+        {
+            return Ok(Some((root, format!("{inner}{}", &path[1..]))));
+        }
+        Ok(found)
     }
 
     /// A value inside a JSON list or map.
@@ -5694,7 +5702,7 @@ impl Planner<'_> {
         {
             // `->` gives the JSON text at once: naming the value and its type apart would
             // copy the map once for each, at every level of nested keys (#1287)
-            let base = self.entry_base(e, base)?;
+            let base = self.entry_base(&path, base)?;
             return Ok(Some(SExpr::Call(
                 SqlFn::JsonSub,
                 vec![base, SExpr::Str(path)],
@@ -5951,7 +5959,7 @@ impl Planner<'_> {
                         "index with a literal integer or string, as in list[0]",
                     ));
                 };
-                let b = self.entry_base(e, base)?;
+                let b = self.entry_base(&path, base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(path)])
             }
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
@@ -7048,7 +7056,7 @@ impl Planner<'_> {
                 let Some((base, path)) = self.entry_path(e)? else {
                     return Ok(None);
                 };
-                let b = self.entry_base(e, base)?;
+                let b = self.entry_base(&path, base)?;
                 return Ok(Some(SExpr::Call(
                     SqlFn::JsonType,
                     vec![b, SExpr::Str(path)],

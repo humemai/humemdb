@@ -80,7 +80,7 @@ not supported yet (write.set.property): a value of the property tags is not a li
 
 The column is declared `JSON` in SQLite, so it reads and behaves as [a column declared JSON](#a-column-declared-json) does, with the same refusals: `+`, `ORDER BY`, and `MERGE` on the whole list. Only writes in Cypher check the item type: SQL and [imports](data-models.md#load-a-csv-or-json-file) can put anything into the column.
 
-Also refused: a list as a key or with a `DEFAULT`, `DATE[]`, `BLOB[]`, and other item types, `STRING[][]`, a fixed size such as `DOUBLE[3]` (a [vector](cypher.md#vector-search) is a `BLOB` column), `IS :: LIST<STRING>`, and a vector index on a list column.
+Also refused: a list as a key (a primary key, `IS UNIQUE`, or `IS NODE KEY`) or with a `DEFAULT`, `DATE[]`, `BLOB[]`, and other item types, `STRING[][]`, a fixed size such as `DOUBLE[3]` (a [vector](cypher.md#vector-search) is a `BLOB` column), `IS :: LIST<STRING>`, and a vector index on a list column.
 
 ### Renaming a label or a relationship type
 

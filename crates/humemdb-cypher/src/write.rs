@@ -1833,7 +1833,11 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
         .map(|()| {
             // the items that the list does not take, by their JSON types
             let (other, items) = match declared {
-                ValueType::List(ListItem::Integer) => ("NOT IN ('integer')", "integers"),
+                // an integer beyond 64 bits has the JSON type too, and reads as a float
+                ValueType::List(ListItem::Integer) => (
+                    "NOT IN ('integer') OR typeof(atom) <> 'integer'",
+                    "integers",
+                ),
                 ValueType::List(ListItem::Float) => ("NOT IN ('real')", "floats"),
                 ValueType::List(ListItem::String) => ("NOT IN ('text')", "strings"),
                 ValueType::List(ListItem::Boolean) => ("NOT IN ('true', 'false')", "booleans"),

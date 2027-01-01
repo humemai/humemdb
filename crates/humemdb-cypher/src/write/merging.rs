@@ -448,6 +448,21 @@ impl<'a> Writer<'a> {
             .zip(&facts.collations)
             .filter(|(unique, _)| covers(unique))
             .collect();
+        // no constraint to suggest: a list is not a key, and equal values can differ as text
+        if let Some((i, _)) = node.properties.iter().take(pattern).find(|(i, _)| {
+            matches!(
+                source.properties[*i].value_type,
+                ValueType::Json | ValueType::List(_)
+            )
+        }) {
+            return Err(self.refuse(
+                node.span,
+                format!(
+                    "MERGE does not find a node by the list or map {}: MERGE on a property of a simple type, and write the list in ON CREATE SET",
+                    source.properties[*i].name
+                ),
+            ));
+        }
         if columns.is_empty() || constraints.is_empty() {
             let name = |column: &str| {
                 source

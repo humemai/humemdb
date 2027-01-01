@@ -1547,3 +1547,32 @@ fn a_list_type_that_is_not_built_is_refused() {
         assert!(e.contains(says), "{q}: {e}");
     }
 }
+
+#[test]
+fn a_list_is_not_a_key() {
+    let db = db();
+    for q in [
+        "CREATE CONSTRAINT FOR (n:x) REQUIRE n.name IS UNIQUE",
+        "ALTER TABLE x ADD f DOUBLE[]",
+    ] {
+        db.cypher(q, &[]).unwrap();
+    }
+    for kind in ["IS NODE KEY", "IS UNIQUE"] {
+        let e = cypher_error(
+            &db,
+            &format!("CREATE CONSTRAINT FOR (n:x) REQUIRE n.f {kind}"),
+        );
+        assert!(e.contains("is not a key"), "{e}");
+    }
+    let e = cypher_error(&db, "MERGE (n:x {f: [1.0]})");
+    assert!(e.contains("ON CREATE SET"), "{e}");
+    // SQL can put an integer beyond 64 bits in the column, which is no INT64
+    db.cypher("ALTER TABLE x ADD i INT64[]", &[]).unwrap();
+    db.execute(
+        "INSERT INTO x(name, i) VALUES ('a', '[9223372036854775808]')",
+        &[],
+    )
+    .unwrap();
+    let e = cypher_error(&db, "MATCH (n:x) SET n.i = n.i");
+    assert!(e.contains("integers"), "{e}");
+}

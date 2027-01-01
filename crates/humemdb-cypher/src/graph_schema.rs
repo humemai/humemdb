@@ -2462,6 +2462,16 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
         }
         real.push(m.col(p).map_or(p.clone(), |c| c.name.clone()));
     }
+    if matches!(s.kind, SchemaKind::Key | SchemaKind::Unique)
+        && let Some(c) = real
+            .iter()
+            .find(|c| matches!(m.value_type(c), ValueType::List(_)))
+    {
+        return Err(fail(
+            q,
+            format!("{label}.{c} is a list, which is not a key: constrain a STRING or INT64"),
+        ));
+    }
     let mut unique: Option<Vec<String>> = None;
     match s.kind {
         SchemaKind::Key => {

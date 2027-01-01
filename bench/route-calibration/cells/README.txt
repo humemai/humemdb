@@ -1,0 +1,2 @@
+The calibration of the automatic choice between SQLite and the DuckDB copy (humemai/humemdb#616). Harness commit: the line in the file COMMIT; src/ is `git archive <commit> Cargo.toml Cargo.lock rust-toolchain.toml crates bench/route-calibration bench/route-cost`.
+The questions and the reading rule are in src/bench/route-calibration/README.md, written before any result. The claims are listed at the head of run_ab.sh: build, then smoke, then data-<size>, then the timed cells-* (each after its data-<size>) and choice (after smoke). No claim names a host.

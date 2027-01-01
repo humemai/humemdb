@@ -391,7 +391,7 @@ In Cypher, pass `humemdb.fts_text(text)` (`humemdb::fts_text` in Rust) as the [p
 
 ## Vector
 
-A vector is a `BLOB` of packed 32-bit floats, or of 16-bit ones in about half the space ([half-size vectors](cypher.md#half-size-vectors-float16)). `vector_from_json` makes one, and `vector_distance` compares two, with the metric `'cosine'` or `'l2'`. The query below reads every row, so its time grows with the table.
+A vector is a `BLOB` of packed 32-bit floats, of 16-bit ones in about half the space ([half-size vectors](cypher.md#half-size-vectors-float16)), or of [`int8`, `uint8`, or bits](cypher.md#int8-uint8-and-bit-vectors) for data that arrives that way. `vector_from_json` makes one, and `vector_distance` compares two, with the metric `'cosine'` or `'l2'`. The query below reads every row, so its time grows with the table.
 
 ```python
 query = "[0.1, 0.9, 0]"
@@ -692,6 +692,7 @@ A new table takes its types from the Arrow schema, not from the values:
 | timestamp with a time zone | `TEXT` in UTC, as `2026-01-31T09:30:00+00:00`; a datetime on a node or relationship |
 | timestamp without a time zone | the same without `+00:00`; a local datetime on a node or relationship |
 | fixed-size list of `float32` | a vector: a `BLOB` of 32-bit floats, or of 16-bit ones where the column has an index of float16 vectors; a null or non-finite element is an error |
+| fixed-size list of `int8` or `uint8` | a vector [of that type](cypher.md#int8-uint8-and-bit-vectors) |
 | null | `TEXT`, every value `NULL` |
 
 A column of any other type (decimal, struct, variable-size list, time, duration, a list of `float64`) raises `ProgrammingError` with its name before anything is written: cast it, or leave it out. A null is `NULL`. A timestamp in nanoseconds is taken when it has whole microseconds. In a documents import each row is one JSON object of its columns, and a binary column is refused. An existing table keeps its declared types, as with a file, and a `BLOB` column takes strings as [a file's text](#load-a-csv-or-json-file): UTF-8 bytes, or a vector for a JSON array of numbers, so the key-value table loads from Parquet. A `float32` that goes into a `TEXT` column or a document is written with the shortest digits that read back as it (`0.1`, not `0.10000000149011612`), and a `NaN` is `NULL` in a `TEXT` column too. The vectors of a Cypher result come as fixed-size lists of `float32`, so they load back as vectors. A date or timestamp goes into an existing column as its text above, whatever the column is for, as an `INSERT` of it would, except into a column of bytes (`BLOB`, `BYTEA`, `BINARY`, `VARBINARY`), which refuses it ([dates](dates.md#the-first-comparison-is-refused)). Inside a transaction block, the code that produces the stream (a Python generator behind a `RecordBatchReader`) cannot use the same connection, and must not wait for another thread that does.

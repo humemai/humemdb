@@ -200,6 +200,12 @@ pub const VECTOR_EUCLIDEAN: &str = "humemdb_vector_euclidean";
 pub const VECTOR_BLOB: &str = "humemdb_vector_blob";
 /// [`VECTOR_BLOB`] for a column of float16 vectors.
 pub const VECTOR_BLOB16: &str = "humemdb_vector_blob16";
+/// [`VECTOR_BLOB`] for a column of int8 vectors, which takes only numbers that it holds as they are.
+pub const VECTOR_BLOB_INT8: &str = "humemdb_vector_blob_int8";
+/// [`VECTOR_BLOB_INT8`] for uint8.
+pub const VECTOR_BLOB_UINT8: &str = "humemdb_vector_blob_uint8";
+/// [`VECTOR_BLOB_INT8`] for bits, a list of 0 and 1.
+pub const VECTOR_BLOB_BIT: &str = "humemdb_vector_blob_bit";
 /// The blob of a JSON list of bytes, which is how JSON text carries the bytes under a key of a
 /// parameter's map; null stays null.
 pub const BYTES_BLOB: &str = "humemdb_bytes_blob";
@@ -500,6 +506,21 @@ pub const FUNCTIONS: &[Function] = &[
         name: VECTOR_BLOB16,
         arity: 2,
         call: |a| vector_blob(a[0], a[1], VectorType::Float16),
+    },
+    Function {
+        name: VECTOR_BLOB_INT8,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Int8),
+    },
+    Function {
+        name: VECTOR_BLOB_UINT8,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Uint8),
+    },
+    Function {
+        name: VECTOR_BLOB_BIT,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Bit),
     },
     Function {
         name: BYTES_BLOB,

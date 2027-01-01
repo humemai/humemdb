@@ -140,6 +140,7 @@ fn every_write(graph: GraphSettings) {
             let put = match ty {
                 VectorType::Float32 => "?2",
                 VectorType::Float16 => "vector16(?2)",
+                t => unreachable!("{t:?} takes no random floats"),
             };
             let mut rng = Rng(5);
             let write = |c: &Connection, sql: &str, id: i64, rng: &mut Rng| {

@@ -136,7 +136,7 @@ const CARRIED_FIXES: &[&str] = &[
     "bind the query vector as ",
     "bind a float32 blob or a JSON array",
     "the query vector must have ",
-    "use 'cosine', 'l2' or 'ip'",
+    "use 'cosine', 'l2', 'ip' or 'hamming'",
     "scale the vector, ",
     "rename that table or view",
     // the functions and checks of Cypher

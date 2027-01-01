@@ -5,8 +5,15 @@
 //! |---|---|
 //! | `float32` | `4n`: the numbers, little-endian |
 //! | `float16` | `2n + 1`: the numbers, little-endian, then the byte 5 |
+//! | `int8` | `n` bytes in two's complement, then the tail |
+//! | `uint8` | `n` bytes, then the tail |
+//! | `bit` | `n / 8` bytes, the first number in the highest bit of the first byte, then the tail |
 //!
-//! The form of `float16` is libSQL's. Its length is odd, so no blob can be read as the other type.
+//! The tail makes the length odd: one byte where the numbers take an even count of bytes, else a zero byte and one byte. The last
+//! byte is 6 or 7 for `int8`, 8 or 9 for `uint8`, and 10 or 11 for `bit` (the second of each after a zero byte).
+//!
+//! The form of `float16` is libSQL's. A blob of float32 has an even length and the others an odd one, and their last bytes differ,
+//! so no blob can be read as another type.
 
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -18,7 +25,7 @@ use half::slice::HalfFloatSliceExt;
 const FLOAT16: u8 = 5;
 
 /// What a blob that is no vector is told.
-pub const FORMS: &str = "a vector blob is 4 bytes for each number (float32), or 2 bytes for each number and one last byte 5 (float16)";
+pub const FORMS: &str = "a vector blob is 4 bytes for each number (float32), 2 bytes for each number and one last byte 5 (float16), or what vector_int8(), vector_uint8(), or vector_bit() returns";
 
 /// The largest dimension accepted by a vector index.
 pub const MAX_VECTOR_DIMENSIONS: usize = 4096;
@@ -61,14 +68,18 @@ impl Default for GraphSettings {
     }
 }
 
-/// Read a SQL column declaration `vector(N)` or `halfvec(N)`, case-insensitively.
-/// Only decimal dimensions in 1..=4096 are valid. Other types and malformed
+/// Read a SQL column declaration `vector(N)`, `halfvec(N)`, `i8vec(N)`, `u8vec(N)`, or `bitvec(N)`, case-insensitively.
+/// Only decimal dimensions in 1..=4096 are valid, and for `bitvec` a multiple of 8.
+/// No name holds `int`: SQLite would give such a column integer affinity. Other types and malformed
 /// declarations return `None`.
 pub fn declaration(ty: &str) -> Option<(VectorType, usize)> {
     let (name, size) = ty.trim().strip_suffix(')')?.split_once('(')?;
     let vector_type = match name.trim().to_ascii_lowercase().as_str() {
         "vector" => VectorType::Float32,
         "halfvec" => VectorType::Float16,
+        "i8vec" => VectorType::Int8,
+        "u8vec" => VectorType::Uint8,
+        "bitvec" => VectorType::Bit,
         _ => return None,
     };
     let size = size.trim();
@@ -76,9 +87,7 @@ pub fn declaration(ty: &str) -> Option<(VectorType, usize)> {
         return None;
     }
     let n = size.parse().ok()?;
-    (1..=MAX_VECTOR_DIMENSIONS)
-        .contains(&n)
-        .then_some((vector_type, n))
+    ((1..=MAX_VECTOR_DIMENSIONS).contains(&n) && vector_type.takes(n)).then_some((vector_type, n))
 }
 
 /// A sized vector column created by HumemDB. The BLOB prefix gives the column
@@ -88,27 +97,76 @@ pub fn stored_declaration(ty: &str) -> Option<(VectorType, usize)> {
     declaration(ty.strip_prefix("BLOB ")?)
 }
 
-/// The numbers that a vector index holds.
+/// The numbers that a vector column or index holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VectorType {
     #[default]
     Float32,
     Float16,
+    Int8,
+    Uint8,
+    Bit,
 }
 
 impl VectorType {
+    pub const ALL: [VectorType; 5] = [
+        VectorType::Float32,
+        VectorType::Float16,
+        VectorType::Int8,
+        VectorType::Uint8,
+        VectorType::Bit,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             VectorType::Float32 => "float32",
             VectorType::Float16 => "float16",
+            VectorType::Int8 => "int8",
+            VectorType::Uint8 => "uint8",
+            VectorType::Bit => "bit",
         }
     }
 
     /// The type that a statement names, in any case of letters.
     pub fn named(name: &str) -> Option<VectorType> {
-        [VectorType::Float32, VectorType::Float16]
+        Self::ALL
             .into_iter()
             .find(|t| t.name().eq_ignore_ascii_case(name))
+    }
+
+    /// The SQL function that makes a blob of this type.
+    pub fn function(self) -> &'static str {
+        match self {
+            VectorType::Float32 => "vector_from_json",
+            VectorType::Float16 => "vector16",
+            VectorType::Int8 => "vector_int8",
+            VectorType::Uint8 => "vector_uint8",
+            VectorType::Bit => "vector_bit",
+        }
+    }
+
+    /// Whether a vector of this type can have `n` numbers: bits fill whole bytes.
+    pub fn takes(self, n: usize) -> bool {
+        self != VectorType::Bit || n.is_multiple_of(8)
+    }
+
+    /// The last byte of a blob of `int8`, `uint8`, or `bit` with no zero byte before it.
+    fn tag(self) -> Option<u8> {
+        match self {
+            VectorType::Float32 | VectorType::Float16 => None,
+            VectorType::Int8 => Some(6),
+            VectorType::Uint8 => Some(8),
+            VectorType::Bit => Some(10),
+        }
+    }
+
+    /// The bytes of the numbers of a blob of `int8`, `uint8`, or `bit`, without the tail.
+    fn payload(self, b: &[u8]) -> &[u8] {
+        match b {
+            [numbers @ .., 0, last] if last % 2 == 1 => numbers,
+            [numbers @ .., _] => numbers,
+            [] => b,
+        }
     }
 
     /// The bytes of a vector of `n` numbers.
@@ -116,14 +174,23 @@ impl VectorType {
         match self {
             VectorType::Float32 => 4 * n,
             VectorType::Float16 => 2 * n + 1,
+            VectorType::Int8 | VectorType::Uint8 => (n + 1) | 1,
+            VectorType::Bit => (n.div_ceil(8) + 1) | 1,
         }
     }
 
     /// The type of the vector `b`; `None` where it is no vector.
     pub fn of(b: &[u8]) -> Option<VectorType> {
         match b {
-            [_, .., FLOAT16] if b.len() % 2 == 1 => Some(VectorType::Float16),
             [_, ..] if b.len() % 4 == 0 => Some(VectorType::Float32),
+            _ if b.len() % 2 == 0 => None,
+            [_, .., FLOAT16] => Some(VectorType::Float16),
+            // an even count of bytes, then the tag
+            [_, .., last] if last % 2 == 0 => {
+                Self::ALL.into_iter().find(|t| t.tag() == Some(*last))
+            }
+            // an odd count, a zero byte, then the tag and 1
+            [_, .., 0, last] => Self::ALL.into_iter().find(|t| t.tag() == Some(*last - 1)),
             _ => None,
         }
     }
@@ -136,22 +203,56 @@ impl VectorType {
             (VectorType::Float32, None) => {
                 format!("length({column}) > 0 AND length({column}) % 4 = 0")
             }
-            (VectorType::Float16, None) => {
-                format!("length({column}) > 1 AND length({column}) % 2 = 1")
-            }
+            (_, None) => format!("length({column}) > 1 AND length({column}) % 2 = 1"),
         };
-        match self {
-            VectorType::Float32 => length,
-            VectorType::Float16 => format!("{length} AND substr({column}, -1) = x'05'"),
+        let last = format!("substr({column}, -1)");
+        match (self, self.tag()) {
+            (VectorType::Float32, _) => length,
+            (_, Some(tag)) => format!("{length} AND {last} IN (x'{tag:02x}', x'{:02x}')", tag + 1),
+            (_, None) => format!("{length} AND {last} = x'05'"),
         }
     }
 
-    /// The numbers as a blob of this type.
-    pub fn encode(self, v: &[f32]) -> Result<Vec<u8>, NotFloat16> {
-        match self {
-            VectorType::Float32 => Ok(float32(v)),
-            VectorType::Float16 => float16(v),
+    /// The numbers as a blob of this type. `int8`, `uint8`, and `bit` take only numbers that they hold as they are.
+    pub fn encode(self, v: &[f32]) -> Result<Vec<u8>, Unheld> {
+        let exact = |low: f32, high: f32| {
+            let unheld = v
+                .iter()
+                .find(|x| !(x.fract() == 0.0 && (low..=high).contains(*x)));
+            unheld.map_or(Ok(()), |x| Err(Unheld::Number(self, *x)))
+        };
+        Ok(match self {
+            VectorType::Float32 => float32(v),
+            VectorType::Float16 => float16(v)?,
+            VectorType::Int8 => {
+                exact(-128.0, 127.0)?;
+                self.packed(v.iter().map(|x| (*x as i8) as u8).collect())
+            }
+            VectorType::Uint8 => {
+                exact(0.0, 255.0)?;
+                self.packed(v.iter().map(|x| *x as u8).collect())
+            }
+            VectorType::Bit => {
+                exact(0.0, 1.0)?;
+                if !self.takes(v.len()) {
+                    return Err(Unheld::Bits(v.len()));
+                }
+                let byte =
+                    |bits: &[f32]| bits.iter().fold(0u8, |b, x| (b << 1) | u8::from(*x == 1.0));
+                self.packed(v.chunks(8).map(byte).collect())
+            }
+        })
+    }
+
+    /// The blob of `int8`, `uint8`, or `bit` over the bytes of the numbers, which stay as they are.
+    pub fn packed(self, mut numbers: Vec<u8>) -> Vec<u8> {
+        let tag = self.tag().expect("int8, uint8, or bit");
+        if numbers.len() % 2 == 1 {
+            numbers.extend([0, tag + 1]);
+        } else {
+            numbers.push(tag);
         }
+        numbers
     }
 }
 
@@ -161,11 +262,11 @@ pub fn float32(v: &[f32]) -> Vec<u8> {
 }
 
 /// The numbers as a `float16` blob, each rounded to the nearest that there is, and to the even one of two that are as near.
-pub fn float16(v: &[f32]) -> Result<Vec<u8>, NotFloat16> {
+pub fn float16(v: &[f32]) -> Result<Vec<u8>, Unheld> {
     let mut half = vec![f16::ZERO; v.len()];
     half.convert_from_f32_slice(v);
     if let Some(at) = half.iter().position(|x| !x.is_finite()) {
-        return Err(NotFloat16(v[at]));
+        return Err(Unheld::Number(VectorType::Float16, v[at]));
     }
     let mut b = Vec::with_capacity(VectorType::Float16.bytes(v.len()));
     b.extend(half.iter().flat_map(|x| x.to_le_bytes()));
@@ -178,12 +279,15 @@ pub fn dimensions(b: &[u8]) -> Option<usize> {
     VectorType::of(b).map(|t| match t {
         VectorType::Float32 => b.len() / 4,
         VectorType::Float16 => b.len() / 2,
+        VectorType::Int8 | VectorType::Uint8 => t.payload(b).len(),
+        VectorType::Bit => 8 * t.payload(b).len(),
     })
 }
 
 /// The numbers of the vector `b`, of either type, which may be infinite or NaN; `None` where it is no vector.
 pub fn decode(b: &[u8]) -> Option<Vec<f32>> {
-    Some(match VectorType::of(b)? {
+    let t = VectorType::of(b)?;
+    Some(match t {
         VectorType::Float32 => {
             let numbers = b.as_chunks::<4>().0;
             numbers.iter().map(|x| f32::from_le_bytes(*x)).collect()
@@ -195,31 +299,60 @@ pub fn decode(b: &[u8]) -> Option<Vec<f32>> {
             half.convert_to_f32_slice(&mut v);
             v
         }
+        VectorType::Int8 => t.payload(b).iter().map(|x| f32::from(*x as i8)).collect(),
+        VectorType::Uint8 => t.payload(b).iter().map(|x| f32::from(*x)).collect(),
+        VectorType::Bit => {
+            let bits = |x: &u8| {
+                let x = *x;
+                (0..8).rev().map(move |i| f32::from((x >> i) & 1))
+            };
+            t.payload(b).iter().flat_map(bits).collect()
+        }
     })
 }
 
-/// A number that no `float16` holds.
+/// What a type cannot hold.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NotFloat16(pub f32);
+pub enum Unheld {
+    /// A number that the type does not hold.
+    Number(VectorType, f32),
+    /// A count of bits that does not fill whole bytes.
+    Bits(usize),
+}
 
-impl fmt::Display for NotFloat16 {
+impl fmt::Display for Unheld {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let x = self.0;
-        if x.is_finite() {
-            write!(
+        match *self {
+            Unheld::Bits(n) => write!(
+                f,
+                "a bit vector has a multiple of 8 numbers, and this one has {n}"
+            ),
+            Unheld::Number(VectorType::Float16, x) if x.is_finite() => write!(
                 f,
                 "{x} is too large for a float16 vector, whose largest number is 65504: scale the vector, or use a float32 index"
-            )
-        } else {
-            write!(
+            ),
+            Unheld::Number(VectorType::Int8, x) => write!(
                 f,
-                "a float16 vector holds finite numbers, and this one has {x}"
-            )
+                "an int8 vector holds whole numbers from -128 to 127, and this one has {x}: nothing is rounded"
+            ),
+            Unheld::Number(VectorType::Uint8, x) => write!(
+                f,
+                "a uint8 vector holds whole numbers from 0 to 255, and this one has {x}: nothing is rounded"
+            ),
+            Unheld::Number(VectorType::Bit, x) => write!(
+                f,
+                "a bit vector holds 0 and 1, and this one has {x}: nothing is rounded"
+            ),
+            Unheld::Number(t, x) => write!(
+                f,
+                "a {} vector holds finite numbers, and this one has {x}",
+                t.name()
+            ),
         }
     }
 }
 
-impl std::error::Error for NotFloat16 {}
+impl std::error::Error for Unheld {}
 
 #[cfg(test)]
 mod tests {
@@ -349,6 +482,50 @@ mod tests {
             assert_eq!(decode(&b).unwrap(), [0.5, -1.5, 3.0]);
             assert_eq!(VectorType::named(&t.name().to_uppercase()), Some(t));
         }
-        assert_eq!(VectorType::named("int8"), None);
+        assert_eq!(VectorType::named("int4"), None);
+    }
+
+    #[test]
+    fn int8_uint8_and_bit_vectors_keep_the_bytes_of_their_numbers() {
+        use VectorType::{Bit, Int8, Uint8};
+        for (t, numbers, blob) in [
+            (Int8, vec![-128.0, 127.0], vec![0x80, 0x7f, 6]),
+            (Int8, vec![-1.0], vec![0xff, 0, 7]),
+            (Uint8, vec![0.0, 255.0], vec![0, 255, 8]),
+            (Uint8, vec![1.0, 2.0, 3.0], vec![1, 2, 3, 0, 9]),
+            (
+                Bit,
+                [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.0; 8]].concat(),
+                vec![0x81, 0, 10],
+            ),
+            (Bit, vec![1.0; 8], vec![0xff, 0, 11]),
+        ] {
+            assert_eq!(t.encode(&numbers).unwrap(), blob);
+            assert_eq!(blob.len(), t.bytes(numbers.len()));
+            assert_eq!(VectorType::of(&blob), Some(t));
+            assert_eq!(dimensions(&blob), Some(numbers.len()));
+            assert_eq!(decode(&blob).unwrap(), numbers);
+        }
+        // every length, and numbers that look like a tail
+        for t in [Int8, Uint8] {
+            for n in 1..20 {
+                for x in [0.0, 5.0, 6.0, 7.0, 9.0, 11.0] {
+                    let v = vec![x; n];
+                    assert_eq!(decode(&t.encode(&v).unwrap()).unwrap(), v, "{t:?} {n} {x}");
+                }
+            }
+        }
+        for (t, x) in [
+            (Int8, 128.0),
+            (Int8, 0.5),
+            (Int8, f32::NAN),
+            (Uint8, -1.0),
+            (Bit, 2.0),
+        ] {
+            assert!(t.encode(&[x; 8]).is_err(), "{t:?} {x}");
+        }
+        assert_eq!(Bit.encode(&[1.0; 9]), Err(Unheld::Bits(9)));
+        assert_eq!(declaration("bitvec(16)"), Some((Bit, 16)));
+        assert_eq!(declaration("bitvec(12)"), None);
     }
 }

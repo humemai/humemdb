@@ -489,7 +489,8 @@ const FULLTEXT_OPTIONS_FIX: &str = "a full-text index reads `fulltext.analyzer` 
      and `fulltext.eventually_consistent`; send the command without the other options";
 
 const VECTOR_TYPE_FIX: &str = "`vector.type` is the type of the numbers that a vector index \
-     holds: write 'float32', the default, or 'float16', which takes half the space";
+     holds: write 'float32', the default, 'float16', which takes half the space, or, for data that arrives that way, 'int8', \
+     'uint8', or 'bit'";
 
 const QUANTIZATION_FIX: &str = "the only quantization option is `vector.quantization.bits`: \
      write it once as the integer 1, 2, 4, 8, 16, or 32, or omit it for the default of 8 bits per dimension";
@@ -498,8 +499,8 @@ const GRAPH_FIX: &str = "write `vector.max_degree` once as an integer from 8 to 
      and `vector.build_list_size` once as an integer from 8 to 4096 (default 64)";
 
 const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to 4096), \
-     `vector.similarity_function` ('cosine' or 'euclidean'), `vector.type` ('float32' or \
-     'float16'), `vector.quantization.bits` (1, 2, 4, 8, 16, or 32), `vector.max_degree` (8 to 512), \
+     `vector.similarity_function` ('cosine' or 'euclidean'), `vector.type` ('float32', \
+     'float16', 'int8', 'uint8', or 'bit'), `vector.quantization.bits` (1, 2, 4, 8, 16, or 32), `vector.max_degree` (8 to 512), \
      and `vector.build_list_size` (8 to 4096), and ignores vector.hnsw settings; send the command without the other options";
 
 /// The table a search index ranks: a node table, or the edge table of a relationship type, whose
@@ -769,6 +770,14 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         }
     }
     let vector_type = vector_type.unwrap_or_default();
+    if !fulltext
+        && dimensions
+            .and_then(|d| usize::try_from(d).ok())
+            .is_some_and(|d| !vector_type.takes(d))
+    {
+        let fix = "a bit vector has a multiple of 8 numbers: write such a `vector.dimensions`";
+        return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix.to_owned()).into());
+    }
     let name = index_name(s.name.as_ref(), s.kind, n.table, &columns, false);
     let search_table = if fulltext {
         format!("{FTS_PREFIX}{name}")
@@ -869,13 +878,11 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         }
         // a vector stored as JSON text is refused with its own fix
         let (t, c) = (quote(n.table), quote(&columns[0]));
-        let (convert, other, converted) = match vector_type {
-            VectorType::Float32 => (
-                "vector_from_json",
-                VectorType::Float16,
-                format!("vector_from_json(vector_to_json({c}))"),
-            ),
-            VectorType::Float16 => ("vector16", VectorType::Float32, format!("vector16({c})")),
+        let convert = vector_type.function();
+        // from a vector of any type: refused where a number does not fit, never rounded, but for float16
+        let converted = match vector_type {
+            VectorType::Float16 => format!("vector16({c})"),
+            _ => format!("{convert}(vector_to_json({c}))"),
         };
         let size = dimensions.and_then(|d| usize::try_from(d).ok());
         steps.push(check(format!(
@@ -886,35 +893,57 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 columns[0], n.table
             ))
         )));
-        // so is a vector of the other type, a blob of the wrong length, or a value that is no blob
+        // so is a vector of another type, a blob of the wrong length, or a value that is no blob
         let bytes = match (size, vector_type) {
-            (Some(d), t) => format!("{} bytes ({d} floats)", t.bytes(d)),
+            (Some(d), t @ (VectorType::Float32 | VectorType::Float16)) => {
+                format!("{} bytes ({d} floats)", t.bytes(d))
+            }
+            (Some(d), t) => format!("{} bytes ({d} numbers)", t.bytes(d)),
             (None, VectorType::Float32) => "a multiple of 4 bytes".to_owned(),
             (None, VectorType::Float16) => "2 bytes a number and a last byte 5".to_owned(),
+            (None, _) => "an odd count of bytes".to_owned(),
         };
-        let bits = match vector_type {
-            VectorType::Float32 => 32,
-            VectorType::Float16 => 16,
+        let numbers = match vector_type {
+            VectorType::Float32 => "32-bit floats",
+            VectorType::Float16 => "16-bit floats",
+            VectorType::Int8 => "int8 numbers",
+            VectorType::Uint8 => "uint8 numbers",
+            VectorType::Bit => "bits",
         };
         let wrong = format!(
             "typeof({c}) NOT IN ('null', 'text') AND NOT (typeof({c}) = 'blob' AND {})",
             vector_type.sql(&c, size)
         );
+        let others: Vec<VectorType> = VectorType::ALL
+            .into_iter()
+            .filter(|other| *other != vector_type && size.is_none_or(|d| other.takes(d)))
+            .collect();
         // what can be converted is not to be set to NULL
-        let lost = format!(
-            "{wrong} AND NOT (typeof({c}) = 'blob' AND {})",
-            other.sql(&c, size)
-        );
+        let another = others
+            .iter()
+            .map(|other| format!("({})", other.sql(&c, size)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let lost = format!("{wrong} AND NOT (typeof({c}) = 'blob' AND ({another}))");
+        let which = others
+            .iter()
+            .map(|other| {
+                format!(
+                    "WHEN typeof({c}) = 'blob' AND {} THEN {}",
+                    other.sql(&c, size),
+                    literal(&format!(
+                        "the column {} of {} holds {} vectors, and the index is one of {} vectors: convert them first, as in UPDATE {t} SET {c} = {converted}",
+                        columns[0], n.table, other.name(), vector_type.name()
+                    ))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         steps.push(check(format!(
-            "SELECT {} AS code, CASE WHEN typeof({c}) = 'blob' AND {} THEN {} ELSE {} END AS message FROM {t} WHERE {wrong} LIMIT 1",
+            "SELECT {} AS code, CASE {which} ELSE {} END AS message FROM {t} WHERE {wrong} LIMIT 1",
             literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
-            other.sql(&c, size),
             literal(&format!(
-                "the column {} of {} holds {} vectors, and the index is one of {} vectors: convert them first, as in UPDATE {t} SET {c} = {converted}",
-                columns[0], n.table, other.name(), vector_type.name()
-            )),
-            literal(&format!(
-                "the column {} of {} holds a value that is not a blob of {bytes} of {bits}-bit floats, which a vector index does not take: set the vector to NULL for those rows, as in UPDATE {t} SET {c} = NULL WHERE {lost}, or write it again with the right length, as in UPDATE {t} SET {c} = {convert}('[...]') WHERE ...",
+                "the column {} of {} holds a value that is not a blob of {bytes} of {numbers}, which a vector index does not take: set the vector to NULL for those rows, as in UPDATE {t} SET {c} = NULL WHERE {lost}, or write it again with the right length, as in UPDATE {t} SET {c} = {convert}('[...]') WHERE ...",
                 columns[0], n.table
             ))
         )));

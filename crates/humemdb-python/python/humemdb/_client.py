@@ -137,7 +137,7 @@ def _buffer(value, name: str | None):
             f"a vector parameter is a one-dimensional float32 buffer (format 'f'), this buffer has format "
             f"'{view.format}' and {view.ndim} dimensions",
             "misuse",
-            'pass `array.astype("float32")`, or bytes for a blob',
+            'pass `array.astype("float32")`, or bytes for a blob (int8 and uint8 data: `array.tobytes()` to vector_int8(?) or vector_uint8(?))',
         )
     # the blob of 32-bit floats that the embedded call binds
     return _encode(vector_bytes(view))

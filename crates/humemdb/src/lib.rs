@@ -4631,6 +4631,21 @@ impl Connection {
             .get(&table)
             .and_then(|t| t.columns.iter().find(|f| f.name == column))
             .and_then(|f| humemdb_vector_form::stored_declaration(&f.declared));
+        let bits = c.vector_type.or_else(|| declared.map(|(t, _)| t))
+            == Some(humemdb_vector::VectorType::Bit);
+        if c.hamming && !bits {
+            return Err(Error::Misuse(crate::Message::with_fix(
+                format!(
+                    "CREATE VECTOR INDEX {}: 'hamming' is the distance of bit vectors, and {table}.{column} holds none: ",
+                    c.name
+                ),
+                "use 'cosine' or 'l2', or declare the column bitvec(N)",
+            )));
+        }
+        // cosine is no default for bits
+        if bits && !c.metric_written {
+            c.cosine = false;
+        }
         let dimensions = match c.dimensions.or_else(|| declared.map(|(_, n)| n as i64)) {
             Some(d) => d,
             None => {

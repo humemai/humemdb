@@ -237,7 +237,7 @@ fn a_created_float16_index_is_searched_and_compared_as_a_list() {
         Response::Refused { fix, .. } => fix,
         other => panic!("{other:?}"),
     };
-    assert!(refused(&create("int8")).contains("'float32', the default, or 'float16'"));
+    assert!(refused(&create("int4")).contains("'float32', the default, 'float16'"));
     let fix = refused(&create("float16"));
     let convert = "UPDATE \"memory\" SET \"embedding\" = vector16(\"embedding\")";
     assert!(

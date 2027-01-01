@@ -119,7 +119,7 @@ impl CodeBits {
 }
 
 /// The codes of the rows and the distance between them: MinMax codes, each with a range of its own, or the numbers themselves,
-/// of which all that follows holds too. Nothing is trained: a row of any size is coded as
+/// which are kept as they are, with nothing of the `center` and `scale` below. Nothing is trained: a row of any size is coded as
 /// well as the first. The codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
 /// products, which keep little of the difference between rows that are far from zero and close to each other. And they are of it times
 /// `scale`, which makes the usual distance 1: the library tells no numbers apart that are within 1e-8, and its products must not
@@ -195,19 +195,22 @@ impl Coder {
         } else {
             v
         };
-        let v: Vec<f32> = v
-            .iter()
-            .zip(&self.center)
-            .map(|(x, c)| {
-                let x = (f64::from(*x) - f64::from(*c)) * self.scale;
-                x.clamp(-LARGEST, LARGEST) as f32
-            })
-            .collect();
+        // what a narrower code is made of
+        let moved = || -> Vec<f32> {
+            v.iter()
+                .zip(&self.center)
+                .map(|(x, c)| {
+                    let x = (f64::from(*x) - f64::from(*c)) * self.scale;
+                    x.clamp(-LARGEST, LARGEST) as f32
+                })
+                .collect()
+        };
         match self.bits {
-            CodeBits::One => self.compress::<1>(&v),
-            CodeBits::Two => self.compress::<2>(&v),
-            CodeBits::Four => self.compress::<4>(&v),
-            CodeBits::Eight => self.compress::<8>(&v),
+            CodeBits::One => self.compress::<1>(&moved()),
+            CodeBits::Two => self.compress::<2>(&moved()),
+            CodeBits::Four => self.compress::<4>(&moved()),
+            CodeBits::Eight => self.compress::<8>(&moved()),
+            // the code is the vector itself, with nothing taken off it or clipped
             CodeBits::Full => Ok(v.iter().flat_map(|x| x.to_le_bytes()).collect()),
         }
     }

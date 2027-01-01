@@ -39,10 +39,6 @@ impl std::panic::RefUnwindSafe for Aux {}
 /// The rows that wait for the end of a transaction, above which a search asks the next write to put them into the graph.
 const MANY: usize = 1_000;
 
-/// With codes of float32 the walk has the rows in the order of their vectors, but for the rounding of `f32`: this many rows in a
-/// row that are none of the nearest end the reading.
-const FULL_MISSES: usize = 8;
-
 /// The first column that is an argument: column 0 is `distance`.
 const FIRST: c_int = 1;
 const ARGUMENTS: c_int = 4;
@@ -283,19 +279,14 @@ impl Nearest<'_> {
     }
 
     /// The rows that the graph found, the nearest by their codes first, until so many in a row are none of the nearest that the rest,
-    /// which look farther still, are not worth reading: half of `k`, and at least `miss_floor`. Codes of float32 are the vectors:
-    /// [`FULL_MISSES`] in a row do, or `miss_floor` where that is fewer.
+    /// which look farther still, are not worth reading: half of `k`, and at least `miss_floor`.
     fn read_nearest(
         &mut self,
         conn: &Connection,
         found: Vec<(f32, i64)>,
         miss_floor: usize,
     ) -> Result<()> {
-        let limit = if self.meta.graph.quantization_bits == 32 {
-            miss_floor.min(FULL_MISSES)
-        } else {
-            miss_floor.max(self.k / 2)
-        };
+        let limit = miss_floor.max(self.k / 2);
         let mut q = conn.prepare_cached(&self.meta.row_sql())?;
         let (mut idle, mut last) = (0, f32::NEG_INFINITY);
         for (looks, id) in found {
@@ -626,32 +617,6 @@ mod tests {
             nearest.read_nearest(db, candidates, floor).unwrap();
             nearest.found().into_iter().map(|(_, id)| id).collect()
         })
-    }
-
-    #[test]
-    fn codes_of_32_bits_end_the_reading_after_a_few_rows_that_are_no_nearer() {
-        let full = GraphSettings {
-            quantization_bits: 32,
-            ..GraphSettings::default()
-        };
-        // row 1 is the nearest, and comes after `misses` rows that are none of the nearest so far
-        let found = |graph, misses: i64| {
-            let order = [2]
-                .into_iter()
-                .chain(3..3 + misses)
-                .chain([1])
-                .enumerate()
-                .map(|(i, id)| (i as f32, id))
-                .collect::<Vec<_>>();
-            with_graph(1, graph, |db, mut nearest| {
-                nearest.read_nearest(db, order, 20).unwrap();
-                nearest.found()[0].1
-            })
-        };
-        let last = FULL_MISSES as i64;
-        assert_eq!(found(full, last - 1), 1);
-        assert_eq!(found(full, last), 2);
-        assert_eq!(found(GraphSettings::default(), last), 1);
     }
 
     fn with_rows<T>(k: usize, f: impl FnOnce(&Connection, Nearest<'_>) -> T) -> T {

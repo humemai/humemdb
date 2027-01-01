@@ -58,6 +58,30 @@ All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carri
 
 The other types of LadybugDB (`UUID`, `INTERVAL`, lists of other types, nested and fixed-size lists, structs, maps, `DECIMAL`, the unsigned integers) are refused, and so is a multiplicity such as `MANY_ONE`, which nothing would enforce. Each refusal names the type to write instead (`STRING` for a UUID, a `STRING` of JSON for a map).
 
+### A property that holds the creation time
+
+From 0.13.0. `DEFAULT current_timestamp()`, as LadybugDB writes it, fills a `TIMESTAMPTZ` or `TIMESTAMP` property of a new node or relationship with the time it is created, when the write leaves the property out. It works in `CREATE NODE TABLE`, `CREATE REL TABLE`, and `ALTER TABLE ... ADD`:
+
+```python
+notes = humemdb.connect(":memory:")
+notes.cypher("CREATE NODE TABLE note(id SERIAL PRIMARY KEY, body STRING, created TIMESTAMPTZ DEFAULT current_timestamp())")
+notes.cypher("CREATE (:note {body: 'from Cypher'})")
+notes.execute("INSERT INTO note(body) VALUES ('from SQL')")
+for row in notes.cypher("MATCH (n:note) RETURN n.body AS body, n.created AS created"):
+    print(row["body"], type(row["created"]).__name__, row["created"].tzinfo)
+```
+
+```text
+from Cypher datetime UTC
+from SQL datetime UTC
+```
+
+- The value is stored in the [standard form](dates.md) of the type, in UTC, to the millisecond. A `TIMESTAMP` property gets the UTC time without an offset, as `localdatetime()` gives it. Like any datetime column, it needs the [index of the standard form](dates.md#the-first-comparison-is-refused) before the first comparison.
+- It is the column's `DEFAULT` in SQLite, so SQL, [imports](data-models.md#load-a-csv-or-json-file), and other SQLite programs fill it too. A value that the write gives is kept. SQL that writes `NULL` stores `NULL`, and so does an imported `null` or empty CSV field. A Cypher `CREATE` with a null value takes the default, as with any default, and says so in a notice.
+- The clock is read by the SQL statement that inserts the row. A Cypher statement may run several, so two of its rows can differ by milliseconds, from each other and from `datetime()`.
+- `ALTER TABLE ... ADD` takes it only while the table holds no rows, since SQLite cannot add such a column otherwise. The refusal says what to do instead.
+- No other function is taken after `DEFAULT`, and no other property type takes this one.
+
 ### List properties
 
 From 0.13.0. `STRING[]`, `INT64[]`, `DOUBLE[]`, and `BOOL[]` (and the other names of the four item types) declare a list, in `CREATE NODE TABLE`, `CREATE REL TABLE`, and `ALTER TABLE ... ADD`. As in Neo4j, a list holds items of one type and no null, and may be empty.

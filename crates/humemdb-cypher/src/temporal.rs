@@ -67,6 +67,21 @@ pub fn is_runner_filled(name: &str) -> bool {
 /// [`NOW_DATE`] and [`NOW_LOCALDATETIME`] the day and the time of that text, without the offset.
 pub const CLOCK_SQL: &str = "SELECT CAST(round(unixepoch('now', 'subsec') * 1000) AS INTEGER)";
 
+/// `DEFAULT current_timestamp()` of a `datetime` column, as the schema holds it (#1366): the time
+/// of the SQL statement that inserts the row, in the standard form. It is plain SQLite, so the file
+/// opens and fills the column in other programs too. SQLite reads the clock to the millisecond.
+pub const DEFAULT_DATETIME: &str =
+    "replace(strftime('%Y-%m-%dT%H:%M:%f000+00:00', 'now'), '.000000', '')";
+
+/// The same for a `localdatetime` column: the time in UTC, as `localdatetime()` gives it.
+pub const DEFAULT_LOCALDATETIME: &str =
+    "replace(strftime('%Y-%m-%dT%H:%M:%f000', 'now'), '.000000', '')";
+
+/// Whether the column default `default` is one of the two of `current_timestamp()`.
+pub fn is_current_timestamp(default: &str) -> bool {
+    [DEFAULT_DATETIME, DEFAULT_LOCALDATETIME].contains(&default)
+}
+
 /// Seconds from 0000-01-01 to 1970-01-01.
 fn unix_epoch() -> i64 {
     days_from(1970, 1, 1) * 86_400

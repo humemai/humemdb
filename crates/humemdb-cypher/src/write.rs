@@ -1000,6 +1000,11 @@ fn held_rows<H: Host>(host: &mut H) -> Result<i64, Stopped<H::Error>> {
 
 /// The notice of a column that takes its default.
 pub fn default_notice(table: &str, column: &str, default: &str) -> String {
+    let default = if crate::temporal::is_current_timestamp(default) {
+        "current_timestamp()"
+    } else {
+        default
+    };
     format!(
         "the column {column} of the table {table} takes its default {default}, a property that Neo4j would not set"
     )

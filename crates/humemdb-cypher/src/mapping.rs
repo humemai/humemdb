@@ -611,15 +611,12 @@ fn pair_of(t: &Table) -> Option<&Vec<String>> {
         .chain(&b.columns)
         .map(String::as_str)
         .collect();
+    let read = |c: &String| t.columns.iter().any(|x| x.name == *c);
     t.unique
         .iter()
         .chain(&t.unique_indexes)
-        .find(|u| u.len() == ends.len() && set(u) == ends)
-}
-
-/// What tells the rows of a table apart: its key, or else the pair of its foreign keys.
-fn row_key(t: &Table) -> Option<Vec<String>> {
-    key_of(t).or_else(|| pair_of(t).cloned())
+        // a generated column is not among the columns, and nothing may join over it
+        .find(|u| u.len() == ends.len() && set(u) == ends && u.iter().all(read))
 }
 
 pub(crate) fn key_of(t: &Table) -> Option<Vec<String>> {
@@ -910,7 +907,8 @@ impl Mapping {
             if t.name.starts_with("humemdb_") {
                 continue;
             }
-            let Some(mut key) = row_key(t) else {
+            let own = key_of(t);
+            let Some(mut key) = own.clone().or_else(|| pair_of(t).cloned()) else {
                 out.notes.push(Note::NoKey {
                     table: t.name.clone(),
                 });
@@ -926,7 +924,7 @@ impl Mapping {
                     .tables
                     .iter()
                     .find(|x| x.name == name)
-                    .and_then(row_key)
+                    .and_then(key_of)
                     .is_some()
             };
             let ends_are_nodes = t
@@ -940,13 +938,24 @@ impl Mapping {
             } else {
                 pair_of(t)
                     .filter(|p| {
-                        p.iter().all(|c| t.not_null.contains(c))
+                        // only a primary key: a unique column may be null in many rows
+                        !t.primary_key.is_empty()
                             && !key.iter().any(|c| fk_cols.contains(c.as_str()))
+                            && p.iter().all(|c| t.not_null.contains(c))
                     })
                     .cloned()
             };
             let junction = t.foreign_keys.len() == 2 && pair.is_some() && ends_are_nodes;
-            if junction && referenced.contains(t.name.as_str()) {
+            let referenced_junction =
+                junction && referenced.iter().any(|r| r.eq_ignore_ascii_case(&t.name));
+            // a unique index keys no table: one that is no relationship stays unmapped
+            if own.is_none() && (!junction || referenced_junction) {
+                out.notes.push(Note::NoKey {
+                    table: t.name.clone(),
+                });
+                continue;
+            }
+            if referenced_junction {
                 // a relationship cannot be the end of another one: keep it a node (decided
                 // 2026-11-30, docs/research/cypher-mapping.md, rule 2)
                 out.notes.push(Note::ReferencedJunction {
@@ -1008,7 +1017,7 @@ impl Mapping {
             node_tables.push(t);
         }
         for t in node_tables {
-            let key = row_key(t).unwrap_or_default();
+            let key = key_of(t).unwrap_or_default();
             for fk in &t.foreign_keys {
                 let Some(target) = out.mapping.nodes.iter().find(|n| n.table == fk.table) else {
                     out.notes.push(Note::TargetNotANode {

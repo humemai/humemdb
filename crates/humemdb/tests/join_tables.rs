@@ -153,3 +153,52 @@ fn a_key_that_sqlite_does_not_fill_is_not_left_null() {
     )
     .unwrap();
 }
+
+#[test]
+fn only_a_primary_key_and_a_qualifying_table_count() {
+    let refs = "person_id INTEGER NOT NULL REFERENCES person(id), \
+                city_id INTEGER NOT NULL REFERENCES city(id)";
+    // a nullable unique column is no key of a relationship
+    let db = open(&format!(
+        "CREATE TABLE lives(tag TEXT UNIQUE, {refs}, UNIQUE (person_id, city_id))"
+    ));
+    let found = db.cypher("MATCH (x:lives) RETURN x", &[]).unwrap();
+    assert!(
+        found
+            .notices
+            .iter()
+            .all(|n| !n.contains("not in the mapping"))
+    );
+    // a reference to the table, in another case, keeps it a node
+    let db = open(&format!(
+        "CREATE TABLE lives(id INTEGER PRIMARY KEY, {refs}, UNIQUE (person_id, city_id)); \
+         CREATE TABLE note(id INTEGER PRIMARY KEY, l INTEGER REFERENCES LIVES(id))"
+    ));
+    let found = db.cypher("MATCH (x:lives) RETURN x", &[]).unwrap();
+    assert!(
+        found
+            .notices
+            .iter()
+            .all(|n| !n.contains("not in the mapping"))
+    );
+    // a table with only a unique index and an end that is no node stays unmapped
+    let db = open(
+        "CREATE TABLE log(line TEXT); \
+         CREATE TABLE lives(person_id INTEGER REFERENCES person(id), n INTEGER REFERENCES log(rowid)); \
+         CREATE UNIQUE INDEX pair ON lives(person_id, n)",
+    );
+    let found = db.cypher("MATCH (x:lives) RETURN x", &[]).unwrap();
+    assert!(
+        found
+            .notices
+            .iter()
+            .any(|n| n.contains("not in the mapping"))
+    );
+    // a generated reference leaves the rest of the graph working
+    let db = open(
+        "CREATE TABLE lives(person_id INTEGER REFERENCES person(id), c INTEGER, \
+         city_id INTEGER GENERATED ALWAYS AS (c) REFERENCES city(id)); \
+         CREATE UNIQUE INDEX pair ON lives(person_id, city_id)",
+    );
+    db.cypher("MATCH (p:person) RETURN p.id", &[]).unwrap();
+}

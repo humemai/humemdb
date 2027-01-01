@@ -21,6 +21,8 @@ struct Written<'a> {
     ids: Vec<String>,
     /// The property names of a `MERGE` of one node.
     merged: Option<Vec<&'a str>>,
+    /// The property names that a `SET` changes.
+    sets: Vec<&'a str>,
     /// The labels at the start and the end of a relationship.
     ends: Option<(&'a str, &'a str)>,
 }
@@ -31,7 +33,7 @@ struct Walk<'a> {
     /// Variables of one label or one type: the name, and whether it is a type.
     variables: Vec<(&'a str, &'a str, bool)>,
     matched: bool,
-    /// The variables that `CREATE` or `MERGE` bound.
+    /// The variables that `CREATE` bound.
     made: Vec<&'a str>,
 }
 
@@ -118,6 +120,10 @@ impl<'a> Walk<'a> {
         {
             return Err(None);
         }
+        // a `MERGE` writes one relationship at most
+        if merge && path.steps.len() > 1 {
+            return Err(None);
+        }
         // the nodes of a `MERGE` of a relationship are bound before it
         let bound = merge && !path.steps.is_empty();
         for n in nodes() {
@@ -150,6 +156,12 @@ impl<'a> Walk<'a> {
                     match &value.kind {
                         ast::ExprKind::Integer(i) => w.ids.push(format!("i{i}")),
                         ast::ExprKind::String(s) => w.ids.push(format!("s{s}")),
+                        ast::ExprKind::Unary(ast::UnaryOp::Negate, x) => match x.kind {
+                            ast::ExprKind::Integer(i) => {
+                                w.ids.push(format!("i{}", i.wrapping_neg()));
+                            }
+                            _ => return Err(None),
+                        },
                         _ => return Err(None),
                     }
                 }
@@ -158,7 +170,9 @@ impl<'a> Walk<'a> {
                 self.property(&label.text, false, &key.text, value)?;
             }
             self.bind(&n.variable, &n.labels, false);
-            self.made.extend(n.variable.iter().map(|v| v.text.as_str()));
+            if !merge {
+                self.made.extend(n.variable.iter().map(|v| v.text.as_str()));
+            }
         }
         let mut left = &path.start;
         for (r, right) in &path.steps {
@@ -186,7 +200,9 @@ impl<'a> Walk<'a> {
                 Some(ast::Properties::Parameter(_)) => return Err(None),
             }
             self.bind(&r.variable, &r.types, true);
-            self.made.extend(r.variable.iter().map(|v| v.text.as_str()));
+            if !merge {
+                self.made.extend(r.variable.iter().map(|v| v.text.as_str()));
+            }
             left = right;
         }
         Ok(())
@@ -203,10 +219,7 @@ impl<'a> Walk<'a> {
             return Err(None);
         };
         let (name, is_type) = self.variable(variable).ok_or(None)?;
-        // `id` may be the key, which a statement does not set
-        if key.text == "id" {
-            return Err(None);
-        }
+        self.entry(name, is_type).sets.push(&key.text);
         self.property(name, is_type, &key.text, value)
     }
 
@@ -232,6 +245,21 @@ impl<'a> Walk<'a> {
             }
             ast::Clause::Merge(m) => {
                 self.write(&m.pattern, true)?;
+                // `ON CREATE SET` and `ON MATCH SET` change only what the `MERGE` writes
+                let own = match m.pattern.steps.first() {
+                    Some((r, _)) => &r.variable,
+                    None => &m.pattern.start.variable,
+                };
+                let own = own.as_ref().map(|v| v.text.as_str());
+                if m.on_create.iter().chain(&m.on_match).any(|item| {
+                    let (ast::SetItem::Property { variable, .. }
+                    | ast::SetItem::Map { variable, .. }) = item;
+                    own != Some(variable.text.as_str())
+                }) {
+                    return Err(Some(
+                        "ON CREATE SET and ON MATCH SET change what their MERGE writes: write another change as a SET after the MERGE".to_owned(),
+                    ));
+                }
                 if rewrites(m) {
                     return Err(None);
                 }
@@ -561,6 +589,15 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                 if w.merged.is_some() && n.key.len() != 1 {
                     return Err(None);
                 }
+                // a `SET` needs a key of one column, and does not change it
+                let is_key = |name: &&str| {
+                    n.properties.iter().any(|p| {
+                        p.name == *name && n.key.iter().any(|k| k.eq_ignore_ascii_case(&p.column))
+                    })
+                };
+                if !w.sets.is_empty() && (n.key.len() != 1 || w.sets.iter().any(is_key)) {
+                    return Err(None);
+                }
                 alter(m, &n.table, &n.properties, w, &mut run)?;
                 let new_name = |k: &&str| !n.properties.iter().any(|p| p.name == *k);
                 let added = w
@@ -570,11 +607,19 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                 if added && !ours(m, &n.table) {
                     return Err(None);
                 }
-                // a `MERGE` on columns that exist needs a constraint that this does not judge
-                if !added && w.merged.as_ref().is_some_and(|names| *names != n.key) {
-                    return Err(None);
+                // a `MERGE` on columns that exist finds its node by the key or by a uniqueness
+                // constraint that the table has already
+                if !added && let Some(names) = &w.merged {
+                    let columns: Vec<String> = names
+                        .iter()
+                        .filter_map(|k| n.properties.iter().find(|p| p.name == *k))
+                        .map(|p| p.column.clone())
+                        .collect();
+                    if !unique(m, &n.table, &columns) {
+                        return Err(None);
+                    }
                 }
-                (w.merged.as_ref(), n.key.clone())
+                (w.merged.as_ref().filter(|_| added), n.key.clone())
             }
             _ => return Err(None),
         };

@@ -229,6 +229,9 @@ fn value(a: &dyn Array, i: usize) -> Result<Value, String> {
                 _ => None,
             };
             if let Some((t, bytes)) = numbers {
+                if items.is_empty() {
+                    return Err("a vector has at least one number".to_owned());
+                }
                 if items.null_count() > 0 {
                     return Err("a vector cannot hold a null".to_owned());
                 }

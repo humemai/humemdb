@@ -717,3 +717,5 @@ def test_int8_and_uint8_lists_keep_their_type(conn, pa):
     assert conn.execute("SELECT i = vector_int8(?) FROM d", (raw,)).fetchone() == (1,)
     with pytest.raises(humemdb.ProgrammingError, match="vector_int8"):
         conn.execute("SELECT ?", (array.array("b", [1]),))
+    with pytest.raises(humemdb.DataError, match="at least one number"):
+        conn.import_arrow(pa.table({"v": pa.array([[]], pa.list_(pa.int8(), 0))}), table="empty")

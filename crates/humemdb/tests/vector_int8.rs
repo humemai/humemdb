@@ -242,6 +242,12 @@ fn cypher_writes_lists_and_a_vector_index_names_the_type() {
         .cypher(create, &[("id", 2.into()), ("v", list(&[0.5, 7.0, 255.0]))])
         .unwrap_err();
     assert!(e.to_string().contains("nothing is rounded"), "{e}");
+    for x in [1.000_000_01, 127.000_001] {
+        let e = db
+            .cypher(create, &[("id", 3.into()), ("v", list(&[x, 7.0, 255.0]))])
+            .unwrap_err();
+        assert!(e.to_string().contains("nothing is rounded"), "{x}: {e}");
+    }
 }
 
 #[test]

@@ -217,6 +217,15 @@ pub struct Step {
     /// `Some` for `*m..n`; every hop may take any of `choices`.
     pub length: Option<Length>,
     pub node: VarId,
+    /// What every relationship of a variable-length step, or of a `shortestPath()`, must pass:
+    /// a test that reads `rel`, values, and parameters. It is applied to each hop as it is taken.
+    pub test: Option<Expr>,
+}
+
+impl Step {
+    fn require(&mut self, test: Expr) {
+        self.test = conjunction(self.test.take().into_iter().chain([test]).collect());
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1632,7 +1641,7 @@ const ROUND_FIX: &str =
     "round to a whole number with round(x), or round to a precision in the host";
 const NUMBER_FIX: &str = "pass a number: a numeric property, a literal, or toFloat() of the value";
 /// The fix for path uses that cannot return the ordered lists.
-const PATH_FIX: &str = "read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables";
+const PATH_FIX: &str = "read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables; to filter its relationships, make all(r IN relationships(p) WHERE ...) or none(...) a condition of the MATCH's WHERE of its own, joined by AND, that reads only r, values, and parameters";
 
 const SUBSTRING_FIX: &str = "pass a string, and the start and length as literal integers of 0 or more, as in substring(n.text, 0, 100); convert other values with toString()";
 const REPLACE_FIX: &str = "pass strings, and the text to replace as a literal that is not empty, as in replace(n.name, ' ', '_')";
@@ -3051,11 +3060,30 @@ impl Resolver<'_> {
             return Ok(vec![self.search_subclause(mc, s)?]);
         }
         let known = self.vars.len();
-        let (paths, mut filter) = self.bind_paths(&mc.patterns, false, true)?;
+        let (mut paths, mut filter) = self.bind_paths(&mc.patterns, false, true)?;
         if let Some(w) = &mc.where_clause {
-            let f = self.expr(w, false)?;
-            self.predicate(&f, w.span)?;
-            filter.push(f);
+            let mut all = Vec::new();
+            and_operands(w, &mut all);
+            let mut rest = Vec::new();
+            for &c in &all {
+                if !self.hop_test(c, &mc.patterns, &mut paths, &mut filter)? {
+                    rest.push(c);
+                }
+            }
+            // with none of them taken, the `WHERE` is read as one expression
+            let split = rest.len() < all.len();
+            if !split {
+                rest = vec![w];
+            }
+            for c in rest {
+                let f = self.expr(c, false)?;
+                if split {
+                    // it was an operand of `AND`
+                    self.boolean_operand(&f, c.span)?;
+                }
+                self.predicate(&f, c.span)?;
+                filter.push(f);
+            }
         }
         if !mc.optional && paths.iter().any(|p| p.shortest) {
             return Ok(ends_before_search(paths, filter, known));
@@ -3065,6 +3093,82 @@ impl Resolver<'_> {
             paths,
             filter: conjunction(filter),
         }])
+    }
+
+    /// Take `all(r IN relationships(p) WHERE ...)`, or `none(...)`, as a test on each
+    /// relationship of the path `p`, which has a variable-length step or is a `shortestPath()`.
+    /// `false` leaves the condition to be read as any other.
+    fn hop_test(
+        &mut self,
+        condition: &ast::Expr,
+        patterns: &[ast::PathPattern],
+        paths: &mut [Path],
+        filter: &mut Vec<Expr>,
+    ) -> Result<bool, Error> {
+        use ast::{ExprKind as K, QuantKind};
+        let K::Quantifier {
+            kind: kind @ (QuantKind::All | QuantKind::None),
+            variable,
+            list,
+            predicate,
+        } = &condition.kind
+        else {
+            return Ok(false);
+        };
+        let K::Function {
+            name,
+            distinct: false,
+            arguments,
+        } = &list.kind
+        else {
+            return Ok(false);
+        };
+        let [K::Variable(of)] = arguments.iter().map(|a| &a.kind).collect::<Vec<_>>()[..] else {
+            return Ok(false);
+        };
+        let named = |p: &ast::PathPattern| p.variable.as_ref().is_some_and(|v| v.text == *of);
+        let Some(path) = patterns.iter().position(named).map(|i| &mut paths[i]) else {
+            return Ok(false);
+        };
+        let varies = path.steps.iter().any(|s| s.length.is_some());
+        if !name.text.eq_ignore_ascii_case("relationships") || !(path.shortest || varies) {
+            return Ok(false);
+        }
+        // a bounded path can also be tested over its list, which reads more than a hop does
+        let listed = !path.shortest
+            && !path
+                .steps
+                .iter()
+                .any(|s| s.length.is_some_and(Length::unbounded));
+        // every hop is read before any is tested, so that the fallback leaves none behind
+        let mut tests = Vec::new();
+        for step in &path.steps {
+            let rel = step.rel;
+            // what a notice calls it
+            self.vars[rel].name.clone_from(&variable.text);
+            let test = self
+                .with_element(variable, rel, |r| r.expr(predicate, false))
+                .and_then(|test| {
+                    self.element_predicate(&test, "a quantifier", condition.span)?;
+                    Ok(test)
+                });
+            match test {
+                Ok(test) if crate::plan::reads_only(&test, rel) => tests.push(match kind {
+                    QuantKind::None => Expr::Unary(UnaryOp::Not, Box::new(test)),
+                    _ => test,
+                }),
+                Err(e) if !listed => return Err(e),
+                _ => return Ok(false),
+            }
+        }
+        for (step, test) in path.steps.iter_mut().zip(tests) {
+            if step.length.is_some() || path.shortest {
+                step.require(test);
+            } else {
+                filter.push(test);
+            }
+        }
+        Ok(true)
     }
 
     /// Bind the variables of `patterns`, narrow the labels and relationship sources, and return
@@ -3103,13 +3207,6 @@ impl Resolver<'_> {
             for (rp, np) in &p.steps {
                 let rel = self.rel(rp, predicate)?;
                 if let Some(props) = &rp.properties {
-                    if rp.length.is_some() {
-                        return Err(self.refuse(
-                            "read.var_length.properties",
-                            rp.span,
-                            "test the relationships of a variable-length path by their ends, or match a fixed number of hops with the map on each relationship, as in (a)-[:KNOWS {w: 1}]->()-[:KNOWS {w: 1}]->(b)",
-                        ));
-                    }
                     maps.push((rel, props));
                 }
                 let choices = self.choices(rp)?;
@@ -3122,6 +3219,7 @@ impl Resolver<'_> {
                     choices,
                     length: rp.length,
                     node,
+                    test: None,
                 });
             }
             let var = match &p.variable {
@@ -3233,7 +3331,26 @@ impl Resolver<'_> {
                         let value = self.expr(e, false)?;
                         let prop = self.property(v, &k.text);
                         self.path_comparison(BinaryOp::Eq, &prop, &value, k.span)?;
-                        filter.push(Expr::Binary(BinaryOp::Eq, Box::new(prop), Box::new(value)));
+                        let reads_own = crate::plan::reads_only(&value, v);
+                        let test = Expr::Binary(BinaryOp::Eq, Box::new(prop), Box::new(value));
+                        // on a hop of a variable-length step or of a shortestPath()
+                        let hop = paths.iter_mut().find_map(|p: &mut Path| {
+                            let shortest = p.shortest;
+                            p.steps
+                                .iter_mut()
+                                .find(|s| s.rel == v && (shortest || s.length.is_some()))
+                        });
+                        match hop {
+                            Some(step) if reads_own => step.require(test),
+                            Some(_) => {
+                                return Err(self.refuse(
+                                    "read.var_length.properties",
+                                    e.span,
+                                    "give the map of a variable-length or shortestPath() relationship values and parameters, as in [:KNOWS* {since: $year}]",
+                                ));
+                            }
+                            None => filter.push(test),
+                        }
                     }
                 }
             }
@@ -3401,7 +3518,7 @@ impl Resolver<'_> {
             return Err(self.refuse(
                 "read.var_length.bounded",
                 n.span,
-                "leave the relationship of a variable-length pattern unnamed",
+                "leave the relationship of a variable-length pattern unnamed; to filter its relationships, name the path and write WHERE all(r IN relationships(p) WHERE ...)",
             ));
         }
         let start = self.push("", VarKind::Node { labels: Vec::new() }, true);
@@ -6595,6 +6712,9 @@ fn number(e: &mut Expr, outer: &BTreeSet<VarId>, local: &mut Vec<VarId>) {
                 for s in &mut p.steps {
                     renumber(&mut s.rel, outer, local);
                     renumber(&mut s.node, outer, local);
+                    if let Some(test) = &mut s.test {
+                        number(test, outer, local);
+                    }
                 }
             }
         }
@@ -6886,6 +7006,17 @@ fn ends_before_search(paths: Vec<Path>, filter: Vec<Expr>, known: usize) -> Vec<
     }
     out.reverse();
     out
+}
+
+/// The conditions that `AND` joins.
+fn and_operands<'q>(e: &'q ast::Expr, out: &mut Vec<&'q ast::Expr>) {
+    match &e.kind {
+        ast::ExprKind::Binary(ast::BinaryOp::And, a, b) => {
+            and_operands(a, out);
+            and_operands(b, out);
+        }
+        _ => out.push(e),
+    }
 }
 
 fn split_and(e: Expr, out: &mut Vec<Expr>) {

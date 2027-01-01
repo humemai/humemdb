@@ -256,6 +256,8 @@ pub struct ReachEdge {
     /// The node tables of the two ends, each with its key columns.
     pub from_node: (String, Vec<String>),
     pub to_node: (String, Vec<String>),
+    /// What the row of `table`, named `e`, must pass for the step to be taken.
+    pub test: Option<SExpr>,
 }
 
 /// The key table of a search index over a node table whose key is not an integer: its `rid` is
@@ -3983,6 +3985,7 @@ impl Planner<'_> {
             let next = (next, arrive);
             let (hl, hr) = if back { (&next, &at) } else { (&at, &next) };
             let (holder, rel) = self.hop(c, hl, hr, undirected, &mut tables, &mut preds);
+            preds.extend(self.hop_test(step, c.source, &holder, &rel)?);
             let rel = walk_name(0, &holder, &rel).1;
             tables.push((self.m.nodes[arrive].table.clone(), next.0.clone()));
             let token = SExpr::Call(SqlFn::WalkToken(c.source), rel);
@@ -4365,19 +4368,56 @@ impl Planner<'_> {
                 .collect();
             preds.push(SExpr::Not(Box::new(and(same))));
         }
-        let key = match &s.origin {
-            RelationshipOrigin::Table { key, .. } => key
-                .iter()
-                .map(|k| self.read(holder_table, &holder, k))
-                .collect(),
-            RelationshipOrigin::ForeignKey { .. } => s
-                .from
-                .columns
-                .iter()
-                .map(|k| self.read(holder_table, &holder, k))
-                .collect(),
-        };
+        let key = self.rel_key(c.source, &holder);
         (holder, key)
+    }
+
+    /// The key of the row of a relationship of `source`, in the table that holds it as `holder`.
+    fn rel_key(&self, source: usize, holder: &str) -> Vec<SExpr> {
+        let s = &self.m.relationships[source];
+        let (table, columns) = match &s.origin {
+            RelationshipOrigin::Table { table, key, .. } => (table, key),
+            RelationshipOrigin::ForeignKey { table } => (table, &s.from.columns),
+        };
+        columns
+            .iter()
+            .map(|k| self.read(table, holder, k))
+            .collect()
+    }
+
+    /// The test of `step` over the relationship of `source` in the row `holder`.
+    fn hop_test(
+        &mut self,
+        step: &Step,
+        source: usize,
+        holder: &str,
+        key: &[SExpr],
+    ) -> Result<Option<SExpr>, Error> {
+        let Some(test) = &step.test else {
+            return Ok(None);
+        };
+        let layout = self.rel_layout(step.rel, source, holder, key);
+        Ok(self.tests_over(step.rel, layout, &[test])?.pop())
+    }
+
+    /// `tests` that read the variable `v` and no other, over its columns in `layout`.
+    fn tests_over(
+        &mut self,
+        v: VarId,
+        layout: Layout,
+        tests: &[&Expr],
+    ) -> Result<Vec<SExpr>, Error> {
+        let saved = self.cols.insert(v, layout);
+        let out: Result<Vec<SExpr>, Error> = tests.iter().map(|t| self.value(t)).collect();
+        match saved {
+            Some(s) => {
+                self.cols.insert(v, s);
+            }
+            None => {
+                self.cols.remove(&v);
+            }
+        }
+        out
     }
 
     fn alt_select(
@@ -4515,6 +4555,7 @@ impl Planner<'_> {
                         };
                         let (holder, key) =
                             self.hop(*c, &prev, &next, undirected, &mut tables, &mut preds);
+                        preds.extend(self.hop_test(s, c.source, &holder, &key)?);
                         held.push(walk_name(c.source, &holder, &key));
                         if let Some(lists) = lists {
                             if lists.nodes.is_some() {
@@ -8026,7 +8067,7 @@ fn conjuncts<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
 
 /// The variables an expression reads, or `false` when it holds something that is not a plain
 /// test (a pattern, an aggregate).
-fn reads_only(e: &Expr, v: VarId) -> bool {
+pub(crate) fn reads_only(e: &Expr, v: VarId) -> bool {
     match e {
         Expr::Var(x) | Expr::Prop(x, _) => *x == v,
         Expr::MapProjection(..) | Expr::Exists(..) | Expr::Agg(..) | Expr::Quant(..) => false,
@@ -8047,8 +8088,8 @@ fn only_in_min(e: &Expr, v: VarId) -> bool {
     }
 }
 
-const SHORTEST_REL_FIX: &str = "leave the relationship in shortestPath() without a variable and a property map, as in shortestPath((a)-[:KNOWS*..8]->(b)): the search returns the length, and not the relationships";
-const SHORTEST_WHERE_FIX: &str = "filter each end on its own, with values and parameters (a variable of an earlier clause, a pattern, or a test on the relationship is not applied before the shortest is chosen), in its map or in a WHERE that reads one end, as in shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE b.id > 5; to filter on the length, read it after the search, as in MATCH path = shortestPath(...) WITH length(path) AS n WHERE n > 1, which filters the shortest path";
+const SHORTEST_REL_FIX: &str = "leave the relationship in shortestPath() without a variable, as in shortestPath((a)-[:KNOWS*..8]->(b)): the search returns the length, and not the relationships; to filter them, write WHERE all(r IN relationships(path) WHERE ...)";
+const SHORTEST_WHERE_FIX: &str = "filter each end on its own, with values and parameters (a variable of an earlier clause, or a pattern is not applied before the shortest is chosen), in its map or in a WHERE that reads one end, as in shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE b.id > 5; to filter the relationships, write all(r IN relationships(path) WHERE ...); to filter on the length, read it after the search, as in MATCH path = shortestPath(...) WITH length(path) AS n WHERE n > 1, which filters the shortest path";
 /// The name of the recursive table of a search: no mapped table is called this.
 pub const REACH: &str = "humemdb_reach";
 
@@ -8127,7 +8168,7 @@ impl Planner<'_> {
     /// (refused with the fix when its ends or its relationships do not fit), and a path of one
     /// variable-length step whose length is read only as `min(length(path))`, directed, from a
     /// lower bound of 0 or 1, when they do. Otherwise `None`, and the paths are listed.
-    fn reach_spec(&self, paths: &[Path]) -> Result<Option<ReachSpec>, Error> {
+    fn reach_spec(&mut self, paths: &[Path]) -> Result<Option<ReachSpec>, Error> {
         let shortest = paths.iter().any(|p| p.shortest);
         if shortest && paths.len() != 1 {
             return Err(self.refuse("read.shortest_path", SHORTEST_ONE_FIX));
@@ -8196,9 +8237,13 @@ impl Planner<'_> {
         if p.start == end || ((from_row || to_row) && !bound) {
             return no(SHORTEST_ENDS_FIX);
         }
-        let Some((edges, width)) = self.reach_edges(p.start, end, &step.choices) else {
+        let Some((mut edges, width)) = self.reach_edges(p.start, end, &step.choices) else {
             return no(SHORTEST_MAPPING_FIX);
         };
+        for (edge, c) in edges.iter_mut().zip(&step.choices) {
+            let key = self.rel_key(c.source, "e");
+            edge.test = self.hop_test(step, c.source, "e", &key)?;
+        }
         Ok(Some(ReachSpec {
             start: p.start,
             end,
@@ -8274,6 +8319,7 @@ impl Planner<'_> {
                 to: self.end_columns(to, tl, table)?,
                 from_node: (self.m.nodes[fl].table.clone(), self.m.nodes[fl].key.clone()),
                 to_node: (self.m.nodes[tl].table.clone(), self.m.nodes[tl].key.clone()),
+                test: None,
             });
         }
         for l in self.labels(start).iter().chain(self.labels(end)) {
@@ -8299,17 +8345,8 @@ impl Planner<'_> {
         label: usize,
         tests: &[&Expr],
     ) -> Result<Vec<SExpr>, Error> {
-        let saved = self.cols.insert(v, self.node_layout(v, alias, label));
-        let out: Result<Vec<SExpr>, Error> = tests.iter().map(|t| self.value(t)).collect();
-        match saved {
-            Some(s) => {
-                self.cols.insert(v, s);
-            }
-            None => {
-                self.cols.remove(&v);
-            }
-        }
-        out
+        let layout = self.node_layout(v, alias, label);
+        self.tests_over(v, layout, tests)
     }
 
     /// Whether the tests name the whole key of `label` by a parameter or a literal, so that at
@@ -8383,6 +8420,7 @@ impl Planner<'_> {
                     to: e.from.clone(),
                     from_node: e.to_node.clone(),
                     to_node: e.from_node.clone(),
+                    test: e.test.clone(),
                 })
                 .collect(),
             ..*spec

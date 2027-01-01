@@ -8,7 +8,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 
 | Area | What |
 |---|---|
-| Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, [one of several labels](#one-of-several-labels) `(n:A\|B)`, variable length `*m..n`, `*`, and `*m..` ([without an upper bound](#paths-without-an-upper-bound)), a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()`, with or without an upper bound, also between nodes matched earlier ([how](#path-length-and-shortestpath)) |
+| Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, [one of several labels](#one-of-several-labels) `(n:A\|B)`, variable length `*m..n`, `*`, and `*m..` ([without an upper bound](#paths-without-an-upper-bound)), a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()`, with or without an upper bound, also between nodes matched earlier ([how](#path-length-and-shortestpath)), with [conditions on the relationships](#conditions-on-the-relationships-of-a-path) |
 | Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and [`any`, `all`, `none`, and `single`](#lists-comprehensions-and-list-predicates) over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, [list comprehensions](#lists-comprehensions-and-list-predicates), indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
@@ -377,7 +377,7 @@ From 0.11.0, `MATCH p = (a:Person)-[:KNOWS*0..2]->(b) RETURN p` returns the whol
 
 Return the path as its own column, optionally with an alias. To sort, use its length, as in `RETURN p AS route ORDER BY length(route)`. HumemDB refuses whole paths in writes, comparisons, aggregates, grouping, and `RETURN DISTINCT`. Two distinct paths can have the same visible properties.
 
-You can carry the lists through `WITH`. For a variable-length path, supply an upper bound, bind the path in a top-level `MATCH` or `OPTIONAL MATCH`, and read the lists separately from graph writes. For unbounded walks and `shortestPath()`, return the endpoints and length.
+You can carry the lists through `WITH`. For a variable-length path, supply an upper bound, bind the path in a top-level `MATCH` or `OPTIONAL MATCH`, and read the lists separately from graph writes. For unbounded walks and `shortestPath()`, return the endpoints and length, and filter their relationships [in the `WHERE`](#conditions-on-the-relationships-of-a-path).
 
 For a path with each step written out, test membership directly with a pattern variable, as in `r IN relationships(p)`. For a binary primary key, specify the node label and relationship type so each variable binds to one table. A multi-table binding uses a JSON identity that cannot hold binary keys. For other comparisons, extract a key property first, as in `nodes(p)[0].id = 1`. HumemDB refuses comparisons of whole path lists or their entities, including through `WITH` or `UNWIND`, because different relationships can have identical properties. As with explicit lists, `DISTINCT` compares the returned values.
 
@@ -425,8 +425,49 @@ print(result.data())
 
 - **Which search runs.** `shortestPath()`, and `min(length(path))` over a directed path with a lower bound of 0 or 1 and ends that no earlier clause matched, run as a breadth-first search: a node is expanded once, never once for each path to it, so the work grows with the relationships, also on a graph with many cycles, and it ends when there is no path. With a start and an end that are each named by the whole key, the search stops at the first arrival. Any other use of `length(path)` lists the paths, as a variable-length path always did, and costs what its paths cost. [The numbers](research/cypher-dialects-and-paths.md#length-and-shortestpath-built-2026-12-18).
 - **The ends.** Write both nodes inside `shortestPath()`, each with its label and its filter, as in the example. Or give it nodes that an earlier clause matched, as above, or that the same `MATCH` matches, as in `MATCH (a:person {id: 1}), (b:person {id: 3}), path = shortestPath((a)-[:knows*]-(b))`. An `OPTIONAL MATCH` takes two nodes that are both new or both matched earlier, and no other pattern. A start that is also an end raises Neo4j's error (`ExecutionFailed`) unless the bound starts at 0, as in `*0..8`, which gives a path of length 0. No path gives no row, and `OPTIONAL MATCH` gives a null.
-- **The bounds.** `shortestPath()` takes a lower bound of 0 or 1, and any upper bound or none. It is not held to the 64 branches of a listed path, since the search does not list paths. It follows relationships that hold the whole key of both node tables under an enforced reference, which `CREATE REL TABLE` and foreign keys give. It never crosses a node that does not exist: a row written while foreign keys were off or deferred can refer to one, so the search looks each node up, as `apoc.algo.dijkstra` does. A pattern, also a variable-length one, trusts the reference and can match through such a row ([#1306](https://github.com/humemai/humemdb/issues/1306)). Each reference column must be declared with the type of the key it references: SQLite compares an integer with a text that looks like it by the column's affinity, which a search does not have, so over a column of another type `min(length(path))` lists the trails and `shortestPath()` is refused with this fix. A test on the relationship is not applied before the shortest path is chosen, so `shortestPath()` refuses it, and so it does a test on a variable of an earlier clause or on both ends when the ends are new. With both ends matched earlier, such a test only keeps or drops the pair, and runs.
+- **The bounds.** `shortestPath()` takes a lower bound of 0 or 1, and any upper bound or none. It is not held to the 64 branches of a listed path, since the search does not list paths. It follows relationships that hold the whole key of both node tables under an enforced reference, which `CREATE REL TABLE` and foreign keys give. It never crosses a node that does not exist: a row written while foreign keys were off or deferred can refer to one, so the search looks each node up, as `apoc.algo.dijkstra` does. A pattern, also a variable-length one, trusts the reference and can match through such a row ([#1306](https://github.com/humemai/humemdb/issues/1306)). Each reference column must be declared with the type of the key it references: SQLite compares an integer with a text that looks like it by the column's affinity, which a search does not have, so over a column of another type `min(length(path))` lists the trails and `shortestPath()` is refused with this fix. A [condition on the relationships](#conditions-on-the-relationships-of-a-path) is applied while the path is searched. A test on a variable of an earlier clause, or on both ends when the ends are new, is not applied before the shortest path is chosen, so `shortestPath()` refuses it. With both ends matched earlier, such a test only keeps or drops the pair, and runs.
 - Carrying the path itself through `WITH` and `allShortestPaths()` are still refused.
+
+## Conditions on the relationships of a path
+
+A variable-length pattern and `shortestPath()` can be limited to relationships that meet a condition. Write it as Neo4j does: `all(r IN relationships(p) WHERE ...)` or `none(...)` in the `WHERE` of the `MATCH`, or a property map on the relationship. It is applied to each relationship as the path is searched, so `shortestPath()` gives the shortest of the paths that meet it.
+
+```python
+facts = humemdb.connect(":memory:")
+facts.cypher("CREATE NODE TABLE person(id INT64 PRIMARY KEY)")
+facts.cypher("CREATE REL TABLE knows(FROM person TO person, valid_to INT64)")
+facts.cypher(
+    """
+    CREATE (a:person {id: 1}), (b:person {id: 2}), (c:person {id: 3}),
+           (a)-[:knows {valid_to: 2020}]->(b), (a)-[:knows]->(c), (c)-[:knows]->(b)
+    """
+)
+for where in ("", "WHERE all(r IN relationships(p) WHERE r.valid_to IS NULL)"):
+    result = facts.cypher(
+        f"""
+        MATCH p = shortestPath((a:person {{id: 1}})-[:knows*]->(b:person {{id: 2}}))
+        {where}
+        RETURN length(p) AS steps
+        """
+    )
+    print(result.data())
+result = facts.cypher(
+    "MATCH (a:person {id: 1})-[:knows*1..3 {valid_to: $year}]->(b) RETURN b.id AS id",
+    {"year": 2020},
+)
+print(result.data())
+```
+
+```text
+[{'steps': 1}]
+[{'steps': 2}]
+[{'id': 2}]
+```
+
+- **Where it goes.** The condition is the whole `WHERE`, or is joined to the rest of it by `AND`. `p` is a path of the same `MATCH`. Several conditions all apply.
+- **What it reads.** The relationship, values, and parameters. A map takes values and parameters too.
+- **How it runs.** As a test in each step of the search, which still finds the relationships of a node by their [traversal index](mapping.md#indexes-for-traversals). The condition itself needs no index.
+- **Not supported.** A variable on a variable-length relationship (`-[r:knows*]->`): name the path instead. `any()`, `single()`, `NOT all(...)`, a condition under `OR`, and a condition that reads a node or another variable are not applied while a path is searched: `shortestPath()` and a path without an upper bound refuse them, and a path with an upper bound reads them from its list, as before.
 
 ## Minimum total cost
 
@@ -491,7 +532,7 @@ print(result.data())
 - **What it costs.** It lists paths, so it costs what they cost. On a tree or a chain that is one path for each node reached. On a graph with many cycles the number of paths grows exponentially, and `DISTINCT`, `count(DISTINCT ...)`, and `min(length(path))` over an undirected path do not make it cheaper: the paths are still walked. Give such a graph an upper bound. `shortestPath()`, and `min(length(path))` over a directed path between new ends, [search instead](#path-length-and-shortestpath) and do not list paths.
 - **Beside other patterns.** SQLite may read all the paths again for each row beside them, so the cost can grow with the product of the two. An upper bound, as `*0..30`, avoids it. Where the schema says that a node has at most one relationship to go on by, as a comment has one parent, the paths are listed once instead and searched by the nodes they start and end at, and the cost grows with the paths and the rows. The schema says so with a foreign key column in the node's own table, as `comment.parent`, or with a `UNIQUE` or `PRIMARY KEY` on the column of a relationship table that refers to that node. A `PRIMARY KEY (src, dst)` does not say it. Every path without an upper bound in the statement has to be of this kind. The path has to follow one direction, over key columns that are all integers or all text of the default collation. It also has to be in a `MATCH` with no clause before it (in a `UNION`, of its part), and every path has to be read: not under a `LIMIT` that no aggregation (`count`, `sum`, `collect`) comes before, also when there is an `ORDER BY`, not in an `EXISTS { }` or `COUNT { }`, and not under a `min` or `max` that is the only aggregate and has no grouping. A read whose later tests leave no row can then cost one listing of the paths that it did not cost before.
 - **Where it starts.** It starts from the nodes of one end that pass the `WHERE` and property map tests of that end alone, whichever end is narrower, so name an end in the same `MATCH`, as `{name: 'Ada'}` does above. A node that an earlier `WITH` carried narrows it too, where the carried rows are few (reached from a node looked up by its whole key or another unique column, or ending in a `LIMIT` of a number up to 100): the walk starts from the carried nodes only, whichever end of the path they are (an `=` test on the other end still wins), also in an `OPTIONAL MATCH`, and the earlier rows are computed once into a table that `explain` shows as `humemdb_rows1`. When neither end has its own test or a few carried rows, a single directed relationship to a neighbour looked up by a unique key in the same `MATCH` can narrow the starting nodes if they have a single integer or text key. The edge table needs an index starting with the neighbour column, matching key types with binary collation, and at most one edge per pair. This lookup never reverses the walk. For example, a tag with a unique `name` can limit the start of `(c:comment)-[:reply_of*]->(p:post)` through `(c)-[:has_tag]->(:tag {name: 'rare'})`. Otherwise it starts from every node of the label and the other patterns pick the rows afterwards, which is slow on a large table. That is so for more carried rows, for rows that came out of an earlier unbounded path or a search with no such `LIMIT`, for a node reached through several hops of the same `MATCH` or bound outside an `EXISTS { }`, after a search, and when a `MATCH` or `UNWIND` stands between the `ORDER BY` and the walk: an upper bound, as `*0..30`, then starts from the matched rows.
-- **Not supported.** A variable or a property map on the relationship, as for a bounded path.
+- **Conditions.** `all()` and `none()` over `relationships(path)`, and a property map, [apply to each relationship](#conditions-on-the-relationships-of-a-path). A variable on the relationship is not supported, as for a bounded path.
 
 ## Creating nodes
 
@@ -1008,7 +1049,7 @@ schema.show | SHOW INDEXES
 Not supported today:
 
 - **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE`](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a longer pattern, or an undirected one. Write with SQL, in the [same transaction](transactions.md) if you like.
-- A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), `allShortestPaths`, and returning a whole path or its lists for an unbounded walk or shortest path
+- A variable on a variable-length relationship (`-[r:KNOWS*1..3]->`), `allShortestPaths`, and returning a whole path or its lists for an unbounded walk or shortest path
 - Pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
 - Subqueries other than [a read with `CALL`](#read-subqueries), `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`

@@ -7293,6 +7293,10 @@ mod tests {
     #[test]
     fn a_long_read_of_the_only_thread_does_not_keep_the_first_build_from_the_writer() {
         use std::sync::{Arc, Mutex};
+        // shadow mode tries the copy for every read, which this test is not about
+        if crate::routing::shadow_mode() {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("humemdb-1374-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

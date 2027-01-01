@@ -16,12 +16,13 @@ use rusqlite::vtab::{
     Context, Filters, IndexConstraintOp, IndexInfo, Module, VTab, VTabConfig, VTabConnection,
     VTabCursor,
 };
-use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
+use rusqlite::{Connection, Error, OptionalExtension, Result, Statement, ffi};
 
 use super::index::{self, Meta, Open};
 use super::{Metric, SEARCH_LIST_SIZE, Session, fail, functions};
 use crate::distance::{self, Glance};
-use crate::graph::{self, Of, prepare};
+use crate::graph::{self, Found, Of, prepare};
+use crate::ids::Ids;
 use crate::store::{Changes, START, View};
 
 const FUNCTION: &str = "humemdb_vector_search";
@@ -205,6 +206,29 @@ fn distance(a: &[f32], b: &[f32], metric: Metric) -> f64 {
     }
 }
 
+/// Which rows of a node a search still reads: the allowed ones, but for those that were read already.
+#[derive(Clone, Copy, Default)]
+struct Wanted<'a> {
+    /// in order
+    allowed: Option<&'a [i64]>,
+    written: Option<&'a HashSet<i64>>,
+}
+
+impl<'a> Wanted<'a> {
+    /// From the smallest on. With a filter, the rows of the node that are not allowed are skipped, not looked at one by one.
+    fn of<'i>(self, ids: &'i Ids) -> impl Iterator<Item = i64> + 'i
+    where
+        'a: 'i,
+    {
+        let all = self.allowed.is_none().then(|| ids.iter());
+        let among = self.allowed.map(|a| ids.among(a));
+        all.into_iter()
+            .flatten()
+            .chain(among.into_iter().flatten())
+            .filter(move |id| self.written.is_none_or(|w| !w.contains(id)))
+    }
+}
+
 /// The `k` nearest of the rows offered to it.
 struct Nearest<'a> {
     query: &'a [f32],
@@ -213,6 +237,8 @@ struct Nearest<'a> {
     glance: Glance,
     /// the farthest on top, as the distance's bits (no distance is negative enough for the order of the bits to differ)
     held: BinaryHeap<(Far, i64)>,
+    /// how many more rows of those that the graph found may be read
+    left: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -235,19 +261,30 @@ impl PartialOrd for Far {
 impl Nearest<'_> {
     /// Whether the row is one of the `k` nearest so far.
     fn offer(&mut self, id: i64, v: ValueRef<'_>) -> Result<bool> {
+        Ok(self.measure(id, v)?.is_some_and(|m| m.1))
+    }
+
+    /// The distance of the row and whether it is one of the `k` nearest so far; `None` where it is farther than all of them,
+    /// which is seen without it, or holds no vector.
+    fn measure(&mut self, id: i64, v: ValueRef<'_>) -> Result<Option<(f64, bool)>> {
         let Some(v) = self.meta.floats(v)? else {
-            return Ok(false);
+            return Ok(None);
         };
         // most rows are too far, which is quick to see
         if self.held.len() >= self.k
             && let Some((worst, _)) = self.held.peek()
             && self.glance.beyond(self.query, &v, worst.0)
         {
-            return Ok(false);
+            return Ok(None);
         }
-        self.held
-            .push((Far(distance(self.query, &v, self.meta.metric)), id));
-        Ok(self.held.len() <= self.k || self.held.pop().is_some_and(|out| out.1 != id))
+        let at = distance(self.query, &v, self.meta.metric);
+        Ok(Some((at, self.hold(at, id))))
+    }
+
+    /// Whether the row at this distance is one of the `k` nearest so far.
+    fn hold(&mut self, at: f64, id: i64) -> bool {
+        self.held.push((Far(at), id));
+        self.held.len() <= self.k || self.held.pop().is_some_and(|out| out.1 != id)
     }
 
     /// The rows of these ids that are there.
@@ -260,20 +297,73 @@ impl Nearest<'_> {
         Ok(())
     }
 
-    /// The first `n` rows that are there of those that the graph found, all of them offered: none stops it early.
-    fn read_first(&mut self, conn: &Connection, found: Vec<(f32, i64)>, n: usize) -> Result<()> {
-        let mut q = conn.prepare_cached(&self.meta.row_sql())?;
-        let mut read = 0;
-        for (_, id) in found {
-            if read >= n {
+    /// Offers the rows of one node that are `wanted`, from the smallest id on, until `most` of them are there or `left` allows no
+    /// more, and with `near_only` until one is none of the nearest. They hold one vector, which is read once: of the others it is
+    /// only asked whether they are there. Gives how many were there, and whether one of them is one of the `k` nearest so far.
+    fn offer_node(
+        &mut self,
+        conn: &Connection,
+        q: &mut Statement<'_>,
+        ids: &Ids,
+        wanted: Wanted<'_>,
+        most: usize,
+        near_only: bool,
+    ) -> Result<(usize, bool)> {
+        let (mut there, mut taken) = (0, false);
+        // the distance of the node, once a row of it was read; `None` in it where that is farther than all the nearest
+        let mut read: Option<Option<f64>> = None;
+        for id in wanted.of(ids) {
+            if self.left == 0 || there >= most {
                 break;
             }
-            if q.query_row([id], |r| self.offer(id, r.get_ref(0)?))
-                .optional()?
-                .is_some()
-            {
-                read += 1;
+            let near = match read {
+                None => {
+                    let Some(m) = q
+                        .query_row([id], |r| self.measure(id, r.get_ref(0)?))
+                        .optional()?
+                    else {
+                        // a row that is gone says nothing about the next
+                        continue;
+                    };
+                    read = Some(m.map(|m| m.0));
+                    m.is_some_and(|m| m.1)
+                }
+                Some(at) => {
+                    if !self.meta.there(conn, id)? {
+                        continue;
+                    }
+                    at.is_some_and(|at| self.hold(at, id))
+                }
+            };
+            // only a row that is there takes one of the `left`
+            self.left -= 1;
+            there += 1;
+            taken |= near;
+            if near_only && !near {
+                break;
             }
+        }
+        Ok((there, taken))
+    }
+
+    /// The first `n` rows that are there of those that the graph found, all of them offered: no node that is none of the nearest
+    /// stops it early. Each row of a node is one of the `n`.
+    fn read_first(
+        &mut self,
+        conn: &Connection,
+        found: Vec<Found>,
+        n: usize,
+        wanted: Wanted<'_>,
+    ) -> Result<()> {
+        let mut q = conn.prepare_cached(&self.meta.row_sql())?;
+        let mut read = 0;
+        for node in found {
+            if read >= n || self.left == 0 {
+                break;
+            }
+            read += self
+                .offer_node(conn, &mut q, &node.ids, wanted, n - read, false)?
+                .0;
         }
         Ok(())
     }
@@ -283,27 +373,24 @@ impl Nearest<'_> {
     fn read_nearest(
         &mut self,
         conn: &Connection,
-        found: Vec<(f32, i64)>,
+        found: Vec<Found>,
         miss_floor: usize,
+        wanted: Wanted<'_>,
     ) -> Result<()> {
         let limit = miss_floor.max(self.k / 2);
         let mut q = conn.prepare_cached(&self.meta.row_sql())?;
         let (mut idle, mut last) = (0, f32::NEG_INFINITY);
-        for (looks, id) in found {
+        for Found { far, ids } in found {
             // rows of the same code are read all: nothing but the vector tells which is nearer. So are those whose codes are at no
             // distance, which the rounding of `f32` can put a little below zero, in any order
-            if self.held.len() >= self.k && idle >= limit && looks > last.max(0.0) {
+            if self.left == 0 || self.held.len() >= self.k && idle >= limit && far > last.max(0.0) {
                 break;
             }
-            last = looks;
-            match q
-                .query_row([id], |r| self.offer(id, r.get_ref(0)?))
-                .optional()?
-            {
-                Some(true) => idle = 0,
-                Some(false) => idle += 1,
-                // the row is gone, and says nothing about the next
-                None => {}
+            last = far;
+            match self.offer_node(conn, &mut q, &ids, wanted, self.k, true)? {
+                (_, true) => idle = 0,
+                (0, false) => {}
+                (_, false) => idle += 1,
             }
         }
         Ok(())
@@ -351,7 +438,9 @@ fn exact(
 /// first.
 struct Candidates {
     written: HashSet<i64>,
-    found: Vec<(f32, i64)>,
+    found: Vec<Found>,
+    /// the most rows of `found` that are read: a node has one or more
+    most: usize,
 }
 
 /// Where the caller set how many rows are rescored: the number of rows up to which every row is compared instead. A walk for a
@@ -448,7 +537,10 @@ fn candidates(
     let seen = if least <= limit && limit < most || few(least) != few(most) {
         conn.query_row(
             // but for the start point of the graph, which holds no row
-            &format!("SELECT count(*) FROM main.{}_code WHERE slot <> ?1", meta.p),
+            &format!(
+                "SELECT (SELECT count(*) FROM main.{p}_code WHERE slot <> ?1) + (SELECT count(*) FROM main.{p}_same)",
+                p = meta.p
+            ),
             [START],
             |r| r.get::<_, i64>(0),
         )? as usize
@@ -505,11 +597,18 @@ fn candidates(
     match found {
         Ok(mut found) => {
             u.open = taken;
-            // a length that was set holds also for rows whose codes tie, which the comparison keeps all of
+            // a length that was set holds also for rows whose codes tie, which the comparison keeps all of, and for the rows of
+            // the nodes, which have one or more each
+            let mut most = usize::MAX;
             if session.tuning.search_list_size.is_some() {
                 found.truncate(most_found);
+                most = most_found;
             }
-            Ok(Some(Candidates { written, found }))
+            Ok(Some(Candidates {
+                written,
+                found,
+                most,
+            }))
         }
         // the copy is thrown away, and this search compares every row
         Err(_) => {
@@ -566,6 +665,7 @@ fn search(
         k,
         glance: Glance::new(meta.cosine(), meta.dimensions),
         held: BinaryHeap::new(),
+        left: usize::MAX,
     };
     // no more rows than are read from the table anyway
     let anyway = list_length(
@@ -584,20 +684,26 @@ fn search(
         rows.written.retain(|id| a.binary_search(id).is_ok());
     }
     let mut near = nearest();
-    near.read(conn, rows.written)?;
+    near.left = rows.most;
+    near.read(conn, rows.written.iter().copied())?;
+    // a node also has rows that were read just now, or that are not allowed
+    let wanted = Wanted {
+        allowed,
+        written: Some(&rows.written),
+    };
     let found = match session.tuning.oversampling {
         None => {
-            near.read_nearest(conn, rows.found, session.tuning.miss_floor)?;
+            near.read_nearest(conn, rows.found, session.tuning.miss_floor, wanted)?;
             near.found()
         }
         // 0 is no rescoring: the codes pick the `k` rows, which are read for their distances, as for 1
         Some(n) => {
             // rows that tie for the last place of a comparison of codes are all found, more than the list is long
-            near.read_first(conn, rows.found, n.max(1).saturating_mul(k))?;
+            near.read_first(conn, rows.found, n.max(1).saturating_mul(k), wanted)?;
             near.found()
         }
     };
-    // a walk can end short, among many copies of one vector for one: then every row is compared
+    // a walk can end short: then every row is compared
     if found.len() < k {
         return exact(conn, nearest(), allowed);
     }
@@ -614,9 +720,20 @@ mod tests {
     // IDs 2 through 11 fill the heap, and the remaining IDs are farther away.
     fn rescore(k: usize, floor: usize, candidates: Vec<(f32, i64)>) -> Vec<i64> {
         with_rows(k, |db, mut nearest| {
-            nearest.read_nearest(db, candidates, floor).unwrap();
+            nearest
+                .read_nearest(db, nodes(candidates), floor, Wanted::default())
+                .unwrap();
             nearest.found().into_iter().map(|(_, id)| id).collect()
         })
+    }
+
+    /// One node of one row for each.
+    fn nodes(candidates: Vec<(f32, i64)>) -> Vec<Found> {
+        let node = |(far, id)| Found {
+            far,
+            ids: Ids::one(id),
+        };
+        candidates.into_iter().map(node).collect()
     }
 
     fn with_rows<T>(k: usize, f: impl FnOnce(&Connection, Nearest<'_>) -> T) -> T {
@@ -648,6 +765,7 @@ mod tests {
             k,
             glance: Glance::new(false, 2),
             held: BinaryHeap::new(),
+            left: usize::MAX,
         };
         f(&db, nearest)
     }
@@ -706,17 +824,25 @@ mod tests {
                 .execute("INSERT INTO t VALUES (?1, ?2)", (id, v))
                 .unwrap();
         }
-        // rows of one vector, far from the query: their codes tie
-        let far: Vec<u8> = [500.0_f32, 500.0]
-            .iter()
-            .flat_map(|x| x.to_le_bytes())
-            .collect();
-        for id in 1_001..=1_050_i64 {
+        // rows of different vectors, far from the query and all at one distance from it, which codes of 32 bits keep: they tie
+        let far = (-325..=325_i32).flat_map(|x| {
+            let y = f64::from(325 * 325 - x * x).sqrt();
+            let both = if y == 0.0 { vec![y] } else { vec![y, -y] };
+            both.into_iter()
+                .filter(|y| y.fract() == 0.0)
+                .map(move |y| [(20 + x) as f32, 12.0 + y as f32])
+        });
+        for (id, v) in (1_001..=1_050_i64).zip(far) {
+            let v: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
             short
-                .execute("INSERT INTO t VALUES (?1, ?2)", (id, &far))
+                .execute("INSERT INTO t VALUES (?1, ?2)", (id, v))
                 .unwrap();
         }
-        create_index(&short, "i", "t", "v", 2, Metric::L2).unwrap();
+        let graph = GraphSettings {
+            quantization_bits: 32,
+            ..GraphSettings::default()
+        };
+        create_index_with(&short, "i", "t", "v", 2, Metric::L2, graph).unwrap();
         short.execute_batch("COMMIT").unwrap();
         let found = |conn: &Connection, session: &Session, allowed: Option<&[i64]>| {
             let meta = Meta::read(conn, "i").unwrap();
@@ -727,6 +853,14 @@ mod tests {
         let same: Vec<i64> = (1_001..=1_050).collect();
         assert_eq!(found(&short, &of_short, Some(&same)), 20);
         assert_eq!(found(&unset, &of_unset, Some(&same)), 50);
+        // and no more rows than that are read of the nodes, which may have several each
+        let most = |conn: &Connection, session: &Session| {
+            let meta = Meta::read(conn, "i").unwrap();
+            let rows = candidates(conn, session, "i", &meta, &[20.0, 12.0], 10, None);
+            rows.unwrap().unwrap().most
+        };
+        assert_eq!(most(&short, &of_short), 20);
+        assert_eq!(most(&unset, &of_unset), usize::MAX);
         let (long, of_long) = open(Some(600));
         let allowed: Vec<i64> = (1..=1_000).filter(|id| id % 2 == 0).collect();
         let few: Vec<i64> = allowed[..90].to_vec();
@@ -765,11 +899,107 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Nodes of rows 1 to 4, 5 to 10, and 11.
+    fn grouped() -> Vec<Found> {
+        [1..=4, 5..=10, 11..=11]
+            .into_iter()
+            .map(|rows: std::ops::RangeInclusive<i64>| {
+                let mut ids = Ids::one(*rows.start());
+                rows.skip(1).for_each(|id| ids.add(id));
+                Found { far: 0.0, ids }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_more_rows_of_the_nodes_are_read_than_the_list_allows() {
+        let read = |k, left, first: Option<usize>| {
+            with_rows(k, |db, mut nearest| {
+                nearest.left = left;
+                match first {
+                    Some(n) => nearest
+                        .read_first(db, grouped(), n, Wanted::default())
+                        .unwrap(),
+                    None => nearest
+                        .read_nearest(db, grouped(), 20, Wanted::default())
+                        .unwrap(),
+                }
+                nearest.found().into_iter().map(|f| f.1).collect::<Vec<_>>()
+            })
+        };
+        let rows = |last| (1..=last).collect::<Vec<i64>>();
+        for first in [None, Some(100)] {
+            assert_eq!(read(100, 7, first), rows(7));
+            assert_eq!(read(100, 100, first), rows(11));
+            assert_eq!(read(100, 0, first), rows(0));
+        }
+        // a rescoring of `n` rows ends within a node too
+        assert_eq!(read(100, usize::MAX, Some(6)), rows(6));
+        // of a node no more than `k` rows are read, and one that is none of the nearest is the last: 4, 1, and 1 here
+        assert_eq!(read(4, 6, None), rows(4));
+    }
+
+    /// The rows of a node hold one vector, which is read once: here they do not, and are all at the distance of the first.
+    #[test]
+    fn the_vector_of_a_node_is_read_once() {
+        for first in [None, Some(100)] {
+            let found = with_rows(100, |db, mut nearest| {
+                let n = grouped();
+                match first {
+                    Some(m) => nearest.read_first(db, n, m, Wanted::default()).unwrap(),
+                    None => nearest.read_nearest(db, n, 20, Wanted::default()).unwrap(),
+                }
+                nearest.found()
+            });
+            let at: Vec<f64> = found.iter().map(|f| f.0).collect();
+            assert_eq!(at, [[1.0; 4].as_slice(), &[5.0; 6], &[11.0]].concat());
+        }
+    }
+
+    /// A row that REPLACE took out of the table without a trigger is still a row of its node: it takes none of the reads.
+    #[test]
+    fn a_row_of_a_node_that_is_gone_takes_none_of_the_reads() {
+        for first in [None, Some(1)] {
+            let found = with_rows(1, |db, mut nearest| {
+                nearest.left = 1;
+                let mut ids = Ids::one(0);
+                ids.add(3);
+                let found = vec![Found { far: 0.0, ids }];
+                match first {
+                    Some(n) => nearest.read_first(db, found, n, Wanted::default()).unwrap(),
+                    None => nearest
+                        .read_nearest(db, found, 20, Wanted::default())
+                        .unwrap(),
+                }
+                nearest.found()
+            });
+            assert_eq!(found, [(3.0, 3)], "{first:?}");
+        }
+    }
+
+    /// The rows to rescore are the first by their codes, copies and all: a node counts with each of its rows, also with those
+    /// beyond `k`, which are at the distance of the first.
+    #[test]
+    fn the_copies_of_a_node_fill_the_rows_to_rescore() {
+        let found = with_rows(1, |db, mut nearest| {
+            let mut copies = Ids::one(5);
+            copies.add(6);
+            let found = [copies, Ids::one(1)].map(|ids| Found { far: 0.0, ids });
+            nearest
+                .read_first(db, found.into(), 2, Wanted::default())
+                .unwrap();
+            nearest.found()
+        });
+        assert_eq!(found, [(5.0, 5)]);
+    }
+
     #[test]
     fn a_set_number_of_candidates_is_rescored_without_an_early_stop() {
         let first = |k, n| {
             with_rows(k, |db, mut nearest| {
-                nearest.read_first(db, coded_order(), n).unwrap();
+                nearest
+                    .read_first(db, nodes(coded_order()), n, Wanted::default())
+                    .unwrap();
                 nearest.found().into_iter().map(|f| f.1).collect::<Vec<_>>()
             })
         };
@@ -783,7 +1013,9 @@ mod tests {
             with_rows(1, |db, mut nearest| {
                 let late = (2..=100).chain([1]).enumerate();
                 let late = late.map(|(i, id)| (i as f32, id)).collect();
-                nearest.read_first(db, late, 100).unwrap();
+                nearest
+                    .read_first(db, nodes(late), 100, Wanted::default())
+                    .unwrap();
                 nearest.found()[0].1
             }),
             1
@@ -795,7 +1027,9 @@ mod tests {
         let picked = |k, written: &[i64]| {
             with_rows(k, |db, mut nearest| {
                 nearest.read(db, written.iter().copied()).unwrap();
-                nearest.read_first(db, coded_order(), k).unwrap();
+                nearest
+                    .read_first(db, nodes(coded_order()), k, Wanted::default())
+                    .unwrap();
                 nearest.found()
             })
         };

@@ -4,7 +4,7 @@
 //! The shape of the accessors (which trait does what, the element wrapper of the prune view) follows `diskann-inmem` of DiskANN
 //! (Copyright (c) Microsoft Corporation, MIT license).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::pin;
@@ -35,6 +35,7 @@ use diskann_vector::{DistanceFunction, UnalignedSlice};
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{Mutex, RawRwLock, RwLock};
 
+use crate::ids::Ids;
 use crate::store::{Changes, Node, SLOTS, START, Slots, Store, View};
 
 /// The links per node that the prune aims for, of the `max_degree` a node holds: 28 of 32 (the values of the library's stream
@@ -828,8 +829,8 @@ fn index(
         metric.into(),
     );
     config.alpha(ALPHA);
-    // Fill a list up after a prune. Without it the rows of one vector point at little else than each other once rows around them are
-    // deleted, and a walk finds only a few of them.
+    // Fill a list up after a prune. Without it rows of nearly one vector point at little else than each other once rows around them
+    // are deleted, and a walk finds only a few of them.
     config.saturate_after_prune(true);
     let provider = Provider {
         base,
@@ -849,21 +850,32 @@ fn taken(mut index: DiskANNIndex<Provider>) -> Changes {
     std::mem::take(&mut index.provider_mut().changes)
 }
 
-/// Takes the rows `gone` out of the graph of `store` plus `changes`, with the library's in-place delete, and puts the rows `new`, each
-/// with its code, into it, in place of their old nodes: on up to `threads` threads. `stop_asked` is called between rows, on the calling
-/// thread. Gives the number of the rows `gone` that were there. On an error `changes` is left empty: it is to be thrown away with
-/// whatever memory it was over.
+/// A node to be made: the rows of one vector that no node has, their code, and the hash by which a later row of it finds them.
+pub(crate) struct New {
+    pub(crate) ids: Ids,
+    pub(crate) code: Arc<[u8]>,
+    pub(crate) hash: i64,
+}
+
+/// Brings the graph of `store` plus `changes` up to date: the rows `gone` leave it, and the rows `written` leave the nodes that had
+/// them, to join a node of their vector (`join`: slot and id) or one of their own (`new`). A node that loses its last row is taken out
+/// with the library's in-place delete, and the new ones are put in: on up to `threads` threads. `stop_asked` is called between rows,
+/// on the calling thread. Gives the number of the rows `gone` that were there. On an error `changes` is left empty: it is to be thrown
+/// away with whatever memory it was over.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write(
     store: &Arc<RwLock<Store>>,
     changes: &mut Changes,
     coder: &Arc<Coder>,
     gone: &[i64],
-    new: Vec<(i64, Arc<[u8]>)>,
+    written: &[i64],
+    join: &[(u32, i64)],
+    new: Vec<New>,
     threads: usize,
     stop_asked: &mut dyn FnMut() -> bool,
 ) -> ANNResult<usize> {
     let threads = threads
-        .min((gone.len() + new.len()) / TOGETHER)
+        .min((gone.len() + written.len()) / TOGETHER)
         .clamp(1, MOST_THREADS);
     let mut index = index(
         store.read_arc_recursive(),
@@ -873,14 +885,37 @@ pub(crate) fn write(
         NonZeroUsize::new(threads),
     )?;
     let view = index.provider().view();
-    let there = |id: i64| view.slot_of(id).map(|slot| (slot, id));
-    let mut old: Vec<(u32, i64)> = gone.iter().filter_map(|&id| there(id)).collect();
-    let taken_out = old.len();
-    old.extend(new.iter().filter_map(|&(id, _)| there(id)));
+    let there = |&id: &i64| view.slot_of(id).map(|slot| (slot, id));
+    let mut leaving: Vec<(u32, i64)> = gone.iter().filter_map(there).collect();
+    let taken_out = leaving.len();
+    leaving.extend(written.iter().filter_map(there));
+    // the nodes that lose all their rows, in the order in which they lose their first, and the rows that leave the others
+    let mut count: HashMap<u32, usize> = HashMap::new();
+    for &(slot, _) in &leaving {
+        *count.entry(slot).or_default() += 1;
+    }
+    // a node that a row joins has a row that stays
+    let mut old: Vec<(u32, Ids)> = Vec::new();
+    let mut left = Vec::new();
+    for &(slot, id) in &leaving {
+        match view.ids(slot) {
+            Some(ids) if count.get(&slot) == Some(&ids.len()) => {
+                if id == ids.first() {
+                    old.push((slot, ids));
+                }
+            }
+            _ => left.push((slot, id)),
+        }
+    }
+    let provider = index.provider_mut();
+    let base = &provider.base;
+    for (slot, id) in left {
+        provider.changes.leave(base, slot, id);
+    }
     // A few at a time, side by side: what takes the place of a link to one of them is none of the others. With more at once, all that is
     // around a node could go together, and the node and what is behind it would be cut off.
     for old in old.chunks(threads * TOGETHER) {
-        index.provider_mut().deleted = old.iter().map(|&(slot, _)| slot).collect();
+        index.provider_mut().deleted = old.iter().map(|o| o.0).collect();
         each(0, old.len() as u32, threads, stop_asked, |i| {
             now(index.inplace_delete(
                 Strategy,
@@ -893,18 +928,25 @@ pub(crate) fn write(
         let p = index.provider_mut();
         // the slots may take new rows
         p.deleted = Slots::default();
-        for &(slot, id) in old {
-            p.changes.remove(slot, id);
+        for (slot, ids) in old {
+            p.changes.remove(*slot, ids);
         }
     }
-    let held = index.provider().view().len() as u32;
+    let provider = index.provider_mut();
+    for &(slot, id) in join {
+        provider.changes.join(&provider.base, slot, id);
+    }
+    let held = provider.view().nodes() as u32;
     let mut slots = Vec::with_capacity(new.len());
-    for (id, code) in new {
+    for New { ids, code, hash } in new {
         let slot = index.provider().view().free_slot();
         if slot >= SLOTS {
             return Err(err(FULL));
         }
-        index.provider_mut().changes.put(slot, Node { id, code });
+        let changes = &mut index.provider_mut().changes;
+        let named = ids.first();
+        changes.put(slot, Node { ids, named, code });
+        changes.made(slot, hash);
         slots.push(slot);
     }
     let insert = |slot: u32| {
@@ -1132,8 +1174,8 @@ pub(crate) fn build(
     let alone = end.min(START + 1 + ALONE);
     each(START + 1, alone, 1, stop_asked, insert)?;
     each(alone, end, threads, stop_asked, insert)?;
-    // Two threads that rewrite one list can lose a link, and so can a prune among many copies of a vector. A row that lost all
-    // links to it would never be found: it is inserted again.
+    // Two threads that rewrite one list can lose a link, and so can a prune among many rows of nearly one vector. A row that lost
+    // all links to it would never be found: it is inserted again.
     for _ in 0..REPAIRS {
         let built = index.provider().built.as_deref().unwrap_or_default();
         let lost = Reached::new(built, max_degree)?.lost()?;
@@ -1179,10 +1221,17 @@ impl Allowed {
                 Some(Self(bits))
             }
             Of::AllBut(ids) => {
-                let mut bits = Vec::new();
+                // a node is left out where all its rows are
+                let mut out: HashMap<u32, usize> = HashMap::new();
                 for slot in ids.iter().filter_map(|id| view.slot_of(*id)) {
-                    bits.resize(words, u64::MAX);
-                    bits[slot as usize / 64] &= !(1 << (slot % 64));
+                    *out.entry(slot).or_default() += 1;
+                }
+                let mut bits = Vec::new();
+                for (slot, n) in out {
+                    if view.ids(slot).is_some_and(|ids| ids.len() == n) {
+                        bits.resize(words, u64::MAX);
+                        bits[slot as usize / 64] &= !(1 << (slot % 64));
+                    }
                 }
                 (!bits.is_empty()).then_some(Self(bits))
             }
@@ -1225,46 +1274,60 @@ fn walked(list: usize, len: usize, allowed: usize) -> usize {
 /// The codes that [`compare`] asks the CPU for at once.
 const AHEAD: usize = 16;
 
-/// The rows of `ids` that look nearest to `v` (made by [`prepare`]), as [`search`] gives them, by comparing the code of each: `list` of
-/// them, and those that look as far as the last.
+/// A node that may answer a search: how far its code is from the query, and its rows, of which the caller takes those it may.
+pub(crate) struct Found {
+    pub(crate) far: f32,
+    pub(crate) ids: Ids,
+}
+
+/// The nodes of the rows `ids` that look nearest to `v` (made by [`prepare`]), as [`search`] gives them, by comparing the code of
+/// each: `list` of them, and those that look as far as the last.
 pub(crate) fn compare(
     view: View<'_>,
     coder: &Coder,
     v: &[f32],
     list: usize,
     ids: &[i64],
-) -> ANNResult<Vec<(f32, i64)>> {
+) -> ANNResult<Vec<Found>> {
     let query = coder.encode(v)?;
-    let mut found: Vec<(f32, i64)> = Vec::with_capacity(ids.len());
+    let mut found: Vec<Found> = Vec::with_capacity(ids.len().min(view.nodes()));
+    // the nodes of several rows that were met
+    let mut seen = Slots::default();
     for ids in ids.chunks(AHEAD) {
-        let mut codes: [(&[u8], i64); AHEAD] = [(&[], 0); AHEAD];
+        let mut codes: [Option<(&[u8], Ids)>; AHEAD] = std::array::from_fn(|_| None);
         let mut n = 0;
         for &id in ids {
-            if let Some(code) = view.slot_of(id).and_then(|slot| view.code(slot)) {
+            let Some(slot) = view.slot_of(id) else {
+                continue;
+            };
+            let Some((code, rows)) = view.code(slot).zip(view.ids(slot)) else {
+                continue;
+            };
+            if rows.is_one() || seen.insert(slot) {
                 fetch(code);
-                codes[n] = (code, id);
+                codes[n] = Some((code, rows));
                 n += 1;
             }
         }
-        for (code, id) in &codes[..n] {
+        for (code, ids) in codes.into_iter().take(n).flatten() {
             if let Some(far) = coder.distance(&query, code) {
-                found.push((far, *id));
+                found.push(Found { far, ids });
             }
         }
     }
     if (1..found.len()).contains(&list) {
         let last = found
-            .select_nth_unstable_by(list - 1, |a, b| a.0.total_cmp(&b.0))
+            .select_nth_unstable_by(list - 1, |a, b| a.far.total_cmp(&b.far))
             .1
-            .0;
-        found.retain(|f| f.0 <= last);
+            .far;
+        found.retain(|f| f.far <= last);
     }
-    found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    found.sort_unstable_by(|a, b| a.far.total_cmp(&b.far));
     Ok(found)
 }
 
-/// Up to `list` rows near `v` (made by [`prepare`]), found by the graph with a search list of that length, or of a longer one where only
-/// few rows are allowed: the distance of the codes and the id, the nearest first.
+/// Up to `list` nodes near `v` (made by [`prepare`]), found by the graph with a search list of that length, or of a longer one where
+/// only few rows are allowed: the nearest by their codes first.
 pub(crate) fn search(
     base: Base,
     changes: &mut Changes,
@@ -1272,8 +1335,10 @@ pub(crate) fn search(
     v: &[f32],
     list: usize,
     of: Of<'_>,
-) -> ANNResult<Vec<(f32, i64)>> {
+) -> ANNResult<Vec<Found>> {
     let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
+    // a walk returns nodes, of which there may be far fewer than rows: no more places than for each and the start point
+    let list = list.min(index.provider().view().nodes() + 1);
     let mut slots = vec![0u32; list];
     let mut far = vec![0.0f32; list];
     let mut out = IdDistance::new(&mut slots, &mut far);
@@ -1285,7 +1350,7 @@ pub(crate) fn search(
             // the walk goes over every row and collects the allowed ones. Its list is made for the share that is allowed in the whole
             // index; near `v` it can be far smaller, which the library finds out from the first rows it meets
             let walk = match of {
-                Of::These(_) => walked(list, p.view().len(), labels.count()),
+                Of::These(_) => walked(list, p.view().nodes(), labels.count()),
                 Of::AllBut(_) => list,
             };
             let knn = Knn::new(walk, Some(1)).map_err(err)?;
@@ -1310,7 +1375,12 @@ pub(crate) fn search(
     let found = far[..n]
         .iter()
         .zip(&slots)
-        .filter_map(|(&d, &s)| Some((d, p.view().id(s)?)))
+        .filter_map(|(&far, &s)| {
+            Some(Found {
+                far,
+                ids: p.view().ids(s)?,
+            })
+        })
         .collect();
     *changes = taken(index);
     Ok(found)
@@ -1462,9 +1532,32 @@ mod tests {
         )));
         let mut changes = Changes::default();
         let code = coder.encode(&[1.0, 2.0]).unwrap();
-        changes.put(SLOTS - 1, Node { id: 1, code });
-        let new = vec![(2, coder.encode(&[1.0, 1.0]).unwrap())];
-        let e = write(&store, &mut changes, &coder, &[], new, 1, &mut || false).unwrap_err();
+        let ids = Ids::one(1);
+        changes.put(
+            SLOTS - 1,
+            Node {
+                ids,
+                named: 1,
+                code,
+            },
+        );
+        let new = vec![New {
+            ids: Ids::one(2),
+            code: coder.encode(&[1.0, 1.0]).unwrap(),
+            hash: 0,
+        }];
+        let e = write(
+            &store,
+            &mut changes,
+            &coder,
+            &[],
+            &[2],
+            &[],
+            new,
+            1,
+            &mut || false,
+        )
+        .unwrap_err();
         assert!(e.to_string().contains(FULL), "{e}");
     }
 

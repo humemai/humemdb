@@ -1,17 +1,20 @@
-//! The graph in memory: for each slot the row's id, its code, and its links, in chunks of 1,024 slots, and [`Changes`] to lay over it.
+//! The graph in memory: for each slot, a node, its rows' ids, its code, and its links, in chunks of 1,024 slots, and [`Changes`]
+//! to lay over it. The rows of one vector share one node: [`Ids`].
 //!
 //! A [`Store`] holds committed rows only. A writer never changes it in place while it works: its graph steps write [`Changes`], which
 //! [`Store::apply`] moves into the store when they are committed. A [`View`] is the store with changes over it.
 
 use std::collections::{BTreeSet, HashMap, HashSet, TryReserveError, VecDeque};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use hashbrown::HashTable;
 use humemdb_vector_form::GraphSettings;
 use parking_lot::Mutex;
 
 use crate::graph::Coder;
+use crate::ids::Ids;
 
 /// The slot of the start point. It is part of the graph, holds no row, and is never a result.
 pub(crate) const START: u32 = 0;
@@ -22,10 +25,18 @@ const CHUNK: usize = 1024;
 
 struct Chunk {
     used: Vec<bool>,
+    /// the row that `P_code` names; all rows of a node that has more are in [`Store::more`]
     ids: Vec<i64>,
     codes: Vec<u8>,
     /// `max_degree + 1` words per slot: the length, then the neighbors
     links: Vec<u32>,
+}
+
+/// The error of a reservation that failed, for a table that gives one of its own.
+fn no_memory() -> TryReserveError {
+    Vec::<u8>::new()
+        .try_reserve(usize::MAX)
+        .expect_err("more than a vector can hold")
 }
 
 /// A vector of `n` default values, or an error where the memory is not to be had (never an abort).
@@ -36,10 +47,12 @@ fn filled<T: Clone + Default>(n: usize) -> Result<Vec<T>, TryReserveError> {
     Ok(v)
 }
 
-/// One slot's row. `code` is shared between a change and the store it is applied to.
+/// One slot's node. `code` is shared between a change and the store it is applied to.
 #[derive(Clone)]
 pub(crate) struct Node {
-    pub(crate) id: i64,
+    pub(crate) ids: Ids,
+    /// the row that `P_code` names
+    pub(crate) named: i64,
     pub(crate) code: Arc<[u8]>,
 }
 
@@ -97,10 +110,17 @@ pub(crate) struct Store {
     code_bytes: usize,
     graph: GraphSettings,
     chunks: Vec<Chunk>,
-    /// Only IDs that cannot be found directly from the slot number.
-    ids: HashMap<i64, u32>,
-    /// Live rows omitted from the reverse map.
+    /// The slots of the nodes whose named row cannot be found from the slot number, found by its id, which `chunks` hold.
+    mapped: HashTable<u32>,
+    hasher: RandomState,
+    /// Live nodes omitted from `mapped`.
     aligned_count: usize,
+    /// for the slots of more than one row, all their rows
+    more: BySlot<Ids>,
+    /// where the rows of those are, but for the named one
+    others: HashMap<i64, u32>,
+    /// the ids of the rows of `P_same` by their numbers, which alone the log has
+    members: HashMap<i64, i64>,
     /// slots below `end` that hold nothing
     free: BTreeSet<u32>,
     /// the first slot that was never used
@@ -116,8 +136,12 @@ impl Store {
             code_bytes,
             graph,
             chunks: Vec::new(),
-            ids: HashMap::new(),
+            mapped: HashTable::new(),
+            hasher: RandomState::new(),
             aligned_count: 0,
+            more: BySlot::default(),
+            others: HashMap::new(),
+            members: HashMap::new(),
             free: BTreeSet::new(),
             end: START + 1,
         }
@@ -134,7 +158,37 @@ impl Store {
 
     /// The rows in the graph.
     pub(crate) fn len(&self) -> usize {
-        self.ids.len() + self.aligned_count
+        self.nodes() + self.others.len()
+    }
+
+    /// The nodes, but for that of the start point.
+    fn nodes(&self) -> usize {
+        self.mapped.len() + self.aligned_count
+    }
+
+    /// The rows of a slot that holds a node.
+    pub(crate) fn rows_of(&self, slot: u32) -> Option<Ids> {
+        let (c, i) = self.at(slot)?;
+        Some(match self.more.get(&slot) {
+            Some(ids) => ids.clone(),
+            None => Ids::one(c.ids[i]),
+        })
+    }
+
+    /// The row that `P_code` names for a slot that holds a node.
+    pub(crate) fn named(&self, slot: u32) -> Option<i64> {
+        self.at(slot).map(|(c, i)| c.ids[i])
+    }
+
+    /// The id of the row of `P_same` with this number.
+    pub(crate) fn member(&self, number: i64) -> Option<i64> {
+        self.members.get(&number).copied()
+    }
+
+    pub(crate) fn set_member(&mut self, number: i64, id: i64) -> Result<(), TryReserveError> {
+        self.members.try_reserve(1)?;
+        self.members.insert(number, id);
+        Ok(())
     }
 
     // Slots start at one. Sequential keys commonly start at zero or one.
@@ -142,17 +196,101 @@ impl Store {
         id == i64::from(slot) || id == i64::from(slot) - 1
     }
 
-    fn remember(&mut self, id: i64, slot: u32) -> Result<(), TryReserveError> {
+    /// Enters the named row of the node of `slot`, which `chunks` hold by now.
+    fn enter(&mut self, id: i64, slot: u32) -> Result<(), TryReserveError> {
         if Self::aligned(id, slot) {
             self.aligned_count += 1;
-        } else {
-            self.ids.try_reserve(1)?;
-            self.ids.insert(id, slot);
+            return Ok(());
+        }
+        let (chunks, hasher) = (&self.chunks, &self.hasher);
+        let of =
+            |&slot: &u32| hasher.hash_one(chunks[slot as usize / CHUNK].ids[slot as usize % CHUNK]);
+        self.mapped.try_reserve(1, of).map_err(|_| no_memory())?;
+        self.mapped.insert_unique(hasher.hash_one(id), slot, of);
+        Ok(())
+    }
+
+    /// Takes out what [`Store::enter`] entered: before `chunks` change.
+    fn leave_out(&mut self, id: i64, slot: u32) {
+        if Self::aligned(id, slot) {
+            self.aligned_count -= 1;
+        } else if let Ok(entry) = self
+            .mapped
+            .find_entry(self.hasher.hash_one(id), |&s| s == slot)
+        {
+            entry.remove();
+        }
+    }
+
+    /// Enters a row of `slot` that is not the named one.
+    fn enter_other(&mut self, id: i64, slot: u32) -> Result<(), TryReserveError> {
+        self.others.try_reserve(1)?;
+        self.others.insert(id, slot);
+        Ok(())
+    }
+
+    /// Takes out what [`Store::enter_other`] entered. An id may move from one slot to another within some changes: only an entry
+    /// that points here is taken out.
+    fn leave_out_other(&mut self, id: i64, slot: u32) {
+        if self.others.get(&id) == Some(&slot) {
+            self.others.remove(&id);
+        }
+    }
+
+    /// Enters the rows of `slot`, but for those of the start point, which has none.
+    fn remember(&mut self, ids: &Ids, slot: u32) -> Result<(), TryReserveError> {
+        let Some(named) = self.named(slot).filter(|_| slot != START) else {
+            return Ok(());
+        };
+        self.enter(named, slot)?;
+        for id in ids.iter().filter(|&id| id != named) {
+            self.enter_other(id, slot)?;
         }
         Ok(())
     }
 
-    fn lookup(&self, id: i64) -> Option<u32> {
+    /// Takes out what [`Store::remember`] entered for `slot`.
+    fn forget(&mut self, slot: u32) {
+        let Some((named, old)) = self.named(slot).zip(self.rows_of(slot)) else {
+            return;
+        };
+        if slot == START {
+            return;
+        }
+        self.leave_out(named, slot);
+        for id in old.iter().filter(|&id| id != named) {
+            self.leave_out_other(id, slot);
+        }
+    }
+
+    fn set_more(&mut self, slot: u32, ids: Option<&Ids>) -> Result<(), TryReserveError> {
+        match ids.filter(|ids| !ids.is_one()) {
+            Some(ids) => {
+                self.more.try_reserve(1)?;
+                self.more.insert(slot, ids.clone());
+            }
+            None => {
+                self.more.remove(&slot);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a row to the node of `slot`, which is there and is not the start point: for a load.
+    pub(crate) fn join(&mut self, slot: u32, id: i64) -> Result<(), TryReserveError> {
+        let Some(named) = self.named(slot).filter(|_| slot != START) else {
+            return Ok(());
+        };
+        if id != named {
+            self.enter_other(id, slot)?;
+            self.more.try_reserve(1)?;
+            let ids = self.more.entry(slot).or_insert_with(|| Ids::one(named));
+            ids.add(id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn lookup(&self, id: i64) -> Option<u32> {
         // A slot can be empty or reused. Verify both liveness and the full ID.
         if self.aligned_count != 0 && (0..i64::from(SLOTS)).contains(&id) {
             let at = id as u32;
@@ -162,7 +300,11 @@ impl Store {
                 }
             }
         }
-        self.ids.get(&id).copied()
+        let first = |&slot: &u32| self.at(slot).is_some_and(|(c, i)| c.ids[i] == id);
+        self.mapped
+            .find(self.hasher.hash_one(id), first)
+            .or_else(|| self.others.get(&id))
+            .copied()
     }
 
     fn at(&self, slot: u32) -> Option<(&Chunk, usize)> {
@@ -185,19 +327,43 @@ impl Store {
         Ok(())
     }
 
-    /// Moves committed changes in. On an error the store holds a part of them and is to be thrown away.
+    /// Moves committed changes in. On an error the store holds a part of them and is to be thrown away. The work is that of the
+    /// changes: of a node that stays, only the rows that joined or left it are looked at.
     pub(crate) fn apply(&mut self, changes: Changes) -> Result<(), TryReserveError> {
         let w = self.max_degree() + 1;
-        for (slot, node) in &changes.nodes {
-            // an id may move from one slot to another within the changes: only its own entry is taken out
-            if let Some((c, i)) = self.at(*slot) {
-                let old = c.ids[i];
-                if *slot != START && Self::aligned(old, *slot) {
-                    self.aligned_count -= 1;
-                } else if self.ids.get(&old) == Some(slot) {
-                    self.ids.remove(&old);
+        for (&number, &id) in &changes.members {
+            match id {
+                Some(id) => self.set_member(number, id)?,
+                None => {
+                    self.members.remove(&number);
                 }
             }
+        }
+        for &slot in changes.nodes.keys() {
+            self.forget(slot);
+        }
+        // the entries of the rows that left a node that stays, or are named anew
+        let stays = |slot: &u32| changes.regrouped.contains_key(slot);
+        for &id in changes.ids.keys() {
+            if let Some(&slot) = self.others.get(&id)
+                && stays(&slot)
+            {
+                self.others.remove(&id);
+            }
+        }
+        // also where no row joined or left: the named one may have left and come back, and another taken its place
+        let mut renamed = Vec::new();
+        for (&slot, &named) in &changes.renamed {
+            if !changes.nodes.contains_key(&slot)
+                && let Some(old) = self.named(slot).filter(|&old| old != named)
+            {
+                self.leave_out(old, slot);
+                self.leave_out_other(named, slot);
+                self.chunks[slot as usize / CHUNK].ids[slot as usize % CHUNK] = named;
+                renamed.push((slot, old, named));
+            }
+        }
+        for (slot, node) in &changes.nodes {
             match node {
                 Some(node) => {
                     self.grow(*slot)?;
@@ -205,23 +371,42 @@ impl Store {
                     let n = self.code_bytes;
                     let chunk = &mut self.chunks[c];
                     chunk.used[i] = true;
-                    chunk.ids[i] = node.id;
+                    chunk.ids[i] = node.named;
                     chunk.codes[i * n..][..n].copy_from_slice(&node.code);
                     chunk.links[i * w] = 0;
+                    self.set_more(*slot, Some(&node.ids))?;
                 }
                 None => {
                     if let Some(chunk) = self.chunks.get_mut(*slot as usize / CHUNK) {
                         chunk.used[*slot as usize % CHUNK] = false;
                         chunk.links[*slot as usize % CHUNK * w] = 0;
                     }
+                    self.set_more(*slot, None)?;
                 }
+            }
+        }
+        for (&slot, ids) in &changes.regrouped {
+            if self.at(slot).is_some() {
+                self.set_more(slot, Some(ids))?;
+            }
+        }
+        for (slot, old, named) in renamed {
+            self.enter(named, slot)?;
+            if self.more.get(&slot).is_some_and(|ids| ids.contains(old)) {
+                self.enter_other(old, slot)?;
+            }
+        }
+        for (&id, &slot) in &changes.ids {
+            if let Some(slot) = slot
+                && stays(&slot)
+                && self.named(slot) != Some(id)
+            {
+                self.enter_other(id, slot)?;
             }
         }
         for (slot, node) in &changes.nodes {
             if let Some(node) = node {
-                if *slot != START {
-                    self.remember(node.id, *slot)?;
-                }
+                self.remember(&node.ids, *slot)?;
                 for gap in self.end..*slot {
                     self.free.insert(gap);
                 }
@@ -260,9 +445,7 @@ impl Store {
             *to = link;
             *held += 1;
         }
-        if slot != START {
-            self.remember(id, slot)?;
-        }
+        self.remember(&Ids::one(id), slot)?;
         self.free.extend(self.end..slot);
         self.end = self.end.max(slot + 1);
         Ok(())
@@ -309,11 +492,17 @@ pub(crate) type Slots = HashSet<u32, BuildHasherDefault<Spread>>;
 /// The parts of the links that are locked apart.
 const PARTS: usize = 32;
 
-/// Slots that differ from a store: rows that came, rows that went (`None`), and link lists. Also what one graph step wrote, so that it
-/// can be saved.
+/// Slots that differ from a store: nodes that came, nodes that went (`None`), nodes whose rows changed, and link lists. Also what
+/// one graph step wrote, so that it can be saved.
 #[derive(Default)]
 pub(crate) struct Changes {
     nodes: BySlot<Option<Node>>,
+    /// the rows of the store's nodes that gained or lost some
+    regrouped: BySlot<Ids>,
+    /// the new named rows of the store's nodes whose named row is another now
+    renamed: BySlot<i64>,
+    /// the numbers of rows of `P_same` that were written, with their ids, or none where they are gone
+    members: HashMap<i64, Option<i64>>,
     /// The graph algorithms write lists through a shared reference, on several threads: a lock for each part of the slots.
     links: [Mutex<BySlot<Vec<u32>>>; PARTS],
     /// where a changed id is now
@@ -325,8 +514,25 @@ pub(crate) struct Changes {
     end: u32,
     /// the rows of the store plus or minus the changes
     grown: isize,
-    /// slots written since [`Changes::take_touched`]; true where the row changed, not only its links
+    /// and its nodes
+    grown_nodes: isize,
+    /// slots written since [`Changes::take_touched`]; true where the node or its rows changed, not only its links
     touched: Mutex<BySlot<bool>>,
+    /// the hashes of the vectors of the nodes made since then, see [`Changes::made`]
+    made: BySlot<i64>,
+    /// the rows that joined or left a node that stayed since then, in order: slot, id, and whether it joined
+    moves: Vec<(u32, i64, bool)>,
+}
+
+/// What [`Changes::take_touched`] gives: what is to be saved.
+#[derive(Default)]
+pub(crate) struct Touched {
+    /// the slots written, in order, and whether the node or its rows changed
+    pub(crate) slots: Vec<(u32, bool)>,
+    /// the new nodes: each is saved with all its rows
+    pub(crate) made: BySlot<i64>,
+    /// for the other nodes: slot, id, and whether the row joined or left
+    pub(crate) moves: Vec<(u32, i64, bool)>,
 }
 
 impl Changes {
@@ -334,43 +540,86 @@ impl Changes {
         self.freed.remove(&slot);
         self.end = self.end.max(slot + 1);
         if slot != START {
-            self.ids.insert(node.id, Some(slot));
-            self.grown += 1;
+            for id in node.ids.iter() {
+                self.ids.insert(id, Some(slot));
+            }
+            self.grown += node.ids.len() as isize;
+            self.grown_nodes += 1;
         }
+        self.regrouped.remove(&slot);
+        self.renamed.remove(&slot);
         self.nodes.insert(slot, Some(node));
         self.touched.get_mut().insert(slot, true);
     }
 
-    /// Empties a slot that held the row `id`.
-    pub(crate) fn remove(&mut self, slot: u32, id: i64) {
+    /// Notes the hash of the vector of a node that was just put: it is saved, so that a later row of that vector finds it.
+    pub(crate) fn made(&mut self, slot: u32, hash: i64) {
+        self.made.insert(slot, hash);
+    }
+
+    fn unmap(&mut self, id: i64, slot: u32) {
         if self.ids.get(&id).copied().unwrap_or(Some(slot)) == Some(slot) {
             self.ids.insert(id, None);
         }
-        self.grown -= 1;
+    }
+
+    /// Empties a slot whose node has the rows `ids`.
+    pub(crate) fn remove(&mut self, slot: u32, ids: &Ids) {
+        for id in ids.iter() {
+            self.unmap(id, slot);
+        }
+        self.grown -= ids.len() as isize;
+        self.grown_nodes -= 1;
+        self.regrouped.remove(&slot);
+        self.renamed.remove(&slot);
+        self.made.remove(&slot);
         self.nodes.insert(slot, None);
         self.links[slot as usize % PARTS].get_mut().remove(&slot);
         self.freed.insert(slot);
         self.touched.get_mut().insert(slot, true);
     }
 
-    /// The ids of the rows in the slots `written` as `store` holds them and as these changes have them. A slot whose row is as
-    /// `store` has it counts too: the row may have been another in between.
-    pub(crate) fn changed(
-        &self,
-        store: &Store,
-        written: &BTreeSet<u32>,
-    ) -> (HashSet<i64>, HashSet<i64>) {
-        let (mut had, mut has) = (HashSet::new(), HashSet::new());
-        for &slot in written.iter().filter(|slot| **slot != START) {
-            had.extend(store.at(slot).map(|(c, i)| c.ids[i]));
-            has.extend(
-                self.nodes
-                    .get(&slot)
-                    .and_then(|node| node.as_ref())
-                    .map(|n| n.id),
-            );
+    /// Changes the rows of the node that `slot` has, over `store`.
+    fn regroup(&mut self, store: &Store, slot: u32, f: impl FnOnce(&mut Ids)) {
+        match self.nodes.get_mut(&slot) {
+            Some(Some(node)) => f(&mut node.ids),
+            Some(None) => return,
+            None => {
+                let Some(mut ids) = self.regrouped.remove(&slot).or_else(|| store.rows_of(slot))
+                else {
+                    return;
+                };
+                f(&mut ids);
+                self.regrouped.insert(slot, ids);
+            }
         }
-        (had, has)
+        self.touched.get_mut().insert(slot, true);
+    }
+
+    /// Notes that the row that `P_code` names for the node of `slot` is another now.
+    pub(crate) fn rename(&mut self, slot: u32, named: i64) {
+        self.renamed.insert(slot, named);
+    }
+
+    /// Notes what the row of `P_same` with this number holds now.
+    pub(crate) fn member(&mut self, number: i64, id: Option<i64>) {
+        self.members.insert(number, id);
+    }
+
+    /// A row of a node that has more of them leaves it.
+    pub(crate) fn leave(&mut self, store: &Store, slot: u32, id: i64) {
+        self.regroup(store, slot, |ids| ids.take_out(id));
+        self.unmap(id, slot);
+        self.grown -= 1;
+        self.moves.push((slot, id, false));
+    }
+
+    /// A row joins the node of its vector.
+    pub(crate) fn join(&mut self, store: &Store, slot: u32, id: i64) {
+        self.regroup(store, slot, |ids| ids.add(id));
+        self.ids.insert(id, Some(slot));
+        self.grown += 1;
+        self.moves.push((slot, id, true));
     }
 
     pub(crate) fn set_links(&self, slot: u32, links: Vec<u32>) {
@@ -378,7 +627,7 @@ impl Changes {
         self.touched.lock().entry(slot).or_insert(false);
     }
 
-    /// Lays a slot as it is saved over `store`: its row, or none.
+    /// Lays a slot as it is saved over `store`: its node, or none.
     pub(crate) fn load(&mut self, store: &Store, slot: u32, node: Option<Node>, links: Vec<u32>) {
         // the start point holds no row: its id is no row's
         if slot != START
@@ -386,9 +635,9 @@ impl Changes {
                 store,
                 changes: self,
             })
-            .id(slot)
+            .ids(slot)
         {
-            self.remove(slot, old);
+            self.remove(slot, &old);
         }
         if let Some(node) = node {
             self.put(slot, node);
@@ -396,13 +645,16 @@ impl Changes {
         }
     }
 
-    /// The slots written since the last call, in order, and whether the row of each changed.
-    pub(crate) fn take_touched(&self) -> Vec<(u32, bool)> {
-        let mut t: Vec<(u32, bool)> = std::mem::take(&mut *self.touched.lock())
-            .into_iter()
-            .collect();
-        t.sort_unstable();
-        t
+    /// What was written since the last call.
+    pub(crate) fn take_touched(&mut self) -> Touched {
+        let mut slots: Vec<(u32, bool)> =
+            std::mem::take(self.touched.get_mut()).into_iter().collect();
+        slots.sort_unstable();
+        Touched {
+            slots,
+            made: std::mem::take(&mut self.made),
+            moves: std::mem::take(&mut self.moves),
+        }
     }
 }
 
@@ -419,8 +671,16 @@ impl<'a> View<'a> {
         self.store.end.max(self.changes.end)
     }
 
+    /// The rows.
     pub(crate) fn len(self) -> usize {
         self.store.len().saturating_add_signed(self.changes.grown)
+    }
+
+    /// The nodes, but for that of the start point.
+    pub(crate) fn nodes(self) -> usize {
+        self.store
+            .nodes()
+            .saturating_add_signed(self.changes.grown_nodes)
     }
 
     pub(crate) fn code(self, slot: u32) -> Option<&'a [u8]> {
@@ -434,10 +694,14 @@ impl<'a> View<'a> {
         }
     }
 
-    pub(crate) fn id(self, slot: u32) -> Option<i64> {
+    /// The rows of the node of a slot.
+    pub(crate) fn ids(self, slot: u32) -> Option<Ids> {
+        if let Some(ids) = self.changes.regrouped.get(&slot) {
+            return Some(ids.clone());
+        }
         match self.changes.nodes.get(&slot) {
-            Some(node) => node.as_ref().map(|n| n.id),
-            None => self.store.at(slot).map(|(c, i)| c.ids[i]),
+            Some(node) => node.as_ref().map(|n| n.ids.clone()),
+            None => self.store.rows_of(slot),
         }
     }
 
@@ -536,8 +800,67 @@ mod id_tests {
             }
             assert_eq!(store.lookup(base - 1), None);
             assert_eq!(store.len(), CHUNK + 1);
-            assert_eq!(store.ids.capacity(), 0);
+            assert_eq!((store.mapped.capacity(), store.others.capacity()), (0, 0));
         }
+    }
+
+    /// The rows of a node are found from each id, the named one apart from the others, whatever comes and goes.
+    #[test]
+    fn a_node_of_several_rows() {
+        let mut store = Store::new(1, two_links());
+        store.place(START, 0, &[0], [].into_iter()).unwrap();
+        // 1 is found from the slot's number, 7 and -5 from the map
+        store.place(1, 7, &[0], [].into_iter()).unwrap();
+        for id in [1, 0, -5] {
+            store.join(1, id).unwrap();
+        }
+        let all = |store: &Store| store.rows_of(1).unwrap().iter().collect::<Vec<_>>();
+        assert_eq!(all(&store), [-5, 0, 1, 7]);
+        assert_eq!((store.len(), store.others.len()), (4, 3));
+        let mut held = vec![-5, 0, 1, 7];
+        // the named row goes: another takes its place, found from the slot's number or not
+        for (gone, named) in [(-5, None), (7, Some(1)), (1, Some(0))] {
+            let mut changes = Changes::default();
+            if let Some(named) = named {
+                changes.rename(1, named);
+            }
+            changes.leave(&store, 1, gone);
+            held.retain(|&id| id != gone);
+            let view = View {
+                store: &store,
+                changes: &changes,
+            };
+            assert_eq!(view.slot_of(gone), None);
+            assert_eq!(view.ids(1).unwrap().iter().collect::<Vec<_>>(), held);
+            assert_eq!((view.len(), view.nodes()), (held.len(), 1));
+            store.apply(changes).unwrap();
+            assert_eq!(all(&store), held);
+            assert_eq!(store.len(), held.len());
+            assert!(held.iter().all(|&id| store.lookup(id) == Some(1)));
+            assert_eq!(store.lookup(gone), None);
+        }
+        let mut changes = Changes::default();
+        changes.remove(1, &Ids::one(0));
+        store.apply(changes).unwrap();
+        assert_eq!((store.len(), store.others.len()), (0, 0));
+    }
+
+    /// The named row left and came back, and another is named now: no row moved.
+    #[test]
+    fn a_node_is_named_anew_without_a_move() {
+        let mut store = Store::new(1, two_links());
+        store.place(START, 0, &[0], [].into_iter()).unwrap();
+        store.place(1, 7, &[0], [].into_iter()).unwrap();
+        store.join(1, 9).unwrap();
+        let mut changes = Changes::default();
+        changes.rename(1, 9);
+        store.apply(changes).unwrap();
+        assert_eq!((store.named(1), store.lookup(7)), (Some(9), Some(1)));
+        assert_eq!((store.lookup(9), store.len()), (Some(1), 2));
+        let mut changes = Changes::default();
+        changes.leave(&store, 1, 7);
+        store.apply(changes).unwrap();
+        assert_eq!((store.lookup(7), store.len()), (None, 1));
     }
 
     #[test]
@@ -553,7 +876,7 @@ mod id_tests {
             let mut changes = Changes::default();
             for (&slot, id) in slots.iter().zip(ids) {
                 assert_eq!(store.lookup(id), Some(slot));
-                changes.remove(slot, id);
+                changes.remove(slot, &Ids::one(id));
             }
             assert_eq!(store.len(), ids.len());
             assert_eq!(store.lookup(3), None);
@@ -572,7 +895,8 @@ mod id_tests {
                 changes.put(
                     slot,
                     Node {
-                        id,
+                        ids: Ids::one(id),
+                        named: id,
                         code: Arc::from([0]),
                     },
                 );
@@ -581,7 +905,7 @@ mod id_tests {
         }
         let mut changes = Changes::default();
         for (&slot, id) in slots.iter().zip(ids) {
-            changes.remove(slot, id);
+            changes.remove(slot, &Ids::one(id));
         }
         store.apply(changes).unwrap();
         assert_eq!(store.len(), 0);

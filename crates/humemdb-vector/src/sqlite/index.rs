@@ -1,14 +1,18 @@
 //! The saved index and the memory copy: loading it, what one connection sees of it, and the write of its rows.
 //!
 //! Tables, with `P` for `humemdb_vector_<name>`: `P_meta(k, v)`, where a trigger leaves the id of a written row for the
-//! function that it calls; `P_code(slot, id, code)` and `P_link(slot, links)`, the graph;
-//! `P_log(seq, token, slots, gone)`, one entry for the rows that were put into the graph together, once it has started: `seq`
+//! function that it calls; `P_code(slot, id, code)` and `P_link(slot, links)`, the graph, whose nodes are the different vectors:
+//! the rows of one vector share a node, `P_code` names one of them and `P_same(n, slot, id)` the others, and by `P_hash(slot, hash)`,
+//! of the vector's bytes, a row that is written finds the node of its vector;
+//! `P_log(seq, token, slots, gone, members)`, one entry for the rows that were put into the graph together, once it has started: `seq`
 //! counts the written rows. The last entry names the state of the
 //! index: a rollback or a savepoint takes entries away, and a number that is used again comes with another random `token`. An entry
-//! without `slots` says that the graph was written as a whole. And `P_first(id, v)`, the vectors counted before the graph starts, by row id.
+//! without `slots` says that the graph was written as a whole. A slot of an entry is marked where its node was made or taken out;
+//! a row that joined or left a node that stayed is in `members` as a number, its `n` in `P_same` or minus the slot where `P_code`
+//! names it, and never its id. And `P_first(id, v)`, the vectors counted before the graph starts, by row id.
 //! `P_wait(id, writes)` has the rows that the open transaction wrote, how many times it wrote each, and that are not in the graph yet: they are put there as it commits, or
 //! before that where a search had to compare many of them.
-//! Nothing but `P_code` and `P_first` names a row once a transaction has ended, so that a row that is deleted leaves nothing behind.
+//! Nothing but `P_code`, `P_same`, and `P_first` names a row once a transaction has ended, so that a row that is deleted leaves nothing behind.
 //!
 //! The memory copy takes committed writes only: it is brought up to date through a connection of its own, which sees nothing else.
 //! What a writer's open transaction has written is read from the tables and laid over it.
@@ -21,7 +25,7 @@ use std::time::Duration;
 
 use humemdb_vector_form::{self as form, GraphSettings, VectorType};
 use parking_lot::{Mutex, MutexGuard, RwLock};
-use rusqlite::types::ValueRef;
+use rusqlite::types::{ToSql, ValueRef};
 use rusqlite::{
     Connection, Error, OpenFlags, OptionalExtension, Result, TransactionState, ffi, params,
 };
@@ -29,7 +33,8 @@ use rusqlite::{
 use super::write::listen;
 use super::{Metric, Session, Tuning, Used, check_name, fail, quoted};
 use crate::graph::{self, CodeBits, Coder, prepare};
-use crate::store::{Changes, History, Node, SLOTS, START, Stamp, Store, View};
+use crate::ids::Ids;
+use crate::store::{Changes, History, Node, SLOTS, START, Stamp, Store, Touched, View};
 
 /// The graph starts at this many vectors that are clearly apart, see [`apart_from_all`].
 const START_AT: usize = 256;
@@ -41,34 +46,12 @@ const THREADS: usize = 8;
 const KEPT: i64 = 10_000;
 
 const PREFIX: &str = "humemdb_vector_";
-/// Versions 2 and 3 use 8-bit codes for float32 and float16 respectively.
-/// Version 4 requires an explicit vector type and a narrower code width.
-/// Version 5 is an index of float32 codes, or of another `max_degree` or `build_list_size` than the default.
-pub(super) fn format_of(vectors: VectorType, graph: GraphSettings) -> i64 {
-    let default = GraphSettings::default();
-    if graph.quantization_bits == 32
-        || graph.max_degree != default.max_degree
-        || graph.build_list_size != default.build_list_size
-    {
-        return NEWEST;
-    }
-    if graph.quantization_bits != default.quantization_bits {
-        return NARROW;
-    }
-    match vectors {
-        VectorType::Float32 => OLDEST,
-        VectorType::Float16 => FLOAT16,
-    }
-}
-const OLDEST: i64 = 2;
-const FLOAT16: i64 = 3;
-// Older readers must reject packed codes even where the byte count happens to match.
-const NARROW: i64 = 4;
-// Older readers would walk float32 codes as MinMax ones, or write lists and rows with the default settings.
-const NEWEST: i64 = 5;
+/// The one format this version reads and writes, whatever the settings. Formats 2 to 5, of 0.12.0 and before, have a node for
+/// each row.
+pub(super) const FORMAT: i64 = 6;
 
-/// The settings that a `meta` table writes down, each only where it is not the default; [`format_of`] checks them against the
-/// format. `None` where a value is none that a setting takes.
+/// The settings that a `meta` table writes down, each only where it is not the default. `None` where a value is none that a
+/// setting takes.
 fn settings_of(
     bits: Option<i64>,
     max_degree: Option<i64>,
@@ -83,7 +66,7 @@ fn settings_of(
     };
     graph.is_valid().then_some(graph)
 }
-/// The slots that are looked at for each written row, for a row that the table no longer has, see [`sweep`].
+/// The rows of the graph that are looked at for each written row, for one that the table no longer has, see [`sweep`].
 const SWEEP: u32 = 8;
 
 /// The start of the names of an index's tables and triggers. SQLite's names do not tell letter cases apart.
@@ -102,7 +85,7 @@ pub(super) struct Meta {
     /// 0 until the first vector is there, where the index was made without them
     pub(super) dimensions: usize,
     pub(super) metric: Metric,
-    /// that of the vectors in the column; a format 2 index that says nothing is one of float32
+    /// that of the vectors in the column
     vector_type: VectorType,
     pub(super) graph: GraphSettings,
     bits: CodeBits,
@@ -147,18 +130,17 @@ impl Meta {
                 _ => metric = Some(r.get::<_, String>(1)?),
             }
         }
-        if format > NEWEST {
+        if format > FORMAT {
             return Err(fail(format!(
-                "index '{name}' was written in format {format} by a newer humemdb-vector; this one reads format {NEWEST}: update it"
+                "index '{name}' was written in format {format} by a newer humemdb-vector; this one reads format {FORMAT}: update it"
             )));
         }
-        if (1..OLDEST).contains(&format) {
+        if (1..FORMAT).contains(&format) {
             return Err(fail(format!(
                 "index '{name}' was made in format {format} by an older version: drop the index and create it again"
             )));
         }
-        let vector_type =
-            vector_type.unwrap_or_else(|| (format == OLDEST).then_some(VectorType::Float32));
+        let vector_type = vector_type.flatten();
         let metric = match metric.as_deref() {
             Some("cosine") => Some(Metric::Cosine),
             Some("l2") => Some(Metric::L2),
@@ -180,7 +162,7 @@ impl Meta {
                 Ok(dimensions),
                 Some((metric, vector_type)),
                 Some((graph, bits)),
-            ) if format == format_of(vector_type, graph) => {
+            ) if format == FORMAT => {
                 let meta = Meta {
                     p,
                     table,
@@ -337,7 +319,7 @@ impl Meta {
     }
 
     /// Whether the table holds a vector under `id`.
-    fn there(&self, conn: &Connection, id: i64) -> Result<bool> {
+    pub(super) fn there(&self, conn: &Connection, id: i64) -> Result<bool> {
         let (vector, key, from) = self.parts();
         conn.prepare_cached(&format!(
             "SELECT EXISTS (SELECT 1 FROM {from} WHERE {key} = ?1 AND {vector} IS NOT NULL)"
@@ -356,6 +338,34 @@ impl Meta {
             .query_row([id], |r| self.floats(r.get_ref(0)?))
             .optional()?;
         Ok(v.flatten())
+    }
+
+    /// The vector of a row as numbers and as it is stored.
+    fn row_and_bytes(&self, conn: &Connection, id: i64) -> Result<Option<(Vec<f32>, Vec<u8>)>> {
+        let v = conn
+            .prepare_cached(&self.row_sql())?
+            .query_row([id], |r| {
+                let value = r.get_ref(0)?;
+                Ok(match self.floats(value)? {
+                    Some(v) => Some((v, value.as_blob()?.to_vec())),
+                    None => None,
+                })
+            })
+            .optional()?;
+        Ok(v.flatten())
+    }
+
+    /// Whether the row holds the vector of these bytes; `None` where it is not there.
+    fn holds(&self, conn: &Connection, id: i64, bytes: &[u8]) -> Result<Option<bool>> {
+        conn.prepare_cached(&self.row_sql())?
+            .query_row([id], |r| {
+                Ok(match r.get_ref(0)? {
+                    ValueRef::Null => None,
+                    v => Some(matches!(v, ValueRef::Blob(b) if b == bytes)),
+                })
+            })
+            .optional()
+            .map(Option::flatten)
     }
 }
 
@@ -431,22 +441,35 @@ pub(super) fn load(conn: &Connection, meta: &Meta) -> Result<Store> {
             .place(r.get(0)?, r.get(1)?, code, words(links))
             .map_err(memory)?;
     }
+    let mut q = conn.prepare_cached(&format!("SELECT n, slot, id FROM main.{p}_same"))?;
+    let mut rows = q.query([])?;
+    while let Some(r) = rows.next()? {
+        let id = r.get(2)?;
+        store.join(r.get(1)?, id).map_err(memory)?;
+        store.set_member(r.get(0)?, id).map_err(memory)?;
+    }
     store.coder = coder(conn, meta)?;
     store.history = History::from(stamp.seq);
     store.stamp = stamp;
     Ok(store)
 }
 
-/// The changes of some log entries, and the number of them that took a row out.
-type Since = (Changes, BTreeSet<u32>, usize);
+/// What the log entries after a state of a store changed.
+struct Since {
+    changes: Changes,
+    /// the rows that left a node or were in one that was written, and the rows that are in their places
+    had: HashSet<i64>,
+    has: HashSet<i64>,
+    /// how many rows the entries took out
+    gone: usize,
+}
 
-/// Marks, among the slots of a log entry, one whose row was written, not only its links.
+/// Marks, among the slots of a log entry, one whose node was made or taken out.
 const WRITTEN: u32 = SLOTS;
 
-/// The slots of the log entries after `seq` as `conn` sees them, laid over `store`, those whose row was written, and the number
-/// of the entries that took a row out. `None` where
-/// the log does not reach back that far, is not the one `store` was read from (a backup was restored over the file), or the graph was
-/// written as a whole: everything is to be loaded.
+/// The log entries after `seq` as `conn` sees them, laid over `store`. `None` where the log does not reach back that far, is not
+/// the one `store` was read from (a backup was restored over the file), or the graph was written as a whole: everything is to be
+/// loaded. The work is that of the entries: of a node that stayed, only the rows that joined or left it are read.
 fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Option<Since>> {
     let p = &meta.p;
     // Entries go from the oldest on, and with a rollback from the newest on: while this one is there, so are all after it. A store from
@@ -460,9 +483,10 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
     }
     let mut slots = BTreeSet::new();
     let mut written = BTreeSet::new();
+    let mut members = BTreeSet::new();
     let mut gone = 0;
     let mut q = conn.prepare_cached(&format!(
-        "SELECT slots, gone FROM main.{p}_log WHERE seq > ?1 ORDER BY seq"
+        "SELECT slots, gone, members FROM main.{p}_log WHERE seq > ?1 ORDER BY seq"
     ))?;
     let mut rows = q.query([seq])?;
     while let Some(r) = rows.next()? {
@@ -476,16 +500,52 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
             }
         }
         gone += r.get::<_, i64>(1)? as usize;
+        let numbers = r.get_ref(2)?.as_blob_or_null()?.unwrap_or_default();
+        members.extend(
+            numbers
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|n| i64::from_le_bytes(*n)),
+        );
     }
     let mut changes = Changes::default();
+    let (mut had, mut has) = (HashSet::new(), HashSet::new());
     let mut q = conn.prepare_cached(&format!(
         "SELECT c.id, c.code, l.links FROM main.{p}_code AS c LEFT JOIN main.{p}_link AS l USING (slot) WHERE c.slot = ?1"
     ))?;
+    let mut same = conn.prepare_cached(&format!("SELECT id FROM main.{p}_same WHERE slot = ?1"))?;
+    let mut links_of =
+        conn.prepare_cached(&format!("SELECT links FROM main.{p}_link WHERE slot = ?1"))?;
     for slot in slots {
+        // only its links changed, or rows of it, which are taken one by one below
+        let view = View {
+            store,
+            changes: &changes,
+        };
+        if !written.contains(&slot) && view.code(slot).is_some() {
+            let links = links_of
+                .query_row([slot], |r| {
+                    Ok(words(r.get_ref(0)?.as_blob()?).collect::<Vec<_>>())
+                })
+                .optional()?;
+            if let Some(links) = links {
+                changes.set_links(slot, links);
+                continue;
+            }
+        }
+        written.insert(slot);
+        if slot != START
+            && let Some(ids) = store.rows_of(slot)
+        {
+            had.extend(ids.iter());
+        }
         let row = q
             .query_row([slot], |r| {
+                let named = r.get(0)?;
                 let node = Node {
-                    id: r.get(0)?,
+                    ids: Ids::one(named),
+                    named,
                     code: r.get_ref(1)?.as_blob()?.into(),
                 };
                 Ok((
@@ -498,16 +558,69 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
             })
             .optional()?;
         match row {
-            Some((node, links)) if node.code.len() == meta.bits.code_bytes(meta.dimensions) => {
+            Some((mut node, links)) if node.code.len() == meta.bits.code_bytes(meta.dimensions) => {
+                let mut others = same.query([slot])?;
+                while let Some(r) = others.next()? {
+                    node.ids.add(r.get(0)?);
+                }
+                if slot != START {
+                    has.extend(node.ids.iter());
+                }
                 changes.load(store, slot, Some(node), links);
             }
             Some(_) => return Err(fail("a saved code of another dimension")),
             None => changes.load(store, slot, None, Vec::new()),
         }
     }
+
+    // the rows that the numbers stand for, as the store has them and as they are now: an id and its slot
+    let (mut before, mut after) = (HashSet::new(), HashSet::new());
+    let mut member =
+        conn.prepare_cached(&format!("SELECT id, slot FROM main.{p}_same WHERE n = ?1"))?;
+    let mut named =
+        conn.prepare_cached(&format!("SELECT id FROM main.{p}_code WHERE slot = ?1"))?;
+    for number in members {
+        let (old, new) = if number > 0 {
+            let old = store.member(number);
+            let old = old.and_then(|id| Some((id, store.lookup(id)?)));
+            let new: Option<(i64, u32)> = member
+                .query_row([number], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            changes.member(number, new.map(|n| n.0));
+            (old, new)
+        } else {
+            let slot = u32::try_from(-number).map_err(fail)?;
+            let old = store.named(slot).map(|id| (id, slot));
+            let new: Option<i64> = named.query_row([slot], |r| r.get(0)).optional()?;
+            if let Some(id) = new {
+                changes.rename(slot, id);
+            }
+            (old, new.map(|id| (id, slot)))
+        };
+        before.extend(old);
+        after.extend(new);
+    }
+    had.extend(before.iter().map(|r| r.0));
+    has.extend(after.iter().map(|r| r.0));
+    // joins first: no node that stays is left without a row on the way
+    for &(id, slot) in after.difference(&before) {
+        if !written.contains(&slot) {
+            changes.join(store, slot, id);
+        }
+    }
+    for &(id, slot) in before.difference(&after) {
+        if !written.contains(&slot) {
+            changes.leave(store, slot, id);
+        }
+    }
     // these are saved already
     changes.take_touched();
-    Ok(Some((changes, written, gone)))
+    Ok(Some(Since {
+        changes,
+        had,
+        has,
+        gone,
+    }))
 }
 
 /// By process too: a child of a fork must not use the reader connection that its parent opened.
@@ -546,18 +659,18 @@ fn file(_: &Path) -> Result<(u64, u64)> {
 /// What [`Shared::catch_up`] takes in.
 enum Newer {
     All(Box<Store>),
-    Writes(Box<Changes>, BTreeSet<u32>, usize, Stamp),
+    Writes(Box<Since>, Stamp),
 }
 
 /// The one memory copy of an index in this process.
 pub(super) struct Shared {
     pub(super) store: Arc<RwLock<Store>>,
     /// brings the copy up to date: it sees committed writes only
-    reader: Mutex<Connection>,
+    pub(super) reader: Mutex<Connection>,
 }
 
 impl Shared {
-    fn of(conn: &Connection, meta: &Meta) -> Result<Arc<Shared>> {
+    pub(super) fn of(conn: &Connection, meta: &Meta) -> Result<Arc<Shared>> {
         let path = conn
             .path()
             .filter(|p| !p.is_empty())
@@ -611,9 +724,14 @@ impl Shared {
                 }
                 match new {
                     Newer::All(loaded) => *store = *loaded,
-                    Newer::Writes(changes, written, gone, stamp) => {
-                        let (had, has) = changes.changed(&store, &written);
-                        if store.apply(*changes).is_err() {
+                    Newer::Writes(since, stamp) => {
+                        let Since {
+                            changes,
+                            had,
+                            has,
+                            gone,
+                        } = *since;
+                        if store.apply(changes).is_err() {
                             store.stamp = Stamp::default();
                             return;
                         }
@@ -650,8 +768,8 @@ impl Shared {
         if stamp.incarnation == held.incarnation && stamp.seq > held.seq {
             // recursive: a `forget` that waits must not stop this transaction from ending
             let found = since(reader, &meta, &self.store.read_recursive(), held.seq)?;
-            if let Some((changes, written, gone)) = found {
-                return Ok(Some(Newer::Writes(Box::new(changes), written, gone, stamp)));
+            if let Some(found) = found {
+                return Ok(Some(Newer::Writes(Box::new(found), stamp)));
             }
         }
         Ok(Some(Newer::All(Box::new(load(reader, &meta)?))))
@@ -702,7 +820,7 @@ impl Open {
             Changes::default()
         } else {
             match since(conn, meta, store, since_seq)? {
-                Some((changes, ..)) => changes,
+                Some(since) => since.changes,
                 None => return Ok(None),
             }
         };
@@ -857,36 +975,118 @@ fn uncount(conn: &Connection, meta: &Meta, ids: &[i64]) -> Result<()> {
 }
 
 /// A row can leave the table without a trigger: REPLACE on a unique column removes the row that is in the way, and runs no delete
-/// trigger unless the connection that writes has `recursive_triggers`. So for each write the next [`SWEEP`] slots of the graph
-/// are looked at: the rows that are gone stay at most about a seventh of those that are there. Gives those that are gone.
+/// trigger unless the connection that writes has `recursive_triggers`. So for each write the next [`SWEEP`] rows of the graph are
+/// looked at, first those that `P_code` names, by slot, then those of `P_same`, by number: the rows that are gone stay at most
+/// about a seventh of those that are there. Gives those that are gone.
 fn sweep(conn: &Connection, meta: &Meta, view: View<'_>, writes: u64) -> Result<Vec<i64>> {
     let p = &meta.p;
-    let mut next: u32 = conn
-        .prepare_cached(&format!("SELECT v FROM main.{p}_meta WHERE k = 'swept'"))?
-        .query_row([], |r| r.get(0))
-        .optional()?
-        .unwrap_or(0);
+    let saved = |k: &str| -> Result<i64> {
+        conn.prepare_cached(&format!("SELECT v FROM main.{p}_meta WHERE k = ?1"))?
+            .query_row([k], |r| r.get(0))
+            .optional()
+            .map(|v| v.unwrap_or(0))
+    };
+    // the next slot, and once all were looked at, the number of the last row of `P_same`: neither names a row
+    let mut next = saved("swept")?;
+    let mut at = saved("swept_same")?;
     let mut gone = Vec::new();
     // all but the start point
-    let slots = view.end() - START - 1;
-    let looks = writes.saturating_mul(SWEEP.into()).min(slots.into());
-    for _ in 0..looks {
-        next %= slots;
-        if let Some(id) = view.id(START + 1 + next)
-            && !meta.there(conn, id)?
-        {
-            gone.push(id);
+    let slots = i64::from(view.end() - START - 1);
+    // no row twice for one write
+    let rows = slots as u64 + (view.len() - view.nodes()) as u64;
+    let mut looks = writes.saturating_mul(SWEEP.into()).min(rows);
+    let mut named =
+        conn.prepare_cached(&format!("SELECT id FROM main.{p}_code WHERE slot = ?1"))?;
+    let mut others = conn.prepare_cached(&format!(
+        "SELECT n, id FROM main.{p}_same WHERE n > ?1 ORDER BY n LIMIT ?2"
+    ))?;
+    while looks > 0 {
+        if next < slots {
+            let id: Option<i64> = named
+                .query_row([i64::from(START) + 1 + next], |r| r.get(0))
+                .optional()?;
+            if let Some(id) = id
+                && !meta.there(conn, id)?
+            {
+                gone.push(id);
+            }
+            (looks, next) = (looks - 1, next + 1);
+            continue;
         }
-        next += 1;
+        let limit = looks.min(SWEEP.into());
+        let found: Vec<(i64, i64)> = others
+            .query_map(params![at, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        for &(n, id) in &found {
+            if !meta.there(conn, id)? {
+                gone.push(id);
+            }
+            at = n;
+        }
+        looks -= found.len() as u64;
+        if (found.len() as u64) < limit {
+            (next, at) = (0, 0);
+        }
     }
     conn.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO main.{p}_meta(k, v) VALUES('swept', ?1)"
+        "INSERT OR REPLACE INTO main.{p}_meta(k, v) VALUES('swept', ?1), ('swept_same', ?2)"
     ))?
-    .execute([next])?;
+    .execute([next, at])?;
     Ok(gone)
 }
 
-/// Brings the graph, which is at `stamp`, up to what the table holds for the rows `ids`, and saves what that changed.
+/// The FNV-1a hash of a vector's bytes. It is saved, so that it must stay the same from one version to the next.
+fn hash_of(bytes: &[u8]) -> i64 {
+    let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    h.cast_signed()
+}
+
+/// The slot of the node of the vector of these bytes, by a row of it that is none of `written`, which are being written anew.
+/// The rows that are gone on the way are put into `gone`, so that no later write looks at them again.
+fn node_of(
+    conn: &Connection,
+    meta: &Meta,
+    view: View<'_>,
+    bytes: &[u8],
+    written: &[i64],
+    gone: &mut Vec<i64>,
+) -> Result<Option<u32>> {
+    let slots: Vec<u32> = conn
+        .prepare_cached(&format!(
+            "SELECT slot FROM main.{}_hash WHERE hash = ?1",
+            meta.p
+        ))?
+        .query_map([hash_of(bytes)], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    for slot in slots {
+        let Some(ids) = view.ids(slot) else { continue };
+        for id in ids.iter() {
+            if written.binary_search(&id).is_ok() {
+                continue;
+            }
+            match meta.holds(conn, id, bytes)? {
+                Some(true) => return Ok(Some(slot)),
+                // another vector with the same hash
+                Some(false) => break,
+                // the row is gone: the next one of the node says what it holds
+                None => gone.push(id),
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Where a written row goes: to the node of a slot, or to a new one, by its number.
+#[derive(Clone, Copy)]
+enum To {
+    Node(u32),
+    New(usize),
+}
+
+/// Brings the graph, which is at `stamp`, up to what the table holds for the rows `ids`, which are in order, and saves what that
+/// changed.
 fn put(
     conn: &Connection,
     meta: &Meta,
@@ -922,15 +1122,48 @@ fn put(
         Some(c) => c,
         None => coder(conn, meta)?.ok_or_else(|| fail("the graph has not started"))?,
     };
-    let mut new = Vec::with_capacity(ids.len());
+    let mut written = Vec::with_capacity(ids.len());
     let mut gone = Vec::new();
+    let mut join = Vec::new();
+    let mut new: Vec<graph::New> = Vec::new();
+    // the first row of each vector that was met here, by its hash, and where it goes
+    let mut met: HashMap<i64, Vec<(i64, To)>> = HashMap::new();
     for &id in ids {
-        match meta.row(conn, id)? {
-            Some(v) => {
-                let code = coder.encode(&prepare(v, meta.cosine())).map_err(fail)?;
-                new.push((id, code));
+        let Some((v, bytes)) = meta.row_and_bytes(conn, id)? else {
+            gone.push(id);
+            continue;
+        };
+        written.push(id);
+        let hash = hash_of(&bytes);
+        let mut to = None;
+        for &(row, at) in met.get(&hash).into_iter().flatten() {
+            if meta.holds(conn, row, &bytes)? == Some(true) {
+                to = Some(at);
+                break;
             }
-            None => gone.push(id),
+        }
+        match to {
+            Some(To::Node(slot)) => join.push((slot, id)),
+            Some(To::New(i)) => new[i].ids.add(id),
+            None => {
+                let view = View {
+                    store: &store.read(),
+                    changes: &open.changes,
+                };
+                let to = match node_of(conn, meta, view, &bytes, ids, &mut gone)? {
+                    Some(slot) => {
+                        join.push((slot, id));
+                        To::Node(slot)
+                    }
+                    None => {
+                        let code = coder.encode(&prepare(v, meta.cosine())).map_err(fail)?;
+                        let ids = Ids::one(id);
+                        new.push(graph::New { ids, code, hash });
+                        To::New(new.len() - 1)
+                    }
+                };
+                met.entry(hash).or_default().push((id, to));
+            }
         }
     }
     {
@@ -949,6 +1182,8 @@ fn put(
         &mut open.changes,
         &coder,
         &gone,
+        &written,
+        &join,
         new,
         threads(tuning),
         &mut || conn.is_interrupted(),
@@ -958,11 +1193,11 @@ fn put(
         of_graph(conn, e)
     })?;
     let touched = open.changes.take_touched();
-    if touched.is_empty() {
+    if touched.slots.is_empty() {
         u.open = Some(open);
         return Ok(());
     }
-    save(
+    let (slots, members) = save(
         conn,
         &meta.p,
         View {
@@ -973,12 +1208,11 @@ fn put(
     )?;
     let seq = stamp.seq + ids.len() as i64;
     // a write of more rows than are kept is one that a copy behind it loads as a whole
-    let slots: Option<Vec<u8>> = (ids.len() as i64 <= KEPT).then(|| {
-        let slots = touched.iter();
-        let slots = slots.map(|&(slot, row)| if row { slot | WRITTEN } else { slot });
-        bytes(&slots.collect::<Vec<_>>())
-    });
-    let token = log(conn, &meta.p, seq, slots, gone)?;
+    let kept = ids.len() as i64 <= KEPT;
+    let slots = kept.then(|| bytes(&slots));
+    let members: Option<Vec<u8>> = (kept && !members.is_empty())
+        .then(|| members.iter().flat_map(|n| n.to_le_bytes()).collect());
+    let token = log(conn, &meta.p, seq, slots, gone, members)?;
     conn.prepare_cached(&format!("DELETE FROM main.{}_log WHERE seq <= ?1", meta.p))?
         .execute([seq - KEPT])?;
     open.stamp = Stamp {
@@ -991,11 +1225,18 @@ fn put(
 }
 
 /// Writes the entry of the log that takes the index to `seq`, and gives its token.
-fn log(conn: &Connection, p: &str, seq: i64, slots: Option<Vec<u8>>, gone: usize) -> Result<i64> {
+fn log(
+    conn: &Connection,
+    p: &str,
+    seq: i64,
+    slots: Option<Vec<u8>>,
+    gone: usize,
+    members: Option<Vec<u8>>,
+) -> Result<i64> {
     conn.prepare_cached(&format!(
-        "INSERT INTO main.{p}_log(seq, token, slots, gone) VALUES(?1, random(), ?2, ?3) RETURNING token"
+        "INSERT INTO main.{p}_log(seq, token, slots, gone, members) VALUES(?1, random(), ?2, ?3, ?4) RETURNING token"
     ))?
-    .query_row(params![seq, slots, gone as i64], |r| r.get(0))
+    .query_row(params![seq, slots, gone as i64, members], |r| r.get(0))
 }
 
 fn threads(tuning: Tuning) -> usize {
@@ -1014,33 +1255,94 @@ fn of_graph(conn: &Connection, e: impl std::fmt::Display) -> Error {
     }
 }
 
-/// Writes the rows of the touched slots as the view has them.
-fn save(conn: &Connection, p: &str, view: View<'_>, touched: &[(u32, bool)]) -> Result<()> {
-    let mut code = conn.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO main.{p}_code(slot, id, code) VALUES(?1, ?2, ?3)"
-    ))?;
-    let mut link = conn.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO main.{p}_link(slot, links) VALUES(?1, ?2)"
-    ))?;
+/// Writes what was touched as the view has it, and gives what the log says of it: the slots, marked where their node was made or
+/// taken out, and the numbers of the rows that joined or left a node.
+fn save(
+    conn: &Connection,
+    p: &str,
+    view: View<'_>,
+    touched: &Touched,
+) -> Result<(Vec<u32>, Vec<i64>)> {
+    let prepared = |sql: &str| conn.prepare_cached(&sql.replace("P_", &format!("main.{p}_")));
+    let run = |sql: &str, with: &[&dyn ToSql]| prepared(sql)?.execute(with);
+    let mut members: Vec<i64> = Vec::new();
+    let add = |members: &mut Vec<i64>, slot: u32, id: i64| -> Result<()> {
+        let n = prepared("INSERT INTO P_same(slot, id) VALUES(?1, ?2) RETURNING n")?
+            .query_row(params![slot, id], |r| r.get(0))?;
+        members.push(n);
+        Ok(())
+    };
+    let clear = |members: &mut Vec<i64>, slot: u32| -> Result<()> {
+        let mut q = prepared("DELETE FROM P_same WHERE slot = ?1 RETURNING n")?;
+        let mut rows = q.query([slot])?;
+        while let Some(r) = rows.next()? {
+            members.push(r.get(0)?);
+        }
+        Ok(())
+    };
+    let mut slots = Vec::with_capacity(touched.slots.len());
     let mut list = Vec::new();
-    for &(slot, row_changed) in touched {
-        match (view.id(slot), view.code(slot)) {
-            (Some(id), Some(c)) => {
-                if row_changed {
-                    code.execute(params![slot, id, c])?;
-                }
-                view.links(slot, &mut list);
-                link.execute(params![slot, bytes(&list)])?;
+    for &(slot, row_changed) in &touched.slots {
+        let Some((ids, code)) = view.ids(slot).zip(view.code(slot)) else {
+            for table in ["code", "link", "hash"] {
+                run(&format!("DELETE FROM P_{table} WHERE slot = ?1"), &[&slot])?;
             }
-            _ => {
-                conn.prepare_cached(&format!("DELETE FROM main.{p}_code WHERE slot = ?1"))?
-                    .execute([slot])?;
-                conn.prepare_cached(&format!("DELETE FROM main.{p}_link WHERE slot = ?1"))?
-                    .execute([slot])?;
+            clear(&mut members, slot)?;
+            slots.push(slot | WRITTEN);
+            continue;
+        };
+        let hash = touched.made.get(&slot);
+        let written = hash.is_some() || row_changed && slot == START;
+        slots.push(if written { slot | WRITTEN } else { slot });
+        if written {
+            run(
+                "INSERT OR REPLACE INTO P_code(slot, id, code) VALUES(?1, ?2, ?3)",
+                &[&slot, &ids.first(), &code],
+            )?;
+        }
+        if let Some(hash) = hash {
+            run(
+                "INSERT OR REPLACE INTO P_hash(slot, hash) VALUES(?1, ?2)",
+                &[&slot, hash],
+            )?;
+            clear(&mut members, slot)?;
+            for id in ids.iter().skip(1) {
+                add(&mut members, slot, id)?;
+            }
+        }
+        view.links(slot, &mut list);
+        run(
+            "INSERT OR REPLACE INTO P_link(slot, links) VALUES(?1, ?2)",
+            &[&slot, &bytes(&list)],
+        )?;
+    }
+    // the nodes that were there before, one row at a time: a node may have very many
+    for &(slot, id, joined) in &touched.moves {
+        if touched.made.contains_key(&slot) || view.code(slot).is_none() {
+            continue;
+        }
+        if joined {
+            add(&mut members, slot, id)?;
+            continue;
+        }
+        let n: Option<i64> =
+            prepared("DELETE FROM P_same WHERE slot = ?1 AND id = ?2 RETURNING n")?
+                .query_row(params![slot, id], |r| r.get(0))
+                .optional()?;
+        match n {
+            Some(n) => members.push(n),
+            // it is the one that `P_code` names: another takes its place
+            None => {
+                let (n, next): (i64, i64) = prepared(
+                    "DELETE FROM P_same WHERE n = (SELECT n FROM P_same WHERE slot = ?1 ORDER BY id LIMIT 1) RETURNING n, id",
+                )?
+                .query_row([slot], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                run("UPDATE P_code SET id = ?2 WHERE slot = ?1", &[&slot, &next])?;
+                members.extend([n, -i64::from(slot)]);
             }
         }
     }
-    Ok(())
+    Ok((slots, members))
 }
 
 fn hash(v: &[f32]) -> u64 {
@@ -1176,7 +1478,8 @@ fn start(
         Coder::new(meta.dimensions, cosine, middle.clone(), scale, meta.bits).map_err(fail)?,
     );
     let start = Node {
-        id: 0,
+        ids: Ids::one(0),
+        named: 0,
         code: coder.encode(&middle).map_err(fail)?,
     };
     let store = Arc::new(RwLock::new(Store::new(
@@ -1189,28 +1492,79 @@ fn start(
         .write()
         .apply(std::mem::take(&mut changes))
         .map_err(memory)?;
-    // the rows as codes, in parts so that the changes never hold much; the vectors are not kept
+    // the rows as codes, in parts so that the changes never hold much; the vectors are not kept. What the graph does not change
+    // is saved at once: a node and the hash of its vector, and the other rows of it
+    let mut node_row = conn.prepare(&format!(
+        "INSERT OR REPLACE INTO main.{p}_code(slot, id, code) VALUES(?1, ?2, ?3)"
+    ))?;
+    let mut hash_row = conn.prepare(&format!(
+        "INSERT OR REPLACE INTO main.{p}_hash(slot, hash) VALUES(?1, ?2)"
+    ))?;
+    let mut same_row = conn.prepare(&format!(
+        "INSERT INTO main.{p}_same(slot, id) VALUES(?1, ?2)"
+    ))?;
     let mut rows = q.query([])?;
     let mut slot = START;
+    // the node of each vector, by its hash, or by the next number that is free where two vectors have one hash
+    let mut nodes: HashMap<i64, u32> = HashMap::new();
+    // the rows that the changes hold: a copy is held there too, so the parts are counted in rows and not in nodes
+    let mut staged = 0;
     while let Some(r) = rows.next()? {
+        if staged == 4096 {
+            store
+                .write()
+                .apply(std::mem::take(&mut changes))
+                .map_err(memory)?;
+            staged = 0;
+        }
         let id: i64 = r.get(0)?;
-        let Some(v) = meta.floats(r.get_ref(1)?)? else {
+        let value = r.get_ref(1)?;
+        let Some(v) = meta.floats(value)? else {
             continue;
         };
+        let bytes = value.as_blob()?;
+        let hash = hash_of(bytes);
+        staged += 1;
+        let mut key = hash;
+        let found = loop {
+            let Some(&node) = nodes.get(&key) else {
+                break None;
+            };
+            let first = View {
+                store: &store.read(),
+                changes: &changes,
+            }
+            .ids(node)
+            .map(|ids| ids.first());
+            if let Some(first) = first
+                && meta.holds(conn, first, bytes)? == Some(true)
+            {
+                break Some(node);
+            }
+            key = key.wrapping_add(1);
+        };
+        if let Some(node) = found {
+            changes.join(&store.read(), node, id);
+            same_row.execute(params![node, id])?;
+            continue;
+        }
         let code = coder.encode(&prepare(v, meta.cosine())).map_err(fail)?;
         slot += 1;
         if slot >= SLOTS {
             return Err(fail(graph::FULL));
         }
-        changes.put(slot, Node { id, code });
-        if slot.is_multiple_of(4096) {
-            store
-                .write()
-                .apply(std::mem::take(&mut changes))
-                .map_err(memory)?;
-        }
+        node_row.execute(params![slot, id, &*code])?;
+        hash_row.execute(params![slot, hash])?;
+        let node = Node {
+            ids: Ids::one(id),
+            named: id,
+            code,
+        };
+        changes.put(slot, node);
+        nodes.insert(key, slot);
     }
     drop(rows);
+    drop(nodes);
     store
         .write()
         .apply(std::mem::take(&mut changes))
@@ -1226,7 +1580,11 @@ fn start(
             store: &store,
             changes: &changes,
         };
-        let all: Vec<(u32, bool)> = (START..view.end()).map(|s| (s, true)).collect();
+        // the links of all, and the start point, which is not saved yet
+        let all = Touched {
+            slots: (START..view.end()).map(|s| (s, s == START)).collect(),
+            ..Touched::default()
+        };
         save(conn, p, view, &all)?;
     }
     conn.execute(
@@ -1237,7 +1595,7 @@ fn start(
         &format!("INSERT INTO main.{p}_meta(k, v) VALUES('scale', ?1)"),
         [scale],
     )?;
-    let token = log(conn, p, stamp.seq + 1, None, 0)?;
+    let token = log(conn, p, stamp.seq + 1, None, 0, None)?;
     let stamp = Stamp {
         seq: stamp.seq + 1,
         token,

@@ -3,6 +3,8 @@
 mod functions;
 mod index;
 mod search;
+#[cfg(test)]
+mod work;
 mod write;
 
 pub use functions::floats;
@@ -26,7 +28,7 @@ const ROW: &str = "humemdb_vector_row";
 const STATEMENTS: usize = 64;
 
 /// The tables of an index: the end of the name, and the columns.
-const TABLES: [(&str, &str); 6] = [
+const TABLES: [(&str, &str); 8] = [
     ("meta", "(k TEXT PRIMARY KEY, v)"),
     (
         "code",
@@ -34,12 +36,23 @@ const TABLES: [(&str, &str); 6] = [
     ),
     ("link", "(slot INTEGER PRIMARY KEY, links BLOB NOT NULL)"),
     (
+        "same",
+        "(n INTEGER PRIMARY KEY, slot INTEGER NOT NULL, id INTEGER NOT NULL)",
+    ),
+    ("hash", "(slot INTEGER PRIMARY KEY, hash INTEGER NOT NULL)"),
+    (
         "log",
-        "(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER)",
+        "(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER, members BLOB)",
     ),
     ("first", "(id INTEGER PRIMARY KEY, v BLOB NOT NULL)"),
     ("wait", "(id INTEGER PRIMARY KEY, writes INTEGER NOT NULL)"),
 ];
+
+/// The log of the formats before this one, which had no `members`: a drop removes it too, so that the index can be made again.
+const OLD_LOG: (&str, &str) = (
+    "log",
+    "(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER)",
+);
 
 /// The distance of an index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,7 +477,9 @@ fn make(
             conn.execute_batch(&format!("CREATE TABLE main.{p}_{table}{columns}"))?;
         }
         conn.execute_batch(&format!(
-            "CREATE INDEX main.{p}_column ON {vectors}({vector}) WHERE 0;
+            "CREATE INDEX main.{p}_hashed ON {p}_hash(hash);
+             CREATE INDEX main.{p}_sames ON {p}_same(slot, id);
+             CREATE INDEX main.{p}_column ON {vectors}({vector}) WHERE 0;
              CREATE TRIGGER main.{p}_insert AFTER INSERT ON {t} BEGIN {new} END;
              CREATE TRIGGER main.{p}_update AFTER UPDATE{of} ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
              CREATE TRIGGER main.{p}_delete AFTER DELETE ON {t} BEGIN {old} END;",
@@ -486,7 +501,7 @@ fn make(
         }
         put.execute(("metric", metric.name()))?;
         put.execute(("type", vectors.vector_type.name()))?;
-        put.execute(("format", index::format_of(vectors.vector_type, graph)))?;
+        put.execute(("format", index::FORMAT))?;
         let default = GraphSettings::default();
         if graph.quantization_bits != default.quantization_bits {
             put.execute(("bits", graph.quantization_bits))?;
@@ -650,7 +665,7 @@ pub fn drop_remains(conn: &Connection, name: &str) -> Result<()> {
         if ours("index", &column, "sql GLOB ?3", "CREATE INDEX * WHERE 0")? {
             conn.execute_batch(&format!("DROP INDEX main.{column}"))?;
         }
-        for (table, columns) in TABLES {
+        for (table, columns) in TABLES.into_iter().chain([OLD_LOG]) {
             let table = format!("{p}_{table}");
             if ours(
                 "table",

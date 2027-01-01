@@ -217,10 +217,17 @@ fn optimizing_through_a_pragma_table_refreshes_the_cached_program() {
     assert!(db.cache_stats().misses > before);
 }
 
-// a second thread, so that the read runs on a reader, which refuses the `ANALYZE`
+// a file and a second thread, so that the read runs on a reader, which refuses the `ANALYZE`
 #[test]
 fn a_view_over_the_optimize_pragma_runs_where_a_reader_refuses_it() {
-    let db = graph("CREATE INDEX class_name ON class(name)");
+    let dir = std::env::temp_dir().join(format!("humemdb-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let index = "CREATE INDEX class_name ON class(name)";
+    let options = Options::with_mapping(mapping(&[TABLES, index], NODES, EDGES));
+    let db = Database::open_with(dir.join("a.db"), options).unwrap();
+    db.execute_batch(TABLES).unwrap();
+    db.execute_batch(index).unwrap();
     db.execute_batch("ANALYZE; CREATE VIEW refresh AS SELECT * FROM pragma_optimize")
         .unwrap();
     check(&db, 4, true);
@@ -230,6 +237,7 @@ fn a_view_over_the_optimize_pragma_runs_where_a_reader_refuses_it() {
          INSERT INTO class SELECT i, 'c5' FROM n;",
     )
     .unwrap();
+    let before = db.cache_stats().misses;
     std::thread::scope(|s| {
         s.spawn(|| {
             db.query("SELECT count(*) FROM class WHERE name='c5'", &[])
@@ -237,6 +245,11 @@ fn a_view_over_the_optimize_pragma_runs_where_a_reader_refuses_it() {
             db.query("SELECT * FROM refresh", &[]).unwrap();
         });
     });
+    // the statistics are new: the name is no longer rare
+    check(&db, 800, false);
+    assert!(db.cache_stats().misses > before);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

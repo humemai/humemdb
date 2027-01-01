@@ -1119,7 +1119,10 @@ impl Database {
         // (not with a time limit, which the wait for a connection looks at)
         if plain_read
             && !limits::timed()
-            && self.reads_on_writer()
+            // a pragma read as a table reads the settings of its connection, and `pragma_optimize` what it has used: the
+            // one thread keeps the writer's
+            && (self.reads_on_writer()
+                || (sql.to_ascii_lowercase().contains("pragma_") && self.solo()))
             && let Some(conn) = self.shared.writer.try_get()
         {
             conn.take_settings(&self.shared)?;

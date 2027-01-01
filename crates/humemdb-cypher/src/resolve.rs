@@ -2657,7 +2657,8 @@ impl Resolver<'_> {
 
     /// The node sources that carry every one of `labels`, with a notice for a label that no
     /// table carries.
-    fn label_sources(&mut self, labels: &[ast::Name]) -> BTreeSet<usize> {
+    /// The node tables that carry every one of `labels`, or any one of them where `any`.
+    fn label_sources(&mut self, labels: &[ast::Name], any: bool) -> BTreeSet<usize> {
         let mut out: Option<BTreeSet<usize>> = None;
         for l in labels {
             let set: BTreeSet<usize> = self.m.sources_of(&l.text).collect();
@@ -2679,6 +2680,7 @@ impl Resolver<'_> {
             }
             out = Some(match out {
                 None => set,
+                Some(have) if any => &have | &set,
                 Some(have) => have.intersection(&set).copied().collect(),
             });
         }
@@ -3312,7 +3314,7 @@ impl Resolver<'_> {
                 if let Some(l) = np.labels.first() {
                     // a label on a bound variable only checks what it already is
                     let have = have.clone();
-                    let want = self.label_sources(&np.labels);
+                    let want = self.label_sources(&np.labels, np.any_label);
                     if !have.iter().all(|i| want.contains(i)) {
                         return Err(self.refuse(
                             "read.match.multi_label",
@@ -3340,7 +3342,7 @@ impl Resolver<'_> {
                 let set = if np.labels.is_empty() {
                     None
                 } else {
-                    Some(self.label_sources(&np.labels))
+                    Some(self.label_sources(&np.labels, np.any_label))
                 };
                 if np
                     .labels

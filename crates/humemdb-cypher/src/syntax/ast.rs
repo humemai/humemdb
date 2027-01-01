@@ -191,8 +191,10 @@ pub struct PathPattern {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodePattern {
     pub variable: Option<Name>,
-    /// The labels the node must all carry, as in `(n:Entity:Person)`; empty for none.
+    /// The labels as written, as in `(n:Entity:Person)`; empty for none.
     pub labels: Vec<Name>,
+    /// The node carries any one of `labels`, as in `(n:Post|Comment)`, not all of them.
+    pub any_label: bool,
     pub properties: Option<Properties>,
     pub span: Span,
 }

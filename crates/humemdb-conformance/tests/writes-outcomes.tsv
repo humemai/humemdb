@@ -96,7 +96,7 @@ graphiti.delete_by_uuids.136	refused with a named fix	ext.in_transactions: send 
 graphiti.delete_by_uuids.89	same answer	0 rows
 graphiti.delete_by_uuids.97	same answer	0 rows
 graphiti.delete_by_uuids.97b	same answer	0 rows
-graphiti.get_community_edge_save_query.231	refused with a named fix	read.match.multi_label: write the labels a node must all carry as (n:A:B); `|`, `&`, `!`, and `%` are later
+graphiti.get_community_edge_save_query.231	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 graphiti.get_community_node_save_query.295	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 graphiti.get_entity_edge_save_bulk_query.143	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 graphiti.get_entity_edge_save_query.88	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL

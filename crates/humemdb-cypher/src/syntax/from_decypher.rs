@@ -692,7 +692,7 @@ fn write(u: &dq::UpdatingClause) -> R<Clause> {
                 .pattern
                 .parts
                 .iter()
-                .map(pattern_part)
+                .map(written_part)
                 .collect::<R<Vec<_>>>()?,
             span: sp(c.span),
         })),
@@ -710,7 +710,7 @@ fn write(u: &dq::UpdatingClause) -> R<Clause> {
                 }
             }
             Ok(Clause::Merge(Box::new(Merge {
-                pattern: pattern_part(&m.pattern)?,
+                pattern: written_part(&m.pattern)?,
                 on_create,
                 on_match,
                 span: sp(m.span),
@@ -1078,6 +1078,20 @@ fn pattern_part(p: &dp::PatternPart) -> R<PathPattern> {
     pattern_part_of(p, false)
 }
 
+/// A pattern of a `CREATE` or a `MERGE`, which names the one table of each node.
+fn written_part(p: &dp::PatternPart) -> R<PathPattern> {
+    let out = pattern_part(p)?;
+    let mut nodes = std::iter::once(&out.start).chain(out.steps.iter().map(|(_, n)| n));
+    match nodes.find(|n| n.any_label) {
+        Some(n) => Err(Refusal::Feature(
+            "read.match.multi_label",
+            n.span,
+            Some("CREATE and MERGE name the one table of a node: write (n:A), not (n:A|B)"),
+        )),
+        None => Ok(out),
+    }
+}
+
 /// A pattern of a `MATCH`, which may name its path and may be a `shortestPath()`.
 fn match_pattern_part(p: &dp::PatternPart) -> R<PathPattern> {
     pattern_part_of(p, true)
@@ -1174,7 +1188,10 @@ fn node(n: &dp::NodePattern) -> R<NodePattern> {
             sp(w.span()),
         ));
     }
+    const LABEL_FIX: &str = "write the labels a node must all carry as (n:A:B), or the labels it may carry one of as (n:A|B); `&`, `!`, and `%` are not built";
+    let multi = || Refusal::Feature("read.match.multi_label", sp(n.span), Some(LABEL_FIX));
     let mut labels = Vec::new();
+    let mut any_label = false;
     for l in &n.labels {
         match l {
             dp::LabelExpression::Static(s) => labels.push(name(s)),
@@ -1185,23 +1202,35 @@ fn node(n: &dp::NodePattern) -> R<NodePattern> {
                     Some("the label is the table: name it in the query text"),
                 ));
             }
-            _ => {
-                return Err(Refusal::Feature(
-                    "read.match.multi_label",
-                    sp(n.span),
-                    Some(
-                        "write the labels a node must all carry as (n:A:B); `|`, `&`, `!`, and `%` are later",
-                    ),
-                ));
+            // `A|B`, alone: not beside a label that the node must also carry
+            _ if n.labels.len() == 1 => {
+                alternatives(l, &mut labels).ok_or_else(multi)?;
+                any_label = labels.len() > 1;
             }
+            _ => return Err(multi()),
         }
     }
     Ok(NodePattern {
         variable: n.variable.as_ref().map(var),
         labels,
+        any_label,
         properties: n.properties.as_ref().map(properties).transpose()?,
         span: sp(n.span),
     })
+}
+
+/// The labels of `A|B`; `None` for an expression with `&`, `!`, `%`, or a computed label.
+fn alternatives(e: &dp::LabelExpression, out: &mut Vec<Name>) -> Option<()> {
+    match e {
+        dp::LabelExpression::Static(s) => out.push(name(s)),
+        dp::LabelExpression::Or { lhs, rhs, .. } => {
+            alternatives(lhs, out)?;
+            alternatives(rhs, out)?;
+        }
+        dp::LabelExpression::Group { inner, .. } => alternatives(inner, out)?,
+        _ => return None,
+    }
+    Some(())
 }
 
 fn rel_types(t: &dp::LabelExpression, out: &mut Vec<Name>) -> R<()> {

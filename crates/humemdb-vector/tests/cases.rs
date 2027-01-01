@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use common::{DIM, Dir, Rng, blob, check, create, insert, nearest, open, open_with, search};
 use humemdb_vector::{
-    CodeBits, Metric, Tuning, VectorType, Vectors, compared_all, create_index,
-    create_index_with_bits, drop_index, quantization_bits, register_tuned, vector_type,
+    GraphSettings, Metric, Tuning, VectorType, Vectors, compared_all, create_index,
+    create_index_with, drop_index, graph_settings, register_tuned, vector_type,
 };
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, params};
@@ -1375,10 +1375,17 @@ fn check_rescoring(c: &Connection, metric: Metric, q: &[f32], expected: i64) {
     }
 }
 
+fn width(quantization_bits: u8) -> GraphSettings {
+    GraphSettings {
+        quantization_bits,
+        ..GraphSettings::default()
+    }
+}
+
 #[test]
 fn rescoring_after_edits_and_reopen() {
     for metric in [Metric::Cosine, Metric::L2] {
-        for bits in [CodeBits::Four, CodeBits::Eight] {
+        for bits in [4, 8, 32] {
             let dir = Dir::new("edited-rescoring");
             let mut rng = Rng(1228);
             let c = Connection::open(dir.db()).unwrap();
@@ -1396,7 +1403,7 @@ fn rescoring_after_edits_and_reopen() {
                 insert(&c, id, &rng.vector());
             }
             c.execute_batch("COMMIT").unwrap();
-            create_index_with_bits(&c, "i", "t", "v", DIM, metric, bits).unwrap();
+            create_index_with(&c, "i", "t", "v", DIM, metric, width(bits)).unwrap();
             let moved = rng.vector();
             let reused = rng.vector();
             c.execute_batch("BEGIN").unwrap();
@@ -1414,7 +1421,7 @@ fn rescoring_after_edits_and_reopen() {
 
             assert_eq!(Tuning::default().miss_floor, 20);
             let check = |c: Connection| {
-                assert_eq!(quantization_bits(&c, "i").unwrap(), bits.get());
+                assert_eq!(graph_settings(&c, "i").unwrap(), width(bits));
                 assert_eq!(
                     c.query_row("SELECT count(*) FROM t WHERE id = 200", [], |r| r
                         .get::<_, i64>(0))
@@ -1423,7 +1430,7 @@ fn rescoring_after_edits_and_reopen() {
                 );
                 check_rescoring(&c, metric, &moved, 100);
                 check_rescoring(&c, metric, &reused, 300);
-                if bits == CodeBits::Eight {
+                if bits == 8 {
                     let short = Connection::open(dir.db()).unwrap();
                     register_tuned(
                         &short,
@@ -1451,35 +1458,31 @@ fn minmax_width_is_per_index_and_survives_reopen() {
     let c = open_with(&dir.db(), 400, 400);
     c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
         .unwrap();
-    assert_eq!(quantization_bits(&c, "missing").unwrap(), 8);
-    assert!(CodeBits::try_from(3).is_err());
-    let widths = [
-        CodeBits::One,
-        CodeBits::Two,
-        CodeBits::Four,
-        CodeBits::Eight,
-    ];
+    assert_eq!(graph_settings(&c, "missing").unwrap(), width(8));
+    let widths = GraphSettings::QUANTIZATION_BITS;
     let mut r = Rng(8);
     for id in 1..=300 {
         insert(&c, id, &r.vector());
     }
     for bits in widths {
-        let name = format!("i{}", bits.get());
-        create_index_with_bits(&c, &name, "t", "v", DIM, Metric::L2, bits).unwrap();
+        let name = format!("i{bits}");
+        create_index_with(&c, &name, "t", "v", DIM, Metric::L2, width(bits)).unwrap();
     }
     let q = r.vector();
     insert(&c, 301, &q);
     let check = |c: &Connection, expected: i64| {
         for bits in widths {
-            let name = format!("i{}", bits.get());
-            assert_eq!(quantization_bits(c, &name).unwrap(), bits.get());
+            let name = format!("i{bits}");
+            assert_eq!(graph_settings(c, &name).unwrap(), width(bits));
             let (min, max): (i64, i64) = c.query_row(
                 &format!("SELECT min(length(code)), max(length(code)) FROM humemdb_vector_{name}_code"),
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             ).unwrap();
             assert_eq!(min, max);
-            assert_eq!(min, 20 + DIM as i64 * i64::from(bits.get()) / 8);
+            // a MinMax code has 20 bytes of its range beside its numbers
+            let range = if bits == 32 { 0 } else { 20 };
+            assert_eq!(min, range + DIM as i64 * i64::from(bits) / 8);
             let actual: (i64, f64) = c
                 .query_row(
                     "SELECT rowid, distance FROM humemdb_vector_search(?1, ?2, 1)",
@@ -1506,7 +1509,7 @@ fn minmax_width_is_per_index_and_survives_reopen() {
 fn malformed_widths_are_refused_by_graph_operations() {
     let dir = Dir::new("bad-widths");
     let (c, mut r) = filled(&dir, 300);
-    for (format, bits) in [(2, 1), (4, 3), (4, 8)] {
+    for (format, bits) in [(2, 1), (4, 3), (4, 8), (4, 32), (5, 3)] {
         c.execute(
             "UPDATE humemdb_vector_i_meta SET v = ?1 WHERE k = 'format'",
             [format],
@@ -1528,7 +1531,7 @@ fn malformed_widths_are_refused_by_graph_operations() {
     assert!(search(&c, &r.vector(), 1).is_err());
     c.execute_batch("DELETE FROM humemdb_vector_i_meta WHERE k IN ('bits', 'format')")
         .unwrap();
-    assert_eq!(quantization_bits(&c, "i").unwrap(), 8);
+    assert_eq!(graph_settings(&c, "i").unwrap(), width(8));
     assert!(search(&c, &r.vector(), 1).is_err());
 }
 
@@ -1538,7 +1541,8 @@ fn an_index_of_another_format_is_refused() {
     let (c, mut r) = filled(&dir, 300);
     // 3 is that of an index of float16 vectors, and this one has float32
     for (format, says) in [
-        (5, "newer"),
+        (6, "newer"),
+        (5, "damaged"),
         (4, "damaged"),
         (3, "damaged"),
         (1, "create it again"),

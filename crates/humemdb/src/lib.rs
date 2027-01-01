@@ -2598,18 +2598,17 @@ fn make_vector_index(
         dimensions: new.dimensions.and_then(|d| usize::try_from(d).ok()),
         vector_type: new.vector_type,
     };
-    let bits = humemdb_vector::CodeBits::try_from(new.quantization_bits)?;
     match &new.keys {
-        None => humemdb_vector::create_index_with_bits(
+        None => humemdb_vector::create_index_with(
             conn,
             &new.index,
             &new.table,
             &new.column,
             vectors,
             metric,
-            bits,
+            new.graph,
         ),
-        Some((table, column)) => humemdb_vector::create_index_over_keys_with_bits(
+        Some((table, column)) => humemdb_vector::create_index_over_keys_with(
             conn,
             &new.index,
             &new.table,
@@ -2617,7 +2616,7 @@ fn make_vector_index(
             &new.column,
             vectors,
             metric,
-            bits,
+            new.graph,
         ),
     }
 }
@@ -4490,19 +4489,39 @@ impl Connection {
             if let Some((why, fix)) = mapping.broken_index_parts(&c.name) {
                 return Err(Error::Misuse(Message::with_fix(why, fix)));
             }
-            if let Some(requested) = c.quantization_bits
-                && let Some(bits) = mapping
-                    .search_index(&c.name)
-                    .and_then(|s| mapping.search[s].quantization_bits)
-                && bits != requested
+            if let Some(held) = mapping
+                .search_index(&c.name)
+                .and_then(|s| mapping.search[s].graph)
             {
-                return Err(Error::Misuse(Message::with_fix(
-                    format!(
-                        "index {} uses {bits} bits per dimension, requested {requested}: ",
-                        c.name
-                    ),
-                    "choose another index name or drop the index before changing quantization_bits",
-                )));
+                if let Some(requested) = c.quantization_bits
+                    && held.quantization_bits != requested
+                {
+                    return Err(Error::Misuse(Message::with_fix(
+                        format!(
+                            "index {} uses {} bits per dimension, requested {requested}: ",
+                            c.name, held.quantization_bits
+                        ),
+                        "choose another index name or drop the index before changing quantization_bits",
+                    )));
+                }
+                for (option, requested, existing) in [
+                    ("max_degree", c.max_degree, held.max_degree),
+                    ("build_list_size", c.build_list_size, held.build_list_size),
+                ] {
+                    if let Some(requested) = requested
+                        && existing != requested
+                    {
+                        return Err(Error::Misuse(Message::with_fix(
+                            format!(
+                                "index {} has {option} = {existing}, requested {requested}: ",
+                                c.name
+                            ),
+                            format!(
+                                "choose another index name or drop the index before changing {option}"
+                            ),
+                        )));
+                    }
+                }
             }
             return Ok(None);
         }

@@ -27,7 +27,9 @@ use crate::mapping::{
 use crate::render::{Dialect, quote};
 use crate::syntax::ast::{Name, Schema, SchemaKind, SchemaTarget, SchemaValue};
 use crate::syntax::{self, Span};
-use crate::{Access, Error, NewVectorIndex, Program, REFUSAL_PREFIX, Step, VectorType};
+use crate::{
+    Access, Error, GraphSettings, NewVectorIndex, Program, REFUSAL_PREFIX, Step, VectorType,
+};
 
 /// The prefix of the FTS5 table of a full-text index: `humemdb_fts_<index name>`.
 pub(crate) const FTS_PREFIX: &str = "humemdb_fts_";
@@ -455,12 +457,15 @@ const VECTOR_TYPE_FIX: &str = "`vector.type` is the type of the numbers that a v
      holds: write 'float32', the default, or 'float16', which takes half the space";
 
 const QUANTIZATION_FIX: &str = "the only quantization option is `vector.quantization.bits`: \
-     write it once as the integer 1, 2, 4, or 8, or omit it for the default of 8 bits per dimension";
+     write it once as the integer 1, 2, 4, 8, or 32, or omit it for the default of 8 bits per dimension";
+
+const GRAPH_FIX: &str = "write `vector.max_degree` once as an integer from 8 to 512 (default 32), \
+     and `vector.build_list_size` once as an integer from 8 to 4096 (default 64)";
 
 const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to 4096), \
      `vector.similarity_function` ('cosine' or 'euclidean'), `vector.type` ('float32' or \
-     'float16'), and `vector.quantization.bits` (1, 2, 4, or 8), and ignores vector.hnsw \
-     settings; send the command without the other options";
+     'float16'), `vector.quantization.bits` (1, 2, 4, 8, or 32), `vector.max_degree` (8 to 512), \
+     and `vector.build_list_size` (8 to 4096), and ignores vector.hnsw settings; send the command without the other options";
 
 /// The table a search index ranks: a node table, or the edge table of a relationship type, whose
 /// rows are relationships. Both have a key of one column and properties, which is all the
@@ -578,6 +583,8 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     let mut dimensions = None;
     let mut vector_type = None;
     let mut quantization_bits = None;
+    let mut max_degree = None;
+    let mut build_list_size = None;
     let mut tokenizer = "porter unicode61";
     for (k, v) in &s.options {
         let ok = match (fulltext, k.text.as_str(), v) {
@@ -610,10 +617,30 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 None => return Err(refuse(query, SEARCH_ROW, k.span, VECTOR_TYPE_FIX)),
             },
             (false, "vector.quantization.bits", SchemaValue::Integer(bits))
-                if quantization_bits.is_none() && matches!(bits, 1 | 2 | 4 | 8) =>
+                if quantization_bits.is_none()
+                    && u8::try_from(*bits)
+                        .is_ok_and(|b| GraphSettings::QUANTIZATION_BITS.contains(&b)) =>
             {
                 quantization_bits = u8::try_from(*bits).ok();
                 true
+            }
+            (false, "vector.max_degree", SchemaValue::Integer(n))
+                if max_degree.is_none()
+                    && u16::try_from(*n).is_ok_and(|n| GraphSettings::MAX_DEGREES.contains(&n)) =>
+            {
+                max_degree = u16::try_from(*n).ok();
+                true
+            }
+            (false, "vector.build_list_size", SchemaValue::Integer(n))
+                if build_list_size.is_none()
+                    && u16::try_from(*n)
+                        .is_ok_and(|n| GraphSettings::BUILD_LIST_SIZES.contains(&n)) =>
+            {
+                build_list_size = u16::try_from(*n).ok();
+                true
+            }
+            (false, "vector.max_degree" | "vector.build_list_size", _) => {
+                return Err(refuse(query, SEARCH_ROW, k.span, GRAPH_FIX));
             }
             (false, key, _) if key.starts_with("vector.quantization.") => {
                 return Err(refuse(query, SEARCH_ROW, k.span, QUANTIZATION_FIX));
@@ -630,6 +657,12 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             return Err(refuse(query, SEARCH_ROW, k.span, fix));
         }
     }
+    let default = GraphSettings::default();
+    let graph = GraphSettings {
+        quantization_bits: quantization_bits.unwrap_or(default.quantization_bits),
+        max_degree: max_degree.unwrap_or(default.max_degree),
+        build_list_size: build_list_size.unwrap_or(default.build_list_size),
+    };
     let n = indexed(query, s, label, mapping)?;
     // an integer key is the row id of the search table; any other key goes through a key table,
     // which gives each key an integer of its own (rid)
@@ -720,7 +753,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         key_table: (!direct).then(|| key_table.clone()),
         columns: columns.clone(),
         tokenizer: fulltext.then(|| tokenizer.to_owned()),
-        quantization_bits: (!fulltext).then_some(quantization_bits.unwrap_or(8)),
+        graph: (!fulltext).then_some(graph),
     };
     // SQLite names compare without regard to ASCII case, so `i` and `I` would share one search
     // table
@@ -747,19 +780,36 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         if let Some(fix) = mapping.broken_vector_index(n.table, &columns[0]) {
             return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix.to_owned()).into());
         }
-        // IF NOT EXISTS leaves the existing index in place. An explicit width must match it.
+        // IF NOT EXISTS leaves the existing index in place. A setting that is written must match it.
         if let Some(other) = mapping
             .record
             .iter()
             .find(|r| r.name == name && r.kind == "VECTOR")
         {
-            let existing = other.quantization_bits.unwrap_or(8);
-            if quantization_bits.is_some_and(|bits| bits != existing) {
+            let held = other.graph.unwrap_or_default();
+            if quantization_bits.is_some_and(|bits| bits != held.quantization_bits) {
+                let existing = held.quantization_bits;
                 let fix = format!(
                     "the vector index {name} already uses {existing} bits per dimension: \
                      use `vector.quantization.bits`: {existing}, omit it, or choose another name"
                 );
                 return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
+            }
+            for (option, written, existing) in [
+                ("vector.max_degree", max_degree, held.max_degree),
+                (
+                    "vector.build_list_size",
+                    build_list_size,
+                    held.build_list_size,
+                ),
+            ] {
+                if written.is_some_and(|n| n != existing) {
+                    let fix = format!(
+                        "the vector index {name} already has `{option}`: {existing}: \
+                         write that, omit it, or choose another name"
+                    );
+                    return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
+                }
             }
             return Ok(steps);
         }
@@ -841,7 +891,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 vector_type,
             },
             similarity,
-            quantization_bits.unwrap_or(8),
+            graph,
         ));
         return Ok(steps);
     }
@@ -1043,7 +1093,7 @@ fn vector_steps(
     columns: &[String],
     packed: Packed,
     similarity: Similarity,
-    quantization_bits: u8,
+    graph: GraphSettings,
 ) -> Vec<Step> {
     let dimensions = packed.dimensions;
     let index = vector_index_name(name);
@@ -1084,7 +1134,7 @@ fn vector_steps(
         dimensions,
         similarity,
         vector_type: packed.vector_type,
-        quantization_bits,
+        graph,
     })));
     let triggers = if direct {
         // those of `humemdb-vector`, on the table itself: the record names them, so that a table
@@ -1318,21 +1368,46 @@ mod tests {
     #[test]
     fn vector_code_width_is_independent_of_stored_precision() {
         let m = sample();
-        for bits in [1, 2, 4, 8] {
+        for bits in [1, 2, 4, 8, 32] {
             let query = vector_query(&format!(
                 "`vector.type`: 'float16', `vector.quantization.bits`: {bits}"
             ));
             let steps = vector_steps(&query, &m);
             assert!(steps.iter().any(|s| matches!(s,
-                Step::CreateVectorIndex(v) if v.quantization_bits == bits
+                Step::CreateVectorIndex(v) if v.graph.quantization_bits == bits
                     && v.vector_type == crate::VectorType::Float16
             )));
         }
         let steps = vector_steps(CREATE_VECTOR, &m);
         assert!(steps.iter().any(|s| matches!(s,
-            Step::CreateVectorIndex(v) if v.quantization_bits == 8
+            Step::CreateVectorIndex(v) if v.graph.quantization_bits == 8
                 && v.vector_type == crate::VectorType::Float32
         )));
+    }
+
+    #[test]
+    fn graph_settings_are_taken_in_their_ranges() {
+        let m = sample();
+        let query = vector_query("`vector.max_degree`: 64, `vector.build_list_size`: 200");
+        assert!(vector_steps(&query, &m).iter().any(|s| matches!(s,
+            Step::CreateVectorIndex(v) if v.graph.max_degree == 64 && v.graph.build_list_size == 200
+        )));
+        for config in [
+            "`vector.max_degree`: 7",
+            "`vector.max_degree`: 513",
+            "`vector.max_degree`: '32'",
+            "`vector.max_degree`: 32, `vector.max_degree`: 64",
+            "`vector.build_list_size`: 7",
+            "`vector.build_list_size`: 4097",
+            "`vector.build_list_size`: -64",
+            "`vector.build_list_size`: 64.0",
+        ] {
+            let q = vector_query(config);
+            assert!(
+                compile(&q, &m, Dialect::Sqlite, &Options::default()).is_err(),
+                "{q}"
+            );
+        }
     }
 
     #[test]
@@ -1374,10 +1449,16 @@ mod tests {
                 columns: r#"["name"]"#.into(),
                 object_type: "table".into(),
                 object: "humemdb_vector_v_meta".into(),
-                quantization_bits: stored,
+                graph: stored.map(|bits| crate::GraphSettings {
+                    quantization_bits: bits,
+                    ..crate::GraphSettings::default()
+                }),
                 ..Recorded::default()
             }]);
-            assert_eq!(m.search[0].quantization_bits, Some(effective));
+            assert_eq!(
+                m.search[0].graph.map(|g| g.quantization_bits),
+                Some(effective)
+            );
             let matching = vector_query(&format!("`vector.quantization.bits`: {effective}"));
             for q in [CREATE_VECTOR, &matching] {
                 assert!(

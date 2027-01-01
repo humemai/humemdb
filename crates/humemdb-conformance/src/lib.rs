@@ -75,7 +75,7 @@ impl Fixture {
                         column: s.columns[0].clone(),
                         dimensions: None,
                         vector_type: humemdb_vector::VectorType::Float32,
-                        quantization_bits: s.quantization_bits.unwrap_or(8),
+                        graph: s.graph.unwrap_or_default(),
                         similarity,
                     },
                 )?;

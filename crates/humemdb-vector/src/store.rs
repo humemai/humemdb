@@ -8,6 +8,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use humemdb_vector_form::GraphSettings;
 use parking_lot::Mutex;
 
 use crate::graph::Coder;
@@ -94,7 +95,7 @@ pub(crate) struct Store {
     /// `None` until the graph has started
     pub(crate) coder: Option<Arc<Coder>>,
     code_bytes: usize,
-    max_degree: usize,
+    graph: GraphSettings,
     chunks: Vec<Chunk>,
     /// Only IDs that cannot be found directly from the slot number.
     ids: HashMap<i64, u32>,
@@ -107,19 +108,28 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn new(code_bytes: usize, max_degree: usize) -> Self {
+    pub(crate) fn new(code_bytes: usize, graph: GraphSettings) -> Self {
         Self {
             stamp: Stamp::default(),
             history: History::default(),
             coder: None,
             code_bytes,
-            max_degree,
+            graph,
             chunks: Vec::new(),
             ids: HashMap::new(),
             aligned_count: 0,
             free: BTreeSet::new(),
             end: START + 1,
         }
+    }
+
+    /// The most links a slot holds.
+    pub(crate) fn max_degree(&self) -> usize {
+        self.graph.max_degree.into()
+    }
+
+    pub(crate) fn build_list_size(&self) -> usize {
+        self.graph.build_list_size.into()
     }
 
     /// The rows in the graph.
@@ -167,7 +177,7 @@ impl Store {
                 used: filled(CHUNK)?,
                 ids: filled(CHUNK)?,
                 codes: filled(CHUNK * self.code_bytes)?,
-                links: filled(CHUNK * (self.max_degree + 1))?,
+                links: filled(CHUNK * (self.max_degree() + 1))?,
             };
             self.chunks.try_reserve(1)?;
             self.chunks.push(chunk);
@@ -177,7 +187,7 @@ impl Store {
 
     /// Moves committed changes in. On an error the store holds a part of them and is to be thrown away.
     pub(crate) fn apply(&mut self, changes: Changes) -> Result<(), TryReserveError> {
-        let w = self.max_degree + 1;
+        let w = self.max_degree() + 1;
         for (slot, node) in &changes.nodes {
             // an id may move from one slot to another within the changes: only its own entry is taken out
             if let Some((c, i)) = self.at(*slot) {
@@ -237,7 +247,7 @@ impl Store {
     ) -> Result<(), TryReserveError> {
         self.grow(slot)?;
         let (c, i) = (slot as usize / CHUNK, slot as usize % CHUNK);
-        let (n, w) = (self.code_bytes, self.max_degree + 1);
+        let (n, w) = (self.code_bytes, self.max_degree() + 1);
         let chunk = &mut self.chunks[c];
         chunk.used[i] = true;
         chunk.ids[i] = id;
@@ -263,9 +273,9 @@ impl Store {
         if self.at(slot).is_none() {
             return;
         }
-        let w = self.max_degree + 1;
+        let (most, w) = (self.max_degree(), self.max_degree() + 1);
         let row = &mut self.chunks[slot as usize / CHUNK].links[slot as usize % CHUNK * w..][..w];
-        let n = links.len().min(self.max_degree);
+        let n = links.len().min(most);
         row[0] = n as u32;
         row[1..=n].copy_from_slice(&links[..n]);
     }
@@ -476,9 +486,9 @@ impl<'a> View<'a> {
         if !self.changes.nodes.contains_key(&slot)
             && let Some((c, i)) = self.store.at(slot)
         {
-            let w = self.store.max_degree + 1;
+            let w = self.store.max_degree() + 1;
             let row = &c.links[i * w..][..w];
-            out.extend_from_slice(&row[1..=(row[0] as usize).min(self.store.max_degree)]);
+            out.extend_from_slice(&row[1..=(row[0] as usize).min(self.store.max_degree())]);
         }
     }
 
@@ -507,10 +517,17 @@ impl<'a> View<'a> {
 mod id_tests {
     use super::*;
 
+    fn two_links() -> GraphSettings {
+        GraphSettings {
+            max_degree: 2,
+            ..GraphSettings::default()
+        }
+    }
+
     #[test]
     fn sequential_ids_need_no_reverse_map_even_across_chunks() {
         for base in [0, 1] {
-            let mut store = Store::new(1, 2);
+            let mut store = Store::new(1, two_links());
             store.place(START, 0, &[0], [].into_iter()).unwrap();
             for slot in 1..=CHUNK as u32 + 1 {
                 let id = i64::from(slot) - 1 + base;
@@ -525,7 +542,7 @@ mod id_tests {
 
     #[test]
     fn moved_ids_switch_between_direct_and_mapped_lookup() {
-        let mut store = Store::new(1, 2);
+        let mut store = Store::new(1, two_links());
         store.place(START, 0, &[0], [].into_iter()).unwrap();
         let ids = [0, 2, i64::MAX, i64::MIN, -1, i64::from(SLOTS), 1];
         for (i, id) in ids.into_iter().enumerate() {

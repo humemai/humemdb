@@ -12,26 +12,12 @@ pub use search::compared_all;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use humemdb_vector_form::VectorType;
+use humemdb_vector_form::{GraphSettings, VectorType};
 use parking_lot::{Mutex, ReentrantMutex};
 use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
 
 use crate::graph::CodeBits;
 use index::{Open, Shared};
-
-impl TryFrom<u8> for CodeBits {
-    type Error = Error;
-
-    fn try_from(bits: u8) -> Result<Self> {
-        match bits {
-            1 => Ok(Self::One),
-            2 => Ok(Self::Two),
-            4 => Ok(Self::Four),
-            8 => Ok(Self::Eight),
-            _ => Err(fail("MinMax codes use 1, 2, 4, or 8 bits per dimension")),
-        }
-    }
-}
 
 /// The function that the triggers call, once for each row of theirs that changed.
 const ROW: &str = "humemdb_vector_row";
@@ -293,19 +279,20 @@ pub fn create_index(
     vectors: impl Into<Vectors>,
     metric: Metric,
 ) -> Result<()> {
-    create_index_with_bits(conn, name, table, column, vectors, metric, CodeBits::Eight)
+    let graph = GraphSettings::default();
+    create_index_with(conn, name, table, column, vectors, metric, graph)
 }
 
-/// Like [`create_index`], with an explicit width for the graph's MinMax codes.
-/// Fewer bits reduce storage at the cost of potentially lower recall.
-pub fn create_index_with_bits(
+/// Like [`create_index`], with other settings of the graph. Fewer bits for each number of its codes, fewer links, and a shorter
+/// build list take less memory or time at the cost of potentially lower recall.
+pub fn create_index_with(
     conn: &Connection,
     name: &str,
     table: &str,
     column: &str,
     vectors: impl Into<Vectors>,
     metric: Metric,
-    bits: CodeBits,
+    graph: GraphSettings,
 ) -> Result<()> {
     make(
         conn,
@@ -315,7 +302,7 @@ pub fn create_index_with_bits(
         column,
         vectors.into(),
         metric,
-        bits,
+        graph,
     )
 }
 
@@ -340,7 +327,7 @@ pub fn create_index_over_keys(
     vectors: impl Into<Vectors>,
     metric: Metric,
 ) -> Result<()> {
-    create_index_over_keys_with_bits(
+    create_index_over_keys_with(
         conn,
         name,
         table,
@@ -348,13 +335,13 @@ pub fn create_index_over_keys(
         column,
         vectors,
         metric,
-        CodeBits::Eight,
+        GraphSettings::default(),
     )
 }
 
-/// Like [`create_index_over_keys`], with an explicit width for the graph's MinMax codes.
+/// Like [`create_index_over_keys`], with other settings of the graph.
 #[allow(clippy::too_many_arguments)]
-pub fn create_index_over_keys_with_bits(
+pub fn create_index_over_keys_with(
     conn: &Connection,
     name: &str,
     table: &str,
@@ -362,7 +349,7 @@ pub fn create_index_over_keys_with_bits(
     column: &str,
     vectors: impl Into<Vectors>,
     metric: Metric,
-    bits: CodeBits,
+    graph: GraphSettings,
 ) -> Result<()> {
     make(
         conn,
@@ -372,7 +359,7 @@ pub fn create_index_over_keys_with_bits(
         column,
         vectors.into(),
         metric,
-        bits,
+        graph,
     )
 }
 
@@ -424,10 +411,26 @@ fn make(
     column: &str,
     vectors: Vectors,
     metric: Metric,
-    bits: CodeBits,
+    graph: GraphSettings,
 ) -> Result<()> {
     let dimensions = vectors.dimensions;
     check_name(name)?;
+    if !graph.is_valid() {
+        let (degrees, lists) = (GraphSettings::MAX_DEGREES, GraphSettings::BUILD_LIST_SIZES);
+        return Err(fail(format!(
+            "quantization_bits is 1, 2, 4, 8, or 32, max_degree from {} to {}, and build_list_size from {} to {}, not {}, {}, and {}",
+            degrees.start(),
+            degrees.end(),
+            lists.start(),
+            lists.end(),
+            graph.quantization_bits,
+            graph.max_degree,
+            graph.build_list_size
+        )));
+    }
+    if CodeBits::from_width(graph.quantization_bits).is_none() {
+        return Err(fail("quantization_bits = 32 needs a little-endian machine"));
+    }
     write::refuse_shadows(conn)?;
     if dimensions == Some(0) {
         return Err(fail("a vector has at least one dimension"));
@@ -483,9 +486,16 @@ fn make(
         }
         put.execute(("metric", metric.name()))?;
         put.execute(("type", vectors.vector_type.name()))?;
-        put.execute(("format", index::format_of(vectors.vector_type, bits)))?;
-        if bits != CodeBits::Eight {
-            put.execute(("bits", bits.get()))?;
+        put.execute(("format", index::format_of(vectors.vector_type, graph)))?;
+        let default = GraphSettings::default();
+        if graph.quantization_bits != default.quantization_bits {
+            put.execute(("bits", graph.quantization_bits))?;
+        }
+        if graph.max_degree != default.max_degree {
+            put.execute(("max_degree", graph.max_degree))?;
+        }
+        if graph.build_list_size != default.build_list_size {
+            put.execute(("build_list_size", graph.build_list_size))?;
         }
         // which index this is, for the copies in memory: one that is made anew has another
         let incarnation: i64 = conn.query_row("SELECT random() | 1", [], |r| r.get(0))?;
@@ -563,27 +573,38 @@ pub fn vector_type(conn: &Connection, name: &str) -> Result<VectorType> {
     Ok(t.and_then(|t| VectorType::named(&t)).unwrap_or_default())
 }
 
-/// Bits per dimension of an index's MinMax codes. For catalog inspection, missing or
-/// unrecognized widths default to 8. Graph reads and writes validate the format separately.
-pub fn quantization_bits(conn: &Connection, name: &str) -> Result<u8> {
+/// The settings of an index's graph. For catalog inspection, a missing or unrecognized setting is its default. Graph reads and
+/// writes validate the format separately.
+pub fn graph_settings(conn: &Connection, name: &str) -> Result<GraphSettings> {
+    let mut graph = GraphSettings::default();
     if !has_index(conn, name)? {
-        return Ok(CodeBits::Eight.get());
+        return Ok(graph);
     }
-    let bits = conn
-        .query_row(
-            &format!(
-                "SELECT v FROM main.{}_meta WHERE k = 'bits'",
-                index::prefix(name)
-            ),
-            [],
-            |r| {
-                Ok(r.get::<_, u8>(0)
-                    .ok()
-                    .and_then(|b| CodeBits::try_from(b).ok()))
-            },
-        )
-        .optional()?;
-    Ok(bits.flatten().unwrap_or_default().get())
+    let sql = format!(
+        "SELECT v FROM main.{}_meta WHERE k = ?1",
+        index::prefix(name)
+    );
+    let mut q = conn.prepare(&sql)?;
+    let mut held = |k: &str| {
+        q.query_row([k], |r| Ok(r.get::<_, u16>(0).ok()))
+            .optional()
+            .map(Option::flatten)
+    };
+    if let Some(bits) = held("bits")?
+        .and_then(|b| u8::try_from(b).ok())
+        .filter(|b| GraphSettings::QUANTIZATION_BITS.contains(b))
+    {
+        graph.quantization_bits = bits;
+    }
+    if let Some(n) = held("max_degree")?.filter(|n| GraphSettings::MAX_DEGREES.contains(n)) {
+        graph.max_degree = n;
+    }
+    if let Some(n) =
+        held("build_list_size")?.filter(|n| GraphSettings::BUILD_LIST_SIZES.contains(n))
+    {
+        graph.build_list_size = n;
+    }
+    Ok(graph)
 }
 
 /// Removes an index, its triggers, and its tables. An error where there is no such index: nothing is dropped by its name alone.

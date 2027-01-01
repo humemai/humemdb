@@ -39,6 +39,10 @@ impl std::panic::RefUnwindSafe for Aux {}
 /// The rows that wait for the end of a transaction, above which a search asks the next write to put them into the graph.
 const MANY: usize = 1_000;
 
+/// With codes of float32 the walk has the rows in the order of their vectors, but for the rounding of `f32`: this many rows in a
+/// row that are none of the nearest end the reading.
+const FULL_MISSES: usize = 8;
+
 /// The first column that is an argument: column 0 is `distance`.
 const FIRST: c_int = 1;
 const ARGUMENTS: c_int = 4;
@@ -279,14 +283,19 @@ impl Nearest<'_> {
     }
 
     /// The rows that the graph found, the nearest by their codes first, until so many in a row are none of the nearest that the rest,
-    /// which look farther still, are not worth reading: half of `k`, and at least `miss_floor`.
+    /// which look farther still, are not worth reading: half of `k`, and at least `miss_floor`. Codes of float32 are the vectors:
+    /// [`FULL_MISSES`] in a row do, or `miss_floor` where that is fewer.
     fn read_nearest(
         &mut self,
         conn: &Connection,
         found: Vec<(f32, i64)>,
         miss_floor: usize,
     ) -> Result<()> {
-        let limit = miss_floor.max(self.k / 2);
+        let limit = if self.meta.graph.quantization_bits == 32 {
+            miss_floor.min(FULL_MISSES)
+        } else {
+            miss_floor.max(self.k / 2)
+        };
         let mut q = conn.prepare_cached(&self.meta.row_sql())?;
         let (mut idle, mut last) = (0, f32::NEG_INFINITY);
         for (looks, id) in found {
@@ -606,8 +615,9 @@ fn search(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Tuning, add, create_index};
+    use super::super::{Tuning, add, create_index, create_index_with};
     use super::*;
+    use humemdb_vector_form::GraphSettings;
 
     // Fix the candidate order independently of graph construction. ID 1 is the closest,
     // IDs 2 through 11 fill the heap, and the remaining IDs are farther away.
@@ -618,7 +628,41 @@ mod tests {
         })
     }
 
+    #[test]
+    fn codes_of_32_bits_end_the_reading_after_a_few_rows_that_are_no_nearer() {
+        let full = GraphSettings {
+            quantization_bits: 32,
+            ..GraphSettings::default()
+        };
+        // row 1 is the nearest, and comes after `misses` rows that are none of the nearest so far
+        let found = |graph, misses: i64| {
+            let order = [2]
+                .into_iter()
+                .chain(3..3 + misses)
+                .chain([1])
+                .enumerate()
+                .map(|(i, id)| (i as f32, id))
+                .collect::<Vec<_>>();
+            with_graph(1, graph, |db, mut nearest| {
+                nearest.read_nearest(db, order, 20).unwrap();
+                nearest.found()[0].1
+            })
+        };
+        let last = FULL_MISSES as i64;
+        assert_eq!(found(full, last - 1), 1);
+        assert_eq!(found(full, last), 2);
+        assert_eq!(found(GraphSettings::default(), last), 1);
+    }
+
     fn with_rows<T>(k: usize, f: impl FnOnce(&Connection, Nearest<'_>) -> T) -> T {
+        with_graph(k, GraphSettings::default(), f)
+    }
+
+    fn with_graph<T>(
+        k: usize,
+        graph: GraphSettings,
+        f: impl FnOnce(&Connection, Nearest<'_>) -> T,
+    ) -> T {
         let db = Connection::open_in_memory().unwrap();
         add(&db, Arc::new(Session::new(Tuning::default()))).unwrap();
         db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
@@ -631,7 +675,7 @@ mod tests {
             db.execute("INSERT INTO t VALUES (?1, ?2)", (id, v))
                 .unwrap();
         }
-        create_index(&db, "i", "t", "v", 2, Metric::L2).unwrap();
+        create_index_with(&db, "i", "t", "v", 2, Metric::L2, graph).unwrap();
         let meta = Meta::read(&db, "i").unwrap();
         let nearest = Nearest {
             query: &[0.0, 0.0],

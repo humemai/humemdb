@@ -34,7 +34,7 @@ use std::fmt;
 mod message;
 pub use message::Message;
 
-pub use humemdb_vector_form::VectorType;
+pub use humemdb_vector_form::{GraphSettings, VectorType};
 pub use render::Dialect;
 pub use schema::vector_index_name;
 
@@ -191,8 +191,8 @@ pub struct NewVectorIndex {
     pub dimensions: Option<i64>,
     pub similarity: mapping::Similarity,
     pub vector_type: VectorType,
-    /// Bits per dimension of the index's search codes, independent of stored precision.
-    pub quantization_bits: u8,
+    /// How the index's graph is made, independent of the stored precision.
+    pub graph: GraphSettings,
 }
 
 /// The start of the code of a [`Step::Check`] row that refuses rather than fails:

@@ -11,7 +11,7 @@
 //! The function itself is in `humemdb-vector`, with `vector_from_json` and `vector_to_json`.
 
 use crate::Message;
-use humemdb_vector_form::VectorType;
+use humemdb_vector_form::{GraphSettings, VectorType};
 use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::{Value as S, ValueRef};
 
@@ -1841,6 +1841,8 @@ pub(crate) struct CreateIndex {
     pub dimensions: Option<i64>,
     pub vector_type: Option<VectorType>,
     pub quantization_bits: Option<u8>,
+    pub max_degree: Option<u16>,
+    pub build_list_size: Option<u16>,
     /// The name was not written: PostgreSQL's `<table>_<column>_idx`, or the next free one
     /// (`..._idx1`, `..._idx2`), is picked inside the schema write (#630).
     pub generated_name: bool,
@@ -1852,8 +1854,9 @@ pub(crate) fn is_create_index(sql: &str) -> bool {
 }
 
 const CREATE_FIX: &str = "write CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) WITH \
-    (metric = 'cosine' or 'l2', dimensions = N, type = 'float32' or 'float16', quantization_bits = 8), where each option \
-    may be left out (cosine; the dimensions of the first vector in the column; float32)";
+    (metric = 'cosine' or 'l2', dimensions = N, type = 'float32' or 'float16', quantization_bits = 8, max_degree = 32, \
+    build_list_size = 64), where each option may be left out (cosine; the dimensions of the first vector in the column; float32; \
+    the numbers shown)";
 
 /// `None` when the statement is not `CREATE VECTOR INDEX name ON ...`; `Some(Err)` when it is but
 /// is malformed.
@@ -1898,7 +1901,7 @@ const PGVECTOR_FIX: &str = "write CREATE INDEX name ON table USING hnsw (column 
 /// vector_cosine_ops|vector_l2_ops|halfvec_cosine_ops|halfvec_l2_ops)` (#617), read as
 /// `CREATE VECTOR INDEX name ON table(column) WITH (metric = ..., type = ...)`. SQLite's `CREATE INDEX` has no `USING`, so only a statement that SQLite
 /// cannot parse is read: the method word is an alias and chooses no algorithm, the operator class
-/// sets the metric and the type. Only HumemDB's code width is configurable. `None` for a `CREATE INDEX`
+/// sets the metric and the type. Only HumemDB's graph settings are configurable. `None` for a `CREATE INDEX`
 /// without `USING` after the table name (SQLite's own statement).
 fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, Message>> {
     let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
@@ -1991,6 +1994,8 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, M
             dimensions: None,
             vector_type: Some(vector_type),
             quantization_bits: None,
+            max_degree: None,
+            build_list_size: None,
             generated_name,
         },
         true,
@@ -2031,6 +2036,8 @@ fn parse_create_rest(
         dimensions: None,
         vector_type: None,
         quantization_bits: None,
+        max_degree: None,
+        build_list_size: None,
         generated_name: false,
     };
     parse_index_options(sql, toks, i, out, false)
@@ -2077,13 +2084,34 @@ fn parse_index_options(
                     return Err(bad("quantization_bits was specified twice"));
                 }
                 out.quantization_bits = match text.parse::<u8>() {
-                    Ok(bits @ (1 | 2 | 4 | 8)) => Some(bits),
-                    _ => return Err(bad("quantization_bits must be 1, 2, 4 or 8")),
+                    Ok(bits) if GraphSettings::QUANTIZATION_BITS.contains(&bits) => Some(bits),
+                    _ => return Err(bad("quantization_bits must be 1, 2, 4, 8 or 32")),
+                };
+            }
+            ("max_degree" | "build_list_size", _) => {
+                let (held, range) = if key == "max_degree" {
+                    (&mut out.max_degree, GraphSettings::MAX_DEGREES)
+                } else {
+                    (&mut out.build_list_size, GraphSettings::BUILD_LIST_SIZES)
+                };
+                if held.is_some() {
+                    return Err(bad(&format!("{key} was specified twice")));
+                }
+                *held = match text.parse::<u16>() {
+                    Ok(n) if range.contains(&n) => Some(n),
+                    _ => {
+                        return Err(bad(&format!(
+                            "{key} is an integer from {} to {}",
+                            range.start(),
+                            range.end()
+                        )));
+                    }
                 };
             }
             _ if pg => {
                 return Err(bad(
-                    "only quantization_bits is supported here: drop the WITH clause or specify only quantization_bits",
+                    "only quantization_bits, max_degree, and build_list_size are supported here: drop the WITH clause or \
+                     specify only these",
                 ));
             }
             ("metric", K::Str) => {
@@ -2109,7 +2137,7 @@ fn parse_index_options(
             _ => {
                 return Err(bad(&format!(
                     "unknown option {key} (or a value of the wrong type): the options are \
-                     metric = '...', dimensions = N, type = '...', and quantization_bits = N"
+                     metric = '...', dimensions = N, type = '...', quantization_bits = N, max_degree = N, and build_list_size = N"
                 )));
             }
         }
@@ -2140,6 +2168,12 @@ pub(crate) fn cypher_of(c: &CreateIndex, label: &str, property: &str, dimensions
     }
     if let Some(bits) = c.quantization_bits {
         options.push_str(&format!(", `vector.quantization.bits`: {bits}"));
+    }
+    if let Some(n) = c.max_degree {
+        options.push_str(&format!(", `vector.max_degree`: {n}"));
+    }
+    if let Some(n) = c.build_list_size {
+        options.push_str(&format!(", `vector.build_list_size`: {n}"));
     }
     format!(
         "CREATE VECTOR INDEX {} {}FOR (n:{}) ON n.{} OPTIONS {{indexConfig: {{`vector.dimensions`: \

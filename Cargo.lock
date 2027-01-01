@@ -1063,6 +1063,7 @@ dependencies = [
  "diskann-utils",
  "diskann-vector",
  "diskann-wide",
+ "half",
  "hashbrown 0.17.2",
  "humemdb-vector-form",
  "libc",

@@ -674,7 +674,7 @@ fn search(
         session.tuning.oversampling,
     );
     let anyway = anyway.max(read_all_up_to(k, session.tuning.oversampling));
-    if allowed.is_some_and(|a| a.len() <= anyway) {
+    if allowed.is_some_and(|a| a.len() <= anyway) || meta.beyond_codes(&query) {
         return exact(conn, nearest(), allowed);
     }
     let Some(mut rows) = candidates(conn, session, name, &meta, &query, k, allowed)? else {

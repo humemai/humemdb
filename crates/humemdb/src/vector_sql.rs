@@ -2085,7 +2085,7 @@ fn parse_index_options(
                 }
                 out.quantization_bits = match text.parse::<u8>() {
                     Ok(bits) if GraphSettings::QUANTIZATION_BITS.contains(&bits) => Some(bits),
-                    _ => return Err(bad("quantization_bits must be 1, 2, 4, 8 or 32")),
+                    _ => return Err(bad("quantization_bits must be 1, 2, 4, 8, 16 or 32")),
                 };
             }
             ("max_degree" | "build_list_size", _) => {

@@ -1,6 +1,7 @@
 # DiskANN code width ([#1195](https://github.com/humemai/humemdb/issues/1195))
 
-Compare 8, 4, 2, and 1 bits per dimension in the same embedded HumemDB build with MinMax codes.
+Compare 8, 4, 2, and 1 bits per dimension in the same embedded HumemDB build with MinMax codes, and 16 and 32 bits,
+which keep the vectors themselves as float16 and float32.
 Keep the stored precision constant within each comparison (`vector` or `halfvec`). HumemDB
 ranks candidates again using the stored vectors. Both precisions use the same float32 queries
 and full-precision answers. The test leaves the product defaults and file format alone.
@@ -10,7 +11,7 @@ and full-precision answers. The test leaves the product defaults and file format
 Use Linux with Python 3.13, NumPy 2.6.0, and a local development wheel containing #1197.
 Record the commit, wheel SHA-256, CPU, core allocation, and run order with the JSON lines.
 From this directory, use the same wheel for all arms. The smoke uses 320 generated rows and
-16 queries for each metric, checks all 16 combinations, and records no times.
+16 queries for each metric, checks all 24 combinations, and records no times.
 
 ```sh
 uv run --offline --no-project --python 3.13 --with numpy==2.6.0 --with "$WHEEL" python study.py --smoke
@@ -31,6 +32,17 @@ and CPU class, one arm at a time with the same build budget. Record actual overl
 host pressure. Keep failed runs and external invalidations separate. Replace only invalid
 runs. Use five valid repeats if qualification differs or a metric's range exceeds 5% of
 its median. Report the median and range per metric, including each run's selected limit.
+
+## Recall only
+
+`--recall` builds one index and prints its recall@10 on the 1,000 held-out queries at the default search, with rescoring and
+with none (`search_oversampling=0`, where the codes pick the ten rows). It records no times. The table under "Vector storage
+and index codes" in [docs/cypher.md](../../../docs/cypher.md#vector-storage-and-index-codes) comes from it, at 100,000 rows.
+
+```sh
+uv run --offline --no-project --python 3.13 --with numpy==2.6.0 --with "$WHEEL" python study.py \
+  --recall --root "$DATA" --work "$WORK" --dataset sift --rows 100000 --precision vector --bits 16
+```
 
 ## Inputs and scoring
 

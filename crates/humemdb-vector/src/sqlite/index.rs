@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
+use half::f16;
 use humemdb_vector_form::{self as form, GraphSettings, VectorType};
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use rusqlite::types::{ToSql, ValueRef};
@@ -225,7 +226,35 @@ impl Meta {
             (VectorType::Float32, Some(VectorType::Float16)) => Err(fail(
                 "the vector column has an index of float32 vectors, and this is a float16 one: write the float32 vector, or vector_from_json(vector_to_json(?))",
             )),
-            _ => self.numbers(bytes).map(Some),
+            _ => {
+                let v = self.numbers(bytes)?;
+                self.codable(&v)?;
+                Ok(Some(v))
+            }
+        }
+    }
+
+    /// Whether the codes cannot hold the numbers of `query`: a walk by a query that was clipped to their range can leave out the
+    /// nearest rows. Of the queries of cosine, which are of length 1, none is.
+    pub(super) fn beyond_codes(&self, query: &[f32]) -> bool {
+        self.bits == CodeBits::Half
+            && !self.cosine()
+            && query.iter().any(|x| x.abs() > graph::LARGEST_HALF)
+    }
+
+    /// Refuses a row whose code cannot hold its numbers: 16-bit codes of an l2 index, which keeps the vectors at their length.
+    fn codable(&self, v: &[f32]) -> Result<()> {
+        if self.bits != CodeBits::Half || self.cosine() {
+            return Ok(());
+        }
+        // what rounds to no float16
+        match v.iter().find(|x| !f16::from_f32(**x).is_finite()) {
+            None => Ok(()),
+            Some(x) => Err(fail(format!(
+                "{x} is too large for the 16-bit codes of this index, whose largest number is {}: scale the vectors, or create \
+                 the index with quantization_bits = 32 or 8",
+                graph::LARGEST_HALF
+            ))),
         }
     }
 

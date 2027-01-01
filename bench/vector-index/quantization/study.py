@@ -1,4 +1,4 @@
-"""DiskANN MinMax width comparison. See README.md for the run order and scoring rules."""
+"""Code width comparison: MinMax codes, float16, and float32. See README.md for the run order and scoring rules."""
 
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ import numpy as np
 
 K = 10
 LIMITS = (10, 100, 200, 400, 800)
-WIDTHS = (8, 4, 2, 1)
+WIDTHS = (32, 16, 8, 4, 2, 1)
 TARGET = 0.97
 TUNE, SCORE = 500, 1000
 DIM = {"sift": 128, "cohere": 768}
@@ -224,6 +224,50 @@ def lifecycle(db, path, metric, base, queries, pack, smoke):
         return writes, checks
 
 
+def load(db, base, kind, dim):
+    pack = "vector16" if kind == "halfvec" else ""
+    db.execute(f"CREATE TABLE d(id INTEGER PRIMARY KEY, v {kind}({dim}))")
+    for first in range(0, len(base), 2048):
+        batch = base[first : first + 2048].astype("f4")
+        with db.transaction():
+            db.executemany(
+                f"INSERT INTO d VALUES (?,{pack}(?))", [(i, v.tobytes()) for i, v in enumerate(batch, first)]
+            )
+
+
+def recall(a, base, queries, truth, cutoff):
+    """Recall@10 of one index on the held-out queries at the default search, with rescoring and with none. No times."""
+    metric = METRIC[a.dataset]
+    n, dim = base.shape
+    path = a.work / f"{a.dataset}-{n}-{a.precision}-{a.bits}-recall-r{a.repeat}.db"
+    check(not path.exists(), path)
+    db = humemdb.connect(path, duckdb=False)
+    load(db, base, a.precision, dim)
+    db.execute(f"CREATE VECTOR INDEX ix ON d(v) WITH (metric='{metric}', quantization_bits={a.bits})")
+    code = db.execute("SELECT max(length(code)) FROM humemdb_vector_ix_code").fetchone()[0]
+    db.close()
+    split = 8 if a.smoke else TUNE
+    found = {}
+    for name, oversampling in (("rescored", None), ("codes_only", 0)):
+        with closing(humemdb.connect(path, duckdb=False, search_oversampling=oversampling)) as db:
+            hits = total = 0
+            for i in range(split, len(queries)):
+                answer = top_ten(search(db, metric, queries[i].tobytes(), K), K, n)
+                hits += score(answer, base, queries[i], truth[i], None if cutoff is None else cutoff[i])
+                total += K
+            found[name] = hits / total
+    return dict(
+        dataset=a.dataset,
+        rows=n,
+        precision=a.precision,
+        bits=a.bits,
+        code_bytes=code,
+        queries=len(queries) - split,
+        wheel_version=humemdb.__version__,
+        recall_at_10=found,
+    )
+
+
 def run(a, base, queries, truth, cutoff):
     metric = METRIC[a.dataset]
     n, dim = base.shape
@@ -233,14 +277,7 @@ def run(a, base, queries, truth, cutoff):
     path = a.work / f"{a.dataset}-{n}-{kind}-{bits}-r{a.repeat}.db"
     check(not path.exists(), path)
     db = humemdb.connect(path, duckdb=False)
-    db.execute(f"CREATE TABLE d(id INTEGER PRIMARY KEY, v {kind}({dim}))")
-    for first in range(0, n, 2048):
-        batch = base[first : first + 2048].astype("f4")
-        with db.transaction():
-            db.executemany(
-                f"INSERT INTO d VALUES (?,{pack}(?))", [(i, v.tobytes()) for i, v in enumerate(batch, first)]
-            )
-    del batch
+    load(db, base, kind, dim)
     if not a.smoke:
         # Drop the loader's mapped pages from process RSS, not from the system cache.
         base._mmap.madvise(mmap.MADV_DONTNEED)
@@ -255,7 +292,9 @@ def run(a, base, queries, truth, cutoff):
     count, shortest, longest = db.execute(
         "SELECT count(*),min(length(code)),max(length(code)) FROM humemdb_vector_ix_code"
     ).fetchone()
-    check(count == n + 1 and shortest == longest == dim * bits // 8 + 20, "wrong code size")
+    # a MinMax code also holds its range and compensation terms
+    expected = dim * bits // 8 + (20 if bits <= 8 else 0)
+    check(count == n + 1 and shortest == longest == expected, "wrong code size")
     for table, field in (("code", "code"), ("link", "links")):
         sql = f"SELECT sum(length({field})) FROM humemdb_vector_ix_{table}"
         build[f"{table}_bytes"] = db.execute(sql).fetchone()[0]
@@ -343,6 +382,7 @@ def main():
     parser.add_argument("--bits", type=int, choices=WIDTHS)
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--recall", action="store_true", help="recall@10 only, with rescoring and with none")
     a = parser.parse_args()
     if a.smoke:
         a.rows = 320
@@ -353,10 +393,11 @@ def main():
                 for a.precision in ("vector", "halfvec"):
                     for a.bits in WIDTHS:
                         print(json.dumps(run(a, *data)), flush=True)
+                        print(json.dumps(recall(a, *data)), flush=True)
         return
     if not all((a.dataset, a.rows, a.work, a.precision, a.bits)):
         parser.error("supply --dataset, --rows, --work, --precision, and --bits")
-    print(json.dumps(run(a, *inputs(a))), flush=True)
+    print(json.dumps((recall if a.recall else run)(a, *inputs(a))), flush=True)
 
 
 if __name__ == "__main__":

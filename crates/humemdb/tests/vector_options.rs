@@ -1,4 +1,4 @@
-//! All three index syntaxes address the same persisted MinMax codes.
+//! All three index syntaxes address the same persisted codes.
 use humemdb::{Database, Value};
 
 #[test]
@@ -7,7 +7,7 @@ fn each_index_spelling_inherits_an_empty_columns_precision_and_dimensions() {
         ("vector", "vector_cosine_ops", 12),
         ("halfvec", "halfvec_cosine_ops", 7),
     ] {
-        for bits in [1, 2, 4, 8, 32] {
+        for bits in [1, 2, 4, 8, 16, 32] {
             for syntax in ["sql", "pg", "cypher"] {
                 let db = Database::open_in_memory().unwrap();
                 db.execute(

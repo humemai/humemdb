@@ -1135,9 +1135,9 @@ sized.close()
 
 The result is `blob` and `7`. HumemDB stores a sized column with SQLite BLOB affinity and a check on the packed values. For SQL writes, bind a packed blob or convert a JSON array with `vector_from_json(x)` for float32 or `vector16(x)` for float16. A plain string fails the check. JSON Lines imports use the declared precision automatically. Existing tables are never converted on open. The plain `BLOB` form below remains available.
 
-The index has a separate setting for the codes that a search walks. It defaults to MinMax codes of 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. At 32 (from 0.12.0) there are no codes: the graph holds and walks the vectors as float32 numbers, also over a `halfvec` column. Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
+The index has a separate setting for the codes that a search walks. It defaults to MinMax codes of 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. At 32 (from 0.12.0) there are no codes: the graph holds and walks the vectors as float32 numbers, also over a `halfvec` column. At 16 (from 0.13.0) it holds and walks them as float16 numbers, which is half the size ([16 bits](#16-bits)). Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
 
-The index holds one code for each vector in memory, and a copy of it in the file: `4 * N` bytes for `N` dimensions at 32 bits, and `N + 20` bytes at 8. Each vector also holds its links there, at most 132 bytes by default. For 1 million vectors of 768 dimensions that is about 3.2 GB of memory at 32 bits and 0.9 GB at 8.
+The index holds one code for each vector in memory, and a copy of it in the file: `4 * N` bytes for `N` dimensions at 32 bits, `2 * N` at 16, and `N + 20` at 8. Each vector also holds its links there, at most 132 bytes by default. For 1 million vectors of 768 dimensions that is about 3.2 GB of memory at 32 bits, 1.7 GB at 16, and 0.9 GB at 8.
 
 | Index declaration | Example of the width option |
 |---|---|
@@ -1145,6 +1145,28 @@ The index holds one code for each vector in memory, and a copy of it in the file
 | Cypher `CREATE VECTOR INDEX` | ``OPTIONS {indexConfig: {`vector.quantization.bits`: 4}}`` |
 
 These width settings are HumemDB extensions. Unsupported quantization options now raise an error, including Neo4j's `vector.quantization.type`. A 1-bit MinMax code uses each vector's own range.
+
+### 16 bits
+
+From 0.13.0. A 16-bit code is the vector rounded to IEEE float16, with nothing taken off it and no scaling (a cosine index rounds the vector of length 1). It keeps about 3 digits of each number.
+
+- **Range**, in an l2 index: float16 ends at 65,504. A write of a row with a number that rounds to more (65,520 and above) is refused, and so is `CREATE VECTOR INDEX` over such a row: scale the vectors, or use 8 or 32 bits. A query may hold any number; one beyond 65,504 compares every row, since no code can hold it. A cosine index takes vectors of any length.
+- **Small differences**, in an l2 index: vectors that are far from zero and close to each other, can round to the same code: near 1,000, float16 numbers are 0.5 apart. Numbers below about 0.00000003 round to zero. The search can then miss rows. 8 bits takes a common center off first and 32 bits keeps every digit.
+- A `halfvec` column can have a 16-bit index: in l2 its codes are the stored numbers.
+- 0.12.0 and older cannot read the index, as any index made by 0.13.0.
+
+Recall@10 of each width, on 100,000 rows of float32 vectors and 1,000 queries, at the default search:
+
+| Bits | SIFT | SIFT, codes only | Cohere | Cohere, codes only |
+|---|---|---|---|---|
+| 32 | 0.999 | 0.999 | 0.989 | 0.989 |
+| 16 | 0.999 | 0.999 | 0.988 | 0.988 |
+| 8 | 0.999 | 0.985 | 0.988 | 0.980 |
+| 4 | 0.998 | 0.791 | 0.988 | 0.892 |
+| 2 | 0.407 | 0.170 | 0.688 | 0.387 |
+| 1 | 0.379 | 0.142 | 0.648 | 0.341 |
+
+SIFT is BIGANN, 128 numbers, l2; its numbers are whole numbers up to 255, which float16 holds exactly. Cohere is Wikipedia, 768 numbers, cosine. "Codes only" is `search_oversampling=0`: the codes pick the 10 rows, with no rescoring. One build each ([the study](https://github.com/humemai/humemdb/blob/main/bench/vector-index/quantization/README.md#recall-only)).
 
 ### Graph settings
 

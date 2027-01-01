@@ -492,14 +492,14 @@ const VECTOR_TYPE_FIX: &str = "`vector.type` is the type of the numbers that a v
      holds: write 'float32', the default, or 'float16', which takes half the space";
 
 const QUANTIZATION_FIX: &str = "the only quantization option is `vector.quantization.bits`: \
-     write it once as the integer 1, 2, 4, 8, or 32, or omit it for the default of 8 bits per dimension";
+     write it once as the integer 1, 2, 4, 8, 16, or 32, or omit it for the default of 8 bits per dimension";
 
 const GRAPH_FIX: &str = "write `vector.max_degree` once as an integer from 8 to 512 (default 32), \
      and `vector.build_list_size` once as an integer from 8 to 4096 (default 64)";
 
 const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to 4096), \
      `vector.similarity_function` ('cosine' or 'euclidean'), `vector.type` ('float32' or \
-     'float16'), `vector.quantization.bits` (1, 2, 4, 8, or 32), `vector.max_degree` (8 to 512), \
+     'float16'), `vector.quantization.bits` (1, 2, 4, 8, 16, or 32), `vector.max_degree` (8 to 512), \
      and `vector.build_list_size` (8 to 4096), and ignores vector.hnsw settings; send the command without the other options";
 
 /// The table a search index ranks: a node table, or the edge table of a relationship type, whose
@@ -1408,7 +1408,7 @@ mod tests {
     #[test]
     fn vector_code_width_is_independent_of_stored_precision() {
         let m = sample();
-        for bits in [1, 2, 4, 8, 32] {
+        for bits in [1, 2, 4, 8, 16, 32] {
             let query = vector_query(&format!(
                 "`vector.type`: 'float16', `vector.quantization.bits`: {bits}"
             ));

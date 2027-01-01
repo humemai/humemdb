@@ -1930,7 +1930,7 @@ except humemdb.ProgrammingError as e:
 
 ```text
 [(3, 0.0, 0.0, -25.0), (2, 0.2, 3.6056, -8.0)]
-misuse: `::halfvec` is not supported: drop the cast, or write `::vector`, since a column of another type is searched with the same query vectors; vector16(x), vector_int8(x), vector_uint8(x), and vector_bit(x) make vectors of the other types
+misuse: `::halfvec` is not supported: drop the cast, or write `::vector`, since a column of another type is searched with the same query vectors; vector16(x), vector_int8(x), vector_uint8(x), vector_bit(x), vector_sq8(x), vector_sq4(x), and vector_sq2(x) make vectors of the other types
 ```
 
 - Write the query vector as a parameter bound to a float32 blob or to a JSON array text, as a text literal `'[1,2,3]'`, or as `vector_from_json(?)`. A `::vector` or `::vector(3)` cast after an operand is dropped, since a text or blob is a vector as it is; any other cast (`::halfvec`, `::sparsevec`) is refused with the fix named.

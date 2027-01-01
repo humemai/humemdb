@@ -18,6 +18,7 @@ import argparse
 import difflib
 import json
 import math
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -28,6 +29,8 @@ import validate
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "heldout"
+# generated/ holds the replies as they came, with the table names the schema had then
+RENAMED_TABLES = {"user_account": "User", "history_entry": "HistoryEntry"}
 MODEL = "claude-sonnet-5-5"
 PRICE_IN, PRICE_OUT = 2.00, 10.00  # USD per million tokens (the price list cached 2026-11-03)
 KEEP_PER_SCHEMA = 25
@@ -166,7 +169,10 @@ def assemble(_args):
             dropped.append((name, "-", "no generated file"))
             continue
         try:
-            made = parse_json(json.loads(path.read_text(encoding="utf-8"))["reply"])
+            reply = json.loads(path.read_text(encoding="utf-8"))["reply"]
+            for old, new in RENAMED_TABLES.items():
+                reply = re.sub(rf"\b{old}\b", new, reply)
+            made = parse_json(reply)
             fixture = {t: made["fixture"][t] for t in common.tables(spec)}
         except (ValueError, KeyError) as error:
             dropped.append((name, "-", f"the reply does not hold the fixture: {error}"))

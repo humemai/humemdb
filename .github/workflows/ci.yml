@@ -234,18 +234,17 @@ jobs:
             done
           done
       # The runner of the agent memory task set (bench/agent-tasks, #226), with the reference
-      # statements in place of model replies. It tests the runner and scores nothing. It runs on
-      # 0.11.0, not on this wheel: the frozen task set maps its tables with a statement that 0.12.0
-      # removes (#1333).
+      # statements in place of model replies. It tests the runner and scores nothing.
       - name: The agent task runner, with the reference statements as replies
         run: |
+          wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)
           uv="$RUNNER_TEMP/uv/uv"; t="$RUNNER_TEMP"
           set_dir=bench/agent-tasks
           git fetch --quiet --no-tags --depth=1 origin "$(jq -r .commit $set_dir/docs_pin.json)"
           for language in sql cypher; do
             "$uv" run --no-project --python 3.11 python $set_dir/validate.py \
               --reference-language $language --reference-statements "$t/$language.jsonl"
-            "$uv" run --no-project --python 3.11 --with humemdb==0.11.0 python $set_dir/run_humemdb.py \
+            "$uv" run --no-project --python 3.11 --with "$wheel" python $set_dir/run_humemdb.py \
               --statements "$t/$language.jsonl" --out "$t/humemdb-$language.jsonl"
             "$uv" run --no-project --python 3.11 python $set_dir/validate.py \
               --reference-language $language --check-results "$t/humemdb-$language.jsonl"

@@ -18,6 +18,8 @@ A second set of agent-memory tasks, written by a model that saw neither HumemDB'
 | over the 25 of the schema | 15 |
 | checker: a wrong name could give this answer | 8 |
 
+The tables `user_account` and `history_entry` were renamed to `User` and `HistoryEntry` on 2027-01-01 ([versions of the set](../README.md#versions-of-the-set)). `generated/` keeps the old names, and `assemble` renames them as it reads. `assemble` no longer gives the committed files: run on the sources before that change, it kept 95 tasks, not 98, so do not overwrite the set with its output.
+
 `dropped.md` lists every dropped task. No task was dropped because its reference SQL disagreed with the expected result the model had written. The reference Cypher was not checked at this stage.
 
 ## Review

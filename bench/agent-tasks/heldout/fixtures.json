@@ -737,7 +737,7 @@
   ]
  },
  "chat": {
-  "user_account": [
+  "User": [
    {
     "id": "u1",
     "name": "Ana Petrova"
@@ -1255,7 +1255,7 @@
     ]
    }
   ],
-  "history_entry": [
+  "HistoryEntry": [
    {
     "id": "h1",
     "action": "ADD",

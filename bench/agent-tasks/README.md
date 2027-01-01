@@ -1,12 +1,28 @@
 # Agent memory tasks
 
-100 tasks that an agent does with its memory, each with a schema, a plain-language request, and the expected rows or end state. They are meant to measure the release bar of [#226](https://github.com/humemai/humemdb/issues/226): at least 80% right on the first try through the installed package. The last run, for 0.7.0, met the bar: [its results](gate/2026-12-26-7909ff8f/README.md). CI runs only the reference statements, to test the runner.
+100 tasks that an agent does with its memory, each with a schema, a plain-language request, and the expected rows or end state. They are meant to measure the release bar of [#226](https://github.com/humemai/humemdb/issues/226): at least 80% right on the first try through the installed package. The last run, for 0.7.0, met the bar: [its results](gate/2026-12-26-7909ff8f/README.md). CI runs only the reference statements, to test the runner. That run was on an [earlier version of the set](#versions-of-the-set).
+
+## Versions of the set
+
+Scores of one version are not comparable with scores of another. A result record names its set digest, and the records in `gate/`, `heldout/results/`, and `sql-forms-480/` stay as they were scored.
+
+| version | how the graph is declared |
+|---|---|
+| first | `CREATE PROPERTY GRAPH` over SQL tables without foreign keys. HumemDB removed that statement after 0.11.0 ([#1333](https://github.com/humemai/humemdb/issues/1333)); every gate run up to 0.7.0 used this version |
+| second (2027-01-01, [#1345](https://github.com/humemai/humemdb/issues/1345)) | `CREATE NODE TABLE` for each label; a join table with two foreign keys for a relationship without properties; `CREATE REL TABLE` for one with properties ([tables as a graph](../../docs/mapping.md)) |
+
+The questions, the expected results, the data, and the reference Cypher are unchanged. What changed:
+
+- Two SQL tables have the name of their label, since a label is the table's name: `user_account` is `User`, and `history_entry` is `HistoryEntry`. The others differ from their label or type in case only, which SQL ignores.
+- Foreign keys are enforced, so a reply must delete a relationship before its nodes, or defer the check. The reference SQL of K23, C24, and M23 now starts with `PRAGMA defer_foreign_keys = ON`. Nothing else in the reference statements changed but the two table names.
+- `fact` and `relates_to` have the column `humemdb_id`, which HumemDB adds, and the key they had is now `UNIQUE`.
+- The schema text of the prompt says all of this, so every prompt differs. The documentation pin (`docs_pin.json`) is unchanged and predates these statements: the next gate run sets a new one, as every gate run does.
 
 ## Files
 
 | file | what it holds |
 |---|---|
-| `schema.json`, `fixtures.json` | four mapped schemas (SQL tables and the property graph over them) and their data |
+| `schema.json`, `fixtures.json` | four schemas (SQL tables and the graph over them) and their data |
 | `tasks.jsonl` | `id`, `schema`, `op`, `task`: with the schema and the documentation, all a prompt may use |
 | `answers.jsonl` | expected rows or change, reference SQL and Cypher, ability, search kind, and the source each task is modelled on |
 | `docs_pin.json` | the commit and the documentation pages that go into every prompt |
@@ -126,17 +142,15 @@ The reference SQL and Cypher of the 100 tasks, run through the wheel of `main` b
 | statements | give a result | right | what the others stop on |
 |---|---:|---:|---|
 | SQL | 100 of 100 | 100 of 100 | nothing |
-| Cypher on main with #304 (505d01e) | 100 of 100 | 100 of 100 | nothing |
+| Cypher | 100 of 100 | 100 of 100 | nothing |
 <!-- reference-table:end -->
 
 ## Scoring
 
-`run_humemdb.py` runs on HumemDB 0.11.0 and no later release. The frozen task set gives labels other names than its tables and types its datetime columns, which the runner does with a statement that 0.12.0 removes ([#1333](https://github.com/humemai/humemdb/issues/1333)).
-
 ```
 uv run --no-project python prompt.py --out prompts.jsonl
 # write statements.jsonl as above, then:
-uv run --no-project --with humemdb==0.11.0 python run_humemdb.py --statements statements.jsonl --out results.humemdb.jsonl
+uv run --no-project --with <humemdb wheel> python run_humemdb.py --statements statements.jsonl --out results.humemdb.jsonl
 NEO4J_PASSWORD=... uv run --no-project --with neo4j==6.4.1 python run_neo4j.py --statements statements.jsonl --out results.neo4j.jsonl
 uv run --no-project python score.py --statements statements.jsonl --humemdb results.humemdb.jsonl \
   --neo4j results.neo4j.jsonl --out score.json --md score.md
@@ -167,8 +181,8 @@ Comparison: columns by position (names are ignored), rows in order only where th
 
 | part | how |
 |---|---|
-| tables and data | as the prompt lists them: `id TEXT PRIMARY KEY`, vectors as BLOBs, no foreign keys |
-| mapping | declared at `connect()`: every node table with its label and property types (`datetime`, and `json` for a vector), and every relationship table with its type, its ends, and its property types. A relationship table has a unique key, as a schema written by hand would: `PRIMARY KEY (src, dst)`, with `relation` added for `relates_to`, and `PRIMARY KEY (id)` for `fact`. The mapping names the same key (`common.relationship_key`), so `MERGE`, `DELETE`, and `DETACH DELETE` work on these tables ([#293](https://github.com/humemai/humemdb/issues/293)). The schema text of the prompt shows the key |
+| tables and data | as the prompt lists them. Each node table is declared with `CREATE NODE TABLE` (`id STRING` as its key, `TIMESTAMPTZ` for a datetime, `BLOB` for a vector), and the data is loaded with SQL |
+| relationships | a table without properties is `CREATE TABLE` with `src` and `dst` as foreign keys and `PRIMARY KEY (src, dst)`, from which HumemDB infers the type. `fact` and `relates_to` are declared with `CREATE REL TABLE` and get a unique index on the key that the prompt shows (`common.relationship_key`) |
 | datetime checks | the index that HumemDB asks for before it compares a datetime column ([Dates and datetimes](../../docs/dates.md)), created in advance for every such property |
 | search indexes | HumemDB's `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` |
 
@@ -191,7 +205,7 @@ A change to the runner changes the set digest but no prompt, and a report after 
 - Small hand-written data (tens of rows) and 4-dimensional vectors. Nothing about scale, speed, ranking quality, or extracting memories from text.
 - The tasks name relations, ids, columns, and times. A real agent starts from vaguer words, so a score here is likely higher than in use.
 - Writes give every id and time, so generated ids and the current time are not tested. No task creates a new label, relationship type, or property.
-- Every relationship is its own table. No relationship is a foreign key column.
+- Every relationship is its own table. No relationship is a foreign key column of a node table.
 - No task depends on full-text ranking, since SQLite and Neo4j score text differently.
 - Abstention is only a shape here (a zero or null beside a real value), because an empty answer would also pass with a wrong name.
 - The tasks and reference statements were written by a Claude model, and the model of the protocol is also Claude.

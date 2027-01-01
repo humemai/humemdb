@@ -113,7 +113,7 @@
   "about": "A conversation memory: users, their sessions, and the messages in each session.",
   "nodes": {
    "User": {
-    "table": "user_account",
+    "table": "User",
     "columns": {
      "id": "text",
      "name": "text"
@@ -188,7 +188,7 @@
     }
    },
    "HistoryEntry": {
-    "table": "history_entry",
+    "table": "HistoryEntry",
     "columns": {
      "id": "text",
      "action": "text",

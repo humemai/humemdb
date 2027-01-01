@@ -1279,6 +1279,7 @@ impl Renderer {
             SqlFn::CheckedDiv => named(functions::DIV),
             SqlFn::NumberOnly => named(functions::NUMBER_ONLY),
             SqlFn::TypeFail => named(functions::TYPE_FAIL),
+            SqlFn::MapOnly => named(functions::MAP_ONLY),
             SqlFn::TextLength => named(functions::TEXT_LENGTH),
             SqlFn::ToInteger => named(functions::TO_INTEGER),
             SqlFn::ToFloat => named(functions::TO_FLOAT),

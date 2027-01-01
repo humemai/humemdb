@@ -1005,7 +1005,6 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
     };
     let entry = |es: &[(String, Expr)]| {
         es.iter()
-            .rev()
             .find(|(k, _)| k == key)
             .map(|(_, x)| type_of(m, vars, x))
     };
@@ -1020,7 +1019,6 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
             // values out: the JSON list may erase a date inside them.
             if let Some((Expr::Map(es), xs)) = literal_list_end(base)
                 && es.iter().all(|(_, v)| is_literal(v))
-                && es.iter().filter(|(k, _)| k == key).count() <= 1
                 && xs.iter().any(|x| type_of(m, vars, x).is_temporal())
             {
                 entry(es).unwrap_or(Type::Null)
@@ -4676,7 +4674,7 @@ impl Resolver<'_> {
                 for (k, v) in entries {
                     out.push((k.text.clone(), self.expr(v, agg)?));
                 }
-                Expr::Map(out)
+                Expr::Map(self.last_of_each_key(out, e.span)?)
             }
             K::Parameter(name) => {
                 self.params.insert(name.clone());
@@ -5007,9 +5005,34 @@ impl Resolver<'_> {
                         }
                     }
                 }
-                Expr::MapProjection(v, all, entries)
+                Expr::MapProjection(v, all, self.last_of_each_key(entries, e.span)?)
             }
         })
+    }
+
+    /// A key that a map writes twice has its last value, as in Neo4j (#1310). SQLite would read
+    /// the first, so the earlier entries are left out. One that holds an aggregate still makes
+    /// the projection aggregate in Neo4j, which leaving it out would not, so that is refused.
+    fn last_of_each_key(
+        &self,
+        entries: Vec<(String, Expr)>,
+        span: Span,
+    ) -> Result<Vec<(String, Expr)>, Error> {
+        let mut seen = BTreeSet::new();
+        let mut kept = Vec::new();
+        for (key, x) in entries.into_iter().rev() {
+            if seen.insert(key.clone()) {
+                kept.push((key, x));
+            } else if has_aggregate(&x) {
+                return Err(self.refuse(
+                    "read.map_list",
+                    span,
+                    "write each key of a map once where an entry aggregates",
+                ));
+            }
+        }
+        kept.reverse();
+        Ok(kept)
     }
 
     /// `AND`, `OR`, `XOR`, and `NOT` take booleans: an operand whose type is known to be another
@@ -5460,12 +5483,7 @@ impl Resolver<'_> {
             Expr::Map(entries) => {
                 let mut known = BTreeMap::new();
                 for (key, x) in entries {
-                    let entry = self.entry(x);
-                    // of a repeated key SQL reads the first value and Cypher means the last, so
-                    // nothing is told of it: it is read as it is
-                    if known.insert(key.clone(), entry).is_some() {
-                        known.insert(key.clone(), plain((false, true)));
-                    }
+                    known.insert(key.clone(), self.entry(x));
                 }
                 Entry {
                     dated: (false, true),
@@ -5531,11 +5549,7 @@ impl Resolver<'_> {
                 let parts = args.iter().map(read).collect::<Option<_>>()?;
                 Some(Expr::Call(Func::Coalesce, parts))
             }
-            // (of a repeated key, the binding would take the last value and SQL reads the first)
-            Expr::Map(entries)
-                if entries.iter().all(|(_, x)| is_literal(x))
-                    && entries.iter().filter(|(k, _)| k == key).count() <= 1 =>
-            {
+            Expr::Map(entries) if entries.iter().all(|(_, x)| is_literal(x)) => {
                 Some(Expr::Field(Box::new(e.clone()), key.into()))
             }
             _ => None,

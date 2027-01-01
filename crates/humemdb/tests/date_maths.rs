@@ -902,17 +902,15 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
     // a map under another repeated key is still followed
     let q = "MATCH (e:E {n: 1}) RETURN {d: coalesce(e.day, e.at), x: 1, x: 2}.d.day";
     assert_eq!(column(&db, q, &[]), "28", "{q}");
-    // of a repeated key nothing is told, so the value that SQL reads is read as it is
+    // a repeated key has its last value (#1310)
     let q = "MATCH (e:E {n: 1}) WITH {d: {year: 7}, d: coalesce(e.day, e.at)} AS m RETURN m.d.year";
-    assert_eq!(column(&db, q, &[]), "7", "{q}");
+    assert_eq!(column(&db, q, &[]), "2026", "{q}");
     // a list of dates is no date
     let q = "RETURN coalesce([date('2026-01-01')], {year: 1}).year";
     let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
     assert!(err.contains("every row"), "{err}");
-    // a repeated key, whose first value SQL would read, is not read this way
-    let q = "MATCH (e:E) RETURN coalesce(e.day, {year: 1, year: 2}).year";
-    let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
-    assert!(err.contains("every row"), "{err}");
+    let q = "MATCH (e:E) RETURN coalesce(e.day, {year: 1, year: 2}).year ORDER BY e.n";
+    assert_eq!(column(&db, q, &[]), "2026 2026 2 2 2", "{q}");
     // no value is left out of an aggregation
     let q = "MATCH (e:E) RETURN coalesce(max(e.day), {year: 1}).year";
     assert_eq!(column(&db, q, &[]), "2026", "{q}");

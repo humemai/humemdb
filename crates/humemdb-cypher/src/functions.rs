@@ -247,6 +247,9 @@ pub const TEXT_NON_FINITE_FIX: &str = "test for the string in Cypher or in the h
 /// Raises Neo4j's `TypeError` with the message it is given: the branch of a value that carries its
 /// JSON type and is not of the type its operator takes (#821).
 pub const TYPE_FAIL: &str = "humemdb_type_fail";
+/// The JSON text of a value that a key is read from: a map or null, else Neo4j's `TypeError`. The
+/// second argument is the key.
+pub const MAP_ONLY: &str = "humemdb_map_only";
 
 /// Refuses, with the fix it is given, a value that SQLite cannot convert as Cypher does (#821).
 pub const REFUSE_SCALAR: &str = "humemdb_refuse_scalar";
@@ -708,6 +711,29 @@ pub const FUNCTIONS: &[Function] = &[
         call: |a| match a[0] {
             Arg::Text(m) => Err(type_error(m)),
             _ => Err(type_error("a value of the wrong type")),
+        },
+    },
+    Function {
+        name: MAP_ONLY,
+        arity: 2,
+        call: |a| match (a[0], a[1]) {
+            (Arg::Null | Arg::Text("null"), _) => Ok(Out::Null),
+            (Arg::Text(json), _) if json.starts_with('{') => Ok(Out::Text(json.into())),
+            (value, Arg::Text(key)) => {
+                let found = match value {
+                    Arg::Text(t) if t.starts_with('"') => "String",
+                    Arg::Text(t) if t.starts_with('[') => "List",
+                    Arg::Text("true" | "false") => "Boolean",
+                    Arg::Text(t) if t.contains(['.', 'e', 'E']) => "Float",
+                    _ => "Integer",
+                };
+                Err(type_error(&format!(
+                    "InvalidArgumentType: property `{key}` of a {found}"
+                )))
+            }
+            _ => Err(type_error(
+                "InvalidArgumentType: a key of a value that is no map",
+            )),
         },
     },
     Function {

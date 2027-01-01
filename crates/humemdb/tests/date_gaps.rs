@@ -74,11 +74,10 @@ fn a_computed_duration_unit_keeps_the_index_range() {
 }
 
 #[test]
-fn a_repeated_map_key_does_not_resolve_an_ambiguous_date_part() {
+fn a_repeated_map_key_is_read_as_its_last_entry() {
     let db = events();
-    let query = "MATCH (e:Event) RETURN head([{year: 1, year: 2}, e.at]).year";
-    let error = db.cypher(query, &[]).unwrap_err().to_string();
-    assert!(error.contains("every row"), "{query}: {error}");
+    let query = "MATCH (e:Event) RETURN head([{year: 1, year: 2}, e.at]).year LIMIT 1";
+    assert_eq!(rows(&db, query), [[Value::Integer(2)]]);
 }
 
 #[test]

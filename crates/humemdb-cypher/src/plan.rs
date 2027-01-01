@@ -550,6 +550,8 @@ pub enum SqlFn {
     /// A text column that holds a JSON object or null: it is the value, else the statement fails
     /// with the message of the second argument.
     JsonObjectText,
+    /// `functions::MAP_ONLY`.
+    MapOnly,
     /// `functions::TYPE_FAIL` and `functions::REFUSE_SCALAR`.
     TypeFail,
     RefuseScalar,
@@ -5459,13 +5461,28 @@ impl Planner<'_> {
     }
 
     /// [`Planner::container`] of the base that `path` reads from: a key of a text column also
-    /// checks that the column holds an object. A position (`list[0]`) does not.
+    /// checks that the column holds an object, and a key of a value that was itself read out of a
+    /// map or a list checks that it is a map (#1310). A position (`list[0]`) does not.
     fn entry_base(&mut self, path: &str, base: &Expr) -> Result<SExpr, Error> {
         if path.starts_with("$.")
             && let Expr::Prop(v, name) = base
             && self.is_text_column(base)
         {
             return self.json_text(*v, name, base);
+        }
+        if let Some(key) = path.strip_prefix("$.\"").and_then(|k| k.strip_suffix('"'))
+            && matches!(
+                base,
+                Expr::Field(..) | Expr::Index(..) | Expr::Call(Func::Head | Func::Last, _)
+            )
+            && matches!(self.b.type_of(self.m, base), Type::Any | Type::Json)
+            && let Some((inner, at)) = self.entry_path(base)?
+        {
+            // `->` keeps the JSON type of the base, and names the base once at every level
+            let b = self.entry_base(&at, inner)?;
+            let json = SExpr::Call(SqlFn::JsonSub, vec![b, SExpr::Str(at)]);
+            let key = key.replace("\\\"", "\"").replace("\\\\", "\\");
+            return Ok(SExpr::Call(SqlFn::MapOnly, vec![json, SExpr::Str(key)]));
         }
         self.container(base)
     }
@@ -7473,6 +7490,9 @@ impl Planner<'_> {
                             )],
                         ))),
                     }
+                } else if self.b.type_of(self.m, &args[0]) == Type::Any {
+                    // such as what min() picks from a mixed list: it may be a text
+                    SExpr::Call(text, vec![v])
                 } else {
                     SExpr::Call(cast, vec![v])
                 }

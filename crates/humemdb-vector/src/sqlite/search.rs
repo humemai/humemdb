@@ -460,13 +460,12 @@ fn candidates(
         return Ok(None);
     }
     let v = prepare(query.to_vec(), meta.cosine());
-    // one place more than is looked at, since the start point takes one and is no answer
     let list = list_length(
         session.tuning.search_list_size,
         k,
         session.tuning.oversampling,
-    );
-    let list = list.min(len).saturating_add(1);
+    )
+    .min(len);
     // the graph has these as they were, or not at all: it is asked for others
     written.extend(waiting);
     let asked: Vec<i64>;
@@ -493,7 +492,13 @@ fn candidates(
             drop(base);
             found
         }
-        _ => graph::search(base, changes, &coder, &v, list, of),
+        // the walk has one place more, since the start point takes one and is no answer
+        _ => {
+            graph::search(base, changes, &coder, &v, list.saturating_add(1), of).map(|mut found| {
+                found.truncate(list);
+                found
+            })
+        }
     };
     match found {
         Ok(found) => {
@@ -704,12 +709,12 @@ mod tests {
                 (&long, &of_long, 600),
                 (&unset, &of_unset, 200),
             ] {
-                // the walk, which may give back the start point's place too
+                // the walk, which keeps the start point's place to itself
                 let n = found(conn, session, None);
-                assert!((length..=length + 1).contains(&n), "{n} of {length}");
+                assert_eq!(n, length);
                 // the walk with a filter
                 let n = found(conn, session, Some(&allowed));
-                assert!(n <= length + 1 && n >= 10, "{n} of {length}");
+                assert!(n <= length && n >= 10, "{n} of {length}");
                 // the comparison of the codes of the allowed rows
                 let n = found(conn, session, Some(&few));
                 assert!(n >= length.min(90) && n < 90.min(length) + 10, "{n}");

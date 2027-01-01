@@ -1349,7 +1349,7 @@ codes.close()
 
 - **Stored once.** The stored bytes are the vector. An index build, a rebuild, and a copy of the file leave them as they are, and a vector that is read back and written again is stored as the same bytes. A conversion from one of these types to another rounds again.
 - **Search.** The query can be float32, and is not rounded: `ORDER BY vector_distance(v, ?, 'cosine')` compares it with the numbers that the column holds. The index makes its own codes from those numbers, as `quantization_bits` says. The operator classes are `sq8vec_cosine_ops`, `sq8vec_l2_ops`, and the same for `sq4vec` and `sq2vec`.
-- **Cypher** writes a list into a column that has a vector index of the type, and rounds it. In `n.v = $list` and `IN`, the list is rounded the same way, where every table that `n` can match has one type.
+- **Cypher** writes a list into a column that has a vector index of the type, and rounds it. In `n.v = $list`, `IN`, and `CASE`, the list is rounded the same way, by the column of each row.
 - **Import.** JSON and CSV arrays, and Arrow lists of `float32`, are rounded to the type of the column.
 - **1 bit** is [`bitvec`](#int8-uint8-and-bit-vectors): `vector_bit` takes 0 and 1, which you choose.
 - **Older versions** cannot write such a column or read such an index.

@@ -36,6 +36,17 @@ pub const FORMS: &str = "a vector blob is 4 bytes for each number (float32), 2 b
 /// The bytes of the smallest and the largest number of an `sq8`, `sq4`, or `sq2` vector.
 const RANGE: usize = 8;
 
+/// Whether the payload of `sq8`, `sq4`, or `sq2` is some codes and then a range: two finite numbers, the smaller first. With
+/// any other, what is read back would not be stored as the same bytes.
+fn has_range(payload: &[u8]) -> bool {
+    let Some((codes, [a, b, c, d, e, f, g, h])) = payload.split_last_chunk::<RANGE>() else {
+        return false;
+    };
+    let low = f32::from_le_bytes([*a, *b, *c, *d]);
+    let high = f32::from_le_bytes([*e, *f, *g, *h]);
+    !codes.is_empty() && low.is_finite() && high.is_finite() && low <= high
+}
+
 /// The largest dimension accepted by a vector index.
 pub const MAX_VECTOR_DIMENSIONS: usize = 4096;
 
@@ -245,7 +256,7 @@ impl VectorType {
             _ => None,
         }
         // codes come with their range, and at least one byte of them
-        .filter(|t| t.code_bits().is_none() || t.payload(b).len() > RANGE)
+        .filter(|t| t.code_bits().is_none() || has_range(t.payload(b)))
     }
 
     /// The SQL condition that the blob `column` is a vector of this type, of `n` numbers where that is known: what [`VectorType::of`]
@@ -761,5 +772,15 @@ mod tests {
         assert_eq!(declaration("sq2vec(6)"), None);
         // a range and no codes is no vector
         assert_eq!(VectorType::of(&[0, 0, 0, 0, 0, 0, 0, 0, 12]), None);
+        // nor are codes with a range that is none, whatever numbers they would read as
+        for (low, high) in [
+            (f32::NAN, 1.0),
+            (0.0, f32::INFINITY),
+            (f32::NEG_INFINITY, 0.0),
+            (1.0, 0.0),
+        ] {
+            let blob = [vec![0xff, 0xff], range(low, high), vec![12]].concat();
+            assert_eq!(VectorType::of(&blob), None, "{low} {high}");
+        }
     }
 }

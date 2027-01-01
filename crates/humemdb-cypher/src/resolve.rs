@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use crate::functions::{ROUNDINGS, rounding};
 use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchIndex, SearchKind, ValueType};
 use crate::syntax::{self, Span, ast};
 use crate::temporal::Form;
@@ -861,25 +862,15 @@ fn vector_read(vars: &[Var], m: &Mapping, e: &Expr) -> Option<VectorRead> {
     match e {
         Expr::Prop(v, name) => {
             let every = |test: &dyn Fn(&str, &str) -> bool| every_column(vars, m, *v, name, test);
-            let stored = |table: &str, column: &str| {
+            let rounded = |table: &str, column: &str| {
                 m.packed(table, column)
-                    .map_or(VectorType::Float32, |p| p.vector_type)
+                    .map_or(VectorType::Float32, |p| rounding(p.vector_type))
             };
-            let float16 = |table: &str, column: &str| stored(table, column) == VectorType::Float16;
             every(&|table, column| m.is_vector(table, column)).then(|| {
-                // a list is rounded to codes only where every column has the same
-                let codes = [VectorType::Sq8, VectorType::Sq4, VectorType::Sq2]
+                ROUNDINGS
                     .into_iter()
-                    .find(|t| every(&|table, column| stored(table, column) == *t));
-                if let Some(t) = codes {
-                    VectorRead::Fixed(t)
-                } else if every(&float16) {
-                    VectorRead::Fixed(VectorType::Float16)
-                } else if every(&|table, column| !float16(table, column)) {
-                    VectorRead::Fixed(VectorType::Float32)
-                } else {
-                    VectorRead::Mixed
-                }
+                    .find(|t| every(&|table, column| rounded(table, column) == *t))
+                    .map_or(VectorRead::Mixed, VectorRead::Fixed)
             })
         }
         Expr::Var(v) => vars[*v].vector.map(VectorRead::Fixed),

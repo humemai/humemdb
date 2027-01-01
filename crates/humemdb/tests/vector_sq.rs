@@ -171,6 +171,43 @@ fn cypher_writes_lists_and_compares_them_as_the_column_stores_them() {
 }
 
 #[test]
+fn a_list_is_rounded_by_the_row_where_a_pattern_matches_columns_of_several_types() {
+    for t in TYPES {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE A(id INTEGER PRIMARY KEY, v {t}vec(4)); CREATE TABLE B(id INTEGER PRIMARY KEY, v vector(4))"
+        ))
+        .unwrap();
+        db.execute_batch("CREATE VECTOR INDEX a_v ON A(v); CREATE VECTOR INDEX b_v ON B(v)")
+            .unwrap();
+        let list = Value::List([0.0, 0.2, 0.7, 1.0].map(Value::Real).to_vec());
+        db.execute(
+            &format!("INSERT INTO A VALUES (1, vector_{t}('[0,0.2,0.7,1]'))"),
+            &[],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO B VALUES (2, vector_from_json('[0,0.2,0.7,1]'))",
+            &[],
+        )
+        .unwrap();
+        for query in [
+            "MATCH (n:A|B) WHERE n.v = $v RETURN n.id ORDER BY n.id",
+            "MATCH (n:A|B) WHERE n.v IN [$v] RETURN n.id ORDER BY n.id",
+            "MATCH (n:A|B) WHERE CASE n.v WHEN $v THEN true ELSE false END RETURN n.id ORDER BY n.id",
+            "MATCH (n:A|B) WITH n.v AS v, n.id AS id WHERE v = $v RETURN id ORDER BY id",
+        ] {
+            let found = db.cypher(query, &[("v", list.clone())]).unwrap();
+            assert_eq!(
+                found.to_values(),
+                [[Value::from(1)], [Value::from(2)]],
+                "{t} {query}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_index_of_another_type_says_how_to_convert() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, v BLOB)")

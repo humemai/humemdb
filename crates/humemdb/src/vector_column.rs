@@ -95,12 +95,13 @@ fn valid(ctx: &Context<'_>) -> Result<bool> {
             .iter()
             .all(|x| f32::from_le_bytes(*x).is_finite()),
         VectorType::Float16 => bytes.as_chunks::<2>().0.iter().all(|x| x[1] & 0x7c != 0x7c),
-        // the length and the tail say all there is
-        VectorType::Int8 | VectorType::Uint8 | VectorType::Bit => true,
-        // a range that is none would read as numbers that are not finite, or out of order
-        VectorType::Sq8 | VectorType::Sq4 | VectorType::Sq2 => {
-            form::decode(bytes).is_some_and(|v| v.iter().all(|x| x.is_finite()))
-        }
+        // the length and the tail say all there is, and of codes `VectorType::of` has seen the range
+        VectorType::Int8
+        | VectorType::Uint8
+        | VectorType::Bit
+        | VectorType::Sq8
+        | VectorType::Sq4
+        | VectorType::Sq2 => true,
     })
 }
 

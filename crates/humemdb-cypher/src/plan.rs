@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::functions::{ROUNDINGS, rounding};
 use crate::mapping::{
     Collation, End, Mapping, Packed, RelationshipOrigin, SearchIndex, SearchKind, Similarity,
     ValueType,
@@ -543,7 +544,7 @@ pub enum SqlFn {
     VectorList(VectorType),
     /// A list beside a vector whose precision varies by row.
     VectorListMixed,
-    /// Minimum half-precision flag over the keys of an unwound collect().
+    /// The smallest number of `ROUNDINGS` over the keys of an unwound collect().
     PartitionPrecision,
     /// A list as the blob a vector column stores, checked (`functions::VECTOR_BLOB`).
     VectorBlob(VectorType),
@@ -1601,7 +1602,7 @@ fn json_strings(items: &[String]) -> String {
 /// The hidden column of a value that a `WITH` made from a key of a JSON column: its `json_type`,
 /// carried beside it, so that a later clause tells true from 1 as the `RETURN` of the key does.
 const OPEN_JSON_TYPE: &str = "\0jtype";
-const VECTOR_HALF: &str = "\0half";
+const VECTOR_ROUNDING: &str = "\0rounding";
 /// The columns of one variable in the current relation.
 #[derive(Debug, Clone)]
 struct Layout {
@@ -1847,12 +1848,12 @@ enum Precision {
     PerRow(SExpr),
 }
 
-/// Where equal vectors of both types form a group, keep the finer precision.
-fn first_precision(half: SExpr) -> SExpr {
+/// Where equal vectors of several types form a group, keep the smallest of `ROUNDINGS`, which is float32 where there is one.
+fn first_precision(number: SExpr) -> SExpr {
     SExpr::Agg {
         func: SqlAgg::Min,
         distinct: false,
-        arg: Some(Box::new(half)),
+        arg: Some(Box::new(number)),
         filter: None,
     }
 }
@@ -3336,7 +3337,7 @@ impl Planner<'_> {
                 .map(|(n, _)| n)
                 .chain(
                     self.mixed_vectors(v)
-                        .map(|name| format!("{VECTOR_HALF}{name}")),
+                        .map(|name| format!("{VECTOR_ROUNDING}{name}")),
                 )
                 .collect();
             let (id, label) = (self.name("c"), self.name("c"));
@@ -4119,12 +4120,16 @@ impl Planner<'_> {
     ) -> Vec<(String, SExpr)> {
         self.mixed_vectors(v)
             .map(|name| {
-                let half = properties
+                let t = properties
                     .iter()
                     .find(|p| p.name == name)
                     .and_then(|p| self.m.packed(table, &p.column))
-                    .is_some_and(|p| p.vector_type == VectorType::Float16);
-                (format!("{VECTOR_HALF}{name}"), SExpr::Bool(half))
+                    .map_or(VectorType::Float32, |p| rounding(p.vector_type));
+                let number = ROUNDINGS.iter().position(|r| *r == t).unwrap_or_default();
+                (
+                    format!("{VECTOR_ROUNDING}{name}"),
+                    SExpr::Int(number as i64),
+                )
             })
             .collect()
     }
@@ -4772,10 +4777,10 @@ impl Planner<'_> {
         let mut flags = Vec::new();
         if p.aggregating || p.distinct && p.unwound_entity.is_none() {
             for it in &p.items {
-                if let Some(Precision::PerRow(half)) = self.row_precision(&it.expr)?
-                    && !flags.contains(&half)
+                if let Some(Precision::PerRow(number)) = self.row_precision(&it.expr)?
+                    && !flags.contains(&number)
                 {
-                    flags.push(half);
+                    flags.push(number);
                 }
             }
         }
@@ -4800,12 +4805,12 @@ impl Planner<'_> {
                 items: Vec::new(),
                 flags: Vec::new(),
             };
-            for half in flags {
+            for number in flags {
                 let name = self.name("h");
                 group
                     .items
-                    .push((first_precision(half.clone()), name.clone()));
-                group.flags.push((half, col(&group.alias, &name)));
+                    .push((first_precision(number.clone()), name.clone()));
+                group.flags.push((number, col(&group.alias, &name)));
             }
             self.group_bindings = Some(group);
         }
@@ -4942,13 +4947,13 @@ impl Planner<'_> {
                     }
                     let mut lay = Layout::value(SExpr::Out(name));
                     lay.props.extend(carried);
-                    if let Some(Precision::PerRow(half)) = self.precision(&it.expr)? {
+                    if let Some(Precision::PerRow(number)) = self.precision(&it.expr)? {
                         let n = self.name("h");
                         if p.unwound_entity.is_some() {
                             partition_flags.push(items.len());
                         }
-                        items.push((half, n.clone()));
-                        lay.props.push((VECTOR_HALF.to_owned(), SExpr::Out(n)));
+                        items.push((number, n.clone()));
+                        lay.props.push((VECTOR_ROUNDING.to_owned(), SExpr::Out(n)));
                     }
                     outs.push((it.var, lay));
                 }
@@ -5419,8 +5424,8 @@ impl Planner<'_> {
             Some(Precision::Fixed(t)) if !string && !self.is_vector_prop(e) => {
                 SExpr::Call(SqlFn::VectorList(*t), vec![x])
             }
-            Some(Precision::PerRow(half)) if !string && !self.is_vector_prop(e) => {
-                SExpr::Call(SqlFn::VectorListMixed, vec![x, half.clone()])
+            Some(Precision::PerRow(number)) if !string && !self.is_vector_prop(e) => {
+                SExpr::Call(SqlFn::VectorListMixed, vec![x, number.clone()])
             }
             _ => x,
         }
@@ -5429,10 +5434,10 @@ impl Planner<'_> {
     fn precision(&self, e: &Expr) -> Result<Option<Precision>, Error> {
         let mut precision = self.row_precision(e)?;
         if let Some(group) = &self.group_bindings
-            && let Some(Precision::PerRow(half)) = &mut precision
-            && let Some((_, grouped)) = group.flags.iter().find(|(raw, _)| raw == half)
+            && let Some(Precision::PerRow(number)) = &mut precision
+            && let Some((_, grouped)) = group.flags.iter().find(|(raw, _)| raw == number)
         {
-            *half = grouped.clone();
+            *number = grouped.clone();
         }
         Ok(precision)
     }
@@ -5444,7 +5449,7 @@ impl Planner<'_> {
                 .layout(*v)?
                 .props
                 .iter()
-                .find(|(n, _)| n == VECTOR_HALF)
+                .find(|(n, _)| n == VECTOR_ROUNDING)
         {
             return Ok(Some(Precision::PerRow(half.clone())));
         }
@@ -5453,7 +5458,7 @@ impl Planner<'_> {
             Some(VectorRead::Fixed(t)) => Some(Precision::Fixed(t)),
             Some(VectorRead::Mixed) => {
                 let (v, name) = match e {
-                    Expr::Prop(v, name) => (*v, format!("{VECTOR_HALF}{name}")),
+                    Expr::Prop(v, name) => (*v, format!("{VECTOR_ROUNDING}{name}")),
                     _ => unreachable!("only a vector property has mixed precision"),
                 };
                 let flag = self

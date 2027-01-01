@@ -303,3 +303,22 @@ fn a_column_that_needs_a_unique_constraint_is_not_told_to_be_indexed_as_well() {
         "{left:?}"
     );
 }
+
+#[test]
+fn a_wrong_label_does_not_report_the_properties_of_the_variable() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT)")
+        .unwrap();
+    let told = |query: &str| db.cypher(query, &[]).unwrap().notices;
+    let label = "the label persons is not in the mapping";
+    assert_eq!(told("MATCH (x:persons) RETURN x.name"), [label]);
+    assert_eq!(
+        told("MATCH (x:persons) WHERE x.name = 'a' RETURN x"),
+        [label]
+    );
+    // a property that no node table has is still reported
+    assert_eq!(
+        told("MATCH (x:persons) RETURN x.nope"),
+        [label, "the property nope of x is not in the mapping"]
+    );
+}

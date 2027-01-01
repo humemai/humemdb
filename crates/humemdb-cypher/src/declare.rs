@@ -16,11 +16,14 @@ struct Written<'a> {
     name: &'a str,
     is_type: bool,
     properties: Vec<(&'a str, &'static str)>,
-    /// The node patterns that make a row, and the values of `id` that they give.
-    nodes: usize,
+    /// For each node pattern that makes a row, the properties that give the row a value, and the
+    /// values of `id` of all of them.
+    rows: Vec<Vec<&'a str>>,
     ids: Vec<String>,
     /// The property names of a `MERGE` of one node.
     merged: Option<Vec<&'a str>>,
+    /// The property names that a `SET` changes.
+    sets: Vec<&'a str>,
     /// The labels at the start and the end of a relationship.
     ends: Option<(&'a str, &'a str)>,
 }
@@ -31,7 +34,7 @@ struct Walk<'a> {
     /// Variables of one label or one type: the name, and whether it is a type.
     variables: Vec<(&'a str, &'a str, bool)>,
     matched: bool,
-    /// The variables that `CREATE` or `MERGE` bound.
+    /// The variables that `CREATE` bound.
     made: Vec<&'a str>,
 }
 
@@ -118,6 +121,10 @@ impl<'a> Walk<'a> {
         {
             return Err(None);
         }
+        // a `MERGE` writes one relationship at most
+        if merge && path.steps.len() > 1 {
+            return Err(None);
+        }
         // the nodes of a `MERGE` of a relationship are bound before it
         let bound = merge && !path.steps.is_empty();
         for n in nodes() {
@@ -138,7 +145,16 @@ impl<'a> Walk<'a> {
                 Some(ast::Properties::Parameter(_)) => return Err(None),
             };
             let w = self.entry(&label.text, false);
-            w.nodes += 1;
+            if repeats(entries) {
+                return Err(None);
+            }
+            w.rows.push(
+                entries
+                    .iter()
+                    .filter(|(_, v)| v.kind != ast::ExprKind::Null)
+                    .map(|(k, _)| k.text.as_str())
+                    .collect(),
+            );
             if merge {
                 if w.merged.is_some() || entries.is_empty() {
                     return Err(None);
@@ -150,6 +166,12 @@ impl<'a> Walk<'a> {
                     match &value.kind {
                         ast::ExprKind::Integer(i) => w.ids.push(format!("i{i}")),
                         ast::ExprKind::String(s) => w.ids.push(format!("s{s}")),
+                        ast::ExprKind::Unary(ast::UnaryOp::Negate, x) => match x.kind {
+                            ast::ExprKind::Integer(i) => {
+                                w.ids.push(format!("i{}", i.checked_neg().ok_or(None)?));
+                            }
+                            _ => return Err(None),
+                        },
                         _ => return Err(None),
                     }
                 }
@@ -158,7 +180,9 @@ impl<'a> Walk<'a> {
                 self.property(&label.text, false, &key.text, value)?;
             }
             self.bind(&n.variable, &n.labels, false);
-            self.made.extend(n.variable.iter().map(|v| v.text.as_str()));
+            if !merge {
+                self.made.extend(n.variable.iter().map(|v| v.text.as_str()));
+            }
         }
         let mut left = &path.start;
         for (r, right) in &path.steps {
@@ -179,6 +203,9 @@ impl<'a> Walk<'a> {
             match &r.properties {
                 None => {}
                 Some(ast::Properties::Map(entries)) => {
+                    if repeats(entries) {
+                        return Err(None);
+                    }
                     for (key, value) in entries {
                         self.property(&t.text, true, &key.text, value)?;
                     }
@@ -186,13 +213,16 @@ impl<'a> Walk<'a> {
                 Some(ast::Properties::Parameter(_)) => return Err(None),
             }
             self.bind(&r.variable, &r.types, true);
-            self.made.extend(r.variable.iter().map(|v| v.text.as_str()));
+            if !merge {
+                self.made.extend(r.variable.iter().map(|v| v.text.as_str()));
+            }
             left = right;
         }
         Ok(())
     }
 
-    fn set(&mut self, item: &'a ast::SetItem) -> Result<(), No> {
+    /// `updates` is false for `ON CREATE SET`, whose values are those of a new row.
+    fn set(&mut self, item: &'a ast::SetItem, updates: bool) -> Result<(), No> {
         let ast::SetItem::Property {
             variable,
             key,
@@ -203,9 +233,13 @@ impl<'a> Walk<'a> {
             return Err(None);
         };
         let (name, is_type) = self.variable(variable).ok_or(None)?;
-        // `id` may be the key, which a statement does not set
-        if key.text == "id" {
-            return Err(None);
+        if updates {
+            self.entry(name, is_type).sets.push(&key.text);
+        } else if !is_type
+            && value.kind != ast::ExprKind::Null
+            && let Some(row) = self.entry(name, is_type).rows.last_mut()
+        {
+            row.push(&key.text);
         }
         self.property(name, is_type, &key.text, value)
     }
@@ -232,11 +266,29 @@ impl<'a> Walk<'a> {
             }
             ast::Clause::Merge(m) => {
                 self.write(&m.pattern, true)?;
+                // `ON CREATE SET` and `ON MATCH SET` change only what the `MERGE` writes
+                let own = match m.pattern.steps.first() {
+                    Some((r, _)) => &r.variable,
+                    None => &m.pattern.start.variable,
+                };
+                let own = own.as_ref().map(|v| v.text.as_str());
+                if m.on_create.iter().chain(&m.on_match).any(|item| {
+                    let (ast::SetItem::Property { variable, .. }
+                    | ast::SetItem::Map { variable, .. }) = item;
+                    own != Some(variable.text.as_str())
+                }) {
+                    return Err(Some(
+                        "ON CREATE SET and ON MATCH SET change what their MERGE writes: write another change as a SET after the MERGE, where it should happen whether the MERGE matched or created".to_owned(),
+                    ));
+                }
                 if rewrites(m) {
                     return Err(None);
                 }
-                for item in m.on_create.iter().chain(&m.on_match) {
-                    self.set(item)?;
+                for item in &m.on_create {
+                    self.set(item, false)?;
+                }
+                for item in &m.on_match {
+                    self.set(item, true)?;
                 }
             }
             ast::Clause::Set(s) => {
@@ -246,7 +298,7 @@ impl<'a> Walk<'a> {
                     {
                         return Err(None);
                     }
-                    self.set(item)?;
+                    self.set(item, true)?;
                 }
             }
             ast::Clause::Return(_) => {}
@@ -254,6 +306,14 @@ impl<'a> Walk<'a> {
         }
         Ok(())
     }
+}
+
+/// Whether a map writes a property twice, which no write takes.
+fn repeats(entries: &[(ast::Name, ast::Expr)]) -> bool {
+    entries
+        .iter()
+        .enumerate()
+        .any(|(i, (k, _))| entries[..i].iter().any(|(x, _)| x.text == k.text))
 }
 
 /// The variable and the key that a `SET` item writes, where it writes one property.
@@ -303,7 +363,7 @@ fn literal(e: &ast::Expr, what: &str) -> Result<Option<&'static str>, No> {
         E::String(_) => "STRING",
         E::Bool(_) => "BOOL",
         E::Unary(ast::UnaryOp::Negate, x) => match x.kind {
-            E::Integer(_) => "INT64",
+            E::Integer(i) if i.checked_neg().is_some() => "INT64",
             E::Float(_) => "DOUBLE",
             _ => return Err(None),
         },
@@ -471,6 +531,9 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                 .collect();
             match sources.as_slice() {
                 [] => {
+                    if w.sets.iter().any(|k| k.eq_ignore_ascii_case("id")) {
+                        return Err(None);
+                    }
                     let (from, to) = w.ends.ok_or(None)?;
                     for label in [from, to] {
                         let same: Vec<_> = m
@@ -486,7 +549,7 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                             }
                             [] => all
                                 .iter()
-                                .any(|x| !x.is_type && x.name == label && x.nodes > 0),
+                                .any(|x| !x.is_type && x.name == label && !x.rows.is_empty()),
                             _ => false,
                         };
                         if !declared && known(m, label, false).is_none() {
@@ -507,9 +570,16 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                     ));
                 }
                 [r] => {
-                    let RelationshipOrigin::Table { table, .. } = &r.origin else {
+                    let RelationshipOrigin::Table { table, key } = &r.origin else {
                         return Err(None);
                     };
+                    // a `SET` needs a key of one column, and does not change it
+                    if !w.sets.is_empty()
+                        && (key.len() != 1
+                            || w.sets.iter().any(|k| k.eq_ignore_ascii_case(&key[0])))
+                    {
+                        return Err(None);
+                    }
                     let is = |label: &str, end: &str| {
                         m.sources_of(label)
                             .any(|i| m.nodes[i].table.eq_ignore_ascii_case(end))
@@ -529,7 +599,8 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
         let sources: Vec<usize> = m.sources_of(w.name).collect();
         let (names, has) = match sources.as_slice() {
             [] => {
-                if w.nodes == 0 {
+                // the table to declare is keyed by `id`, which a `SET` does not change
+                if w.rows.is_empty() || w.sets.iter().any(|k| k.eq_ignore_ascii_case("id")) {
                     return Err(None);
                 }
                 if w.ids.is_empty() {
@@ -545,7 +616,7 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                     let mut values = w.ids.clone();
                     values.sort_unstable();
                     values.dedup();
-                    if walk.matched || values.len() != w.nodes {
+                    if walk.matched || values.len() != w.rows.len() {
                         return Err(None);
                     }
                 }
@@ -561,7 +632,39 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                 if w.merged.is_some() && n.key.len() != 1 {
                     return Err(None);
                 }
+                // a `SET` needs a key of one column, and does not change it
+                let is_key = |name: &&str| {
+                    n.properties.iter().any(|p| {
+                        p.name == *name && n.key.iter().any(|k| k.eq_ignore_ascii_case(&p.column))
+                    })
+                };
+                if !w.sets.is_empty() && (n.key.len() != 1 || w.sets.iter().any(is_key)) {
+                    return Err(None);
+                }
                 alter(m, &n.table, &n.properties, w, &mut run)?;
+                // a new row gives each key column that the database does not fill
+                let filled = |key: &String| {
+                    m.tables.get(&n.table).is_some_and(|f| {
+                        f.rowid
+                            .as_ref()
+                            .is_some_and(|c| c.eq_ignore_ascii_case(key))
+                            || f.columns
+                                .iter()
+                                .any(|c| c.name.eq_ignore_ascii_case(key) && c.default.is_some())
+                    })
+                };
+                let given = |key: &String| {
+                    w.rows.iter().all(|row| {
+                        row.iter().any(|name| {
+                            n.properties
+                                .iter()
+                                .any(|p| p.name == *name && p.column.eq_ignore_ascii_case(key))
+                        })
+                    })
+                };
+                if !n.key.iter().all(|key| filled(key) || given(key)) {
+                    return Err(None);
+                }
                 let new_name = |k: &&str| !n.properties.iter().any(|p| p.name == *k);
                 let added = w
                     .merged
@@ -570,11 +673,19 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                 if added && !ours(m, &n.table) {
                     return Err(None);
                 }
-                // a `MERGE` on columns that exist needs a constraint that this does not judge
-                if !added && w.merged.as_ref().is_some_and(|names| *names != n.key) {
-                    return Err(None);
+                // a `MERGE` on columns that exist finds its node by the key or by a uniqueness
+                // constraint that the table has already
+                if !added && let Some(names) = &w.merged {
+                    let columns: Vec<String> = names
+                        .iter()
+                        .filter_map(|k| n.properties.iter().find(|p| p.name == *k))
+                        .map(|p| p.column.clone())
+                        .collect();
+                    if !unique(m, &n.table, &columns) {
+                        return Err(None);
+                    }
                 }
-                (w.merged.as_ref(), n.key.clone())
+                (w.merged.as_ref().filter(|_| added), n.key.clone())
             }
             _ => return Err(None),
         };
@@ -582,7 +693,7 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
         if let Some(names) = names
             && *names != has
         {
-            if w.nodes != 1 || !names.iter().all(|k| plain(k)) {
+            if w.rows.len() != 1 || !names.iter().all(|k| plain(k)) {
                 return Err(None);
             }
             let each: Vec<String> = names.iter().map(|k| format!("n.{k}")).collect();

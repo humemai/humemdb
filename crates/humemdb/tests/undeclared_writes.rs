@@ -382,6 +382,193 @@ fn a_merge_that_is_refused_whatever_is_declared() {
     );
 }
 
+#[test]
+fn a_label_that_two_node_tables_carry() {
+    let mut two = mapping("a", "P", "id");
+    two.nodes.extend(mapping("b", "P", "id").nodes);
+    let db = Database::open_in_memory_with(Options::with_mapping(two)).unwrap();
+    let m = refusal(
+        &db,
+        &[
+            "CREATE TABLE a(id INTEGER PRIMARY KEY)",
+            "CREATE TABLE b(id INTEGER PRIMARY KEY)",
+        ],
+        "MATCH (a:P), (b:P) CREATE (a)-[:R]->(b)",
+    );
+    assert!(!m.contains("Run: "), "{m}");
+}
+
+#[test]
+fn on_create_and_on_match_set_change_only_what_the_merge_writes() {
+    let note = "change what their MERGE writes";
+    said(
+        &[P, ROWS_P],
+        "MATCH (p:P) MERGE (n:Thing {name: 'x'}) ON CREATE SET p.age = 1",
+        note,
+    );
+    said(
+        &[P, ROWS_P],
+        "MATCH (p:P) MERGE (n:Thing {name: 'x'}) ON MATCH SET p.age = 1",
+        note,
+    );
+    said(
+        &[P, Q, ROWS],
+        "MATCH (a:P), (b:Q) MERGE (a)-[:T]->(b) ON CREATE SET a.age = 1",
+        note,
+    );
+    // the way the note names
+    check(
+        &[P, ROWS_P],
+        "MATCH (p:P) MERGE (n:Thing {name: 'x'}) SET p.age = 1",
+    );
+}
+
+#[test]
+fn a_set_after_a_merge() {
+    let m = check(&[P], "MERGE (n:P {id: 1}) SET n.age = 1");
+    assert!(m.contains("Run: ALTER TABLE P ADD age INT64;"), "{m}");
+    check(&[], "MERGE (n:Thing {id: 1}) SET n.age = 1");
+    check(
+        &[],
+        "MERGE (n:Thing {name: 'x'}) SET n.name = 'y', n.age = 1",
+    );
+    check(
+        &[P, Q, R, ROWS],
+        "MATCH (a:P), (b:Q) MERGE (a)-[r:R]->(b) SET r.w = 1",
+    );
+    check(
+        &[P, Q, ROWS],
+        "MATCH (a:P), (b:Q) MERGE (a)-[r:T]->(b) SET r.w = 1",
+    );
+}
+
+#[test]
+fn a_merge_on_a_unique_constraint() {
+    let unique = "CREATE CONSTRAINT FOR (n:P) REQUIRE n.name IS UNIQUE";
+    let m = check(
+        &[P, unique],
+        "MERGE (n:P {name: 'a'}) ON CREATE SET n.age = 1",
+    );
+    assert!(m.contains("Run: ALTER TABLE P ADD age INT64;"), "{m}");
+    check(&[P, unique], "MERGE (n:P {name: 'a'}) SET n.age = 1");
+}
+
+#[test]
+fn a_set_of_an_id_that_is_not_the_key() {
+    let m = check(
+        &[P, Q, R, ROWS, "MATCH (a:P), (b:Q) CREATE (a)-[:R]->(b)"],
+        "MATCH ()-[r:R]->() SET r.id = 7",
+    );
+    assert!(m.contains("Run: ALTER TABLE R ADD id INT64;"), "{m}");
+    let keyed = "CREATE NODE TABLE C(code INT64, PRIMARY KEY (code))";
+    check(
+        &[keyed, "CREATE (:C {code: 1})"],
+        "MATCH (n:C) SET n.id = 7",
+    );
+}
+
+#[test]
+fn a_set_of_the_key_gets_no_statement() {
+    said(
+        &[P, ROWS_P],
+        "MATCH (n:P) SET n.age = 1, n.id = 7",
+        "has no property age",
+    );
+    said(
+        &["CREATE NODE TABLE C(a INT64, b INT64, PRIMARY KEY (a, b))"],
+        "MATCH (n:C) SET n.age = 1",
+        "a key of one column",
+    );
+}
+
+#[test]
+fn a_negative_integer_id() {
+    check(&[], "CREATE (:Thing {id: -1})");
+    check(&[], "CREATE (:Thing {id: -1}), (:Thing {id: 1})");
+    check(&[], "MERGE (:Thing {id: -1})");
+    said(
+        &[],
+        "CREATE (:Thing {id: -1}), (:Thing {id: -1})",
+        "no node table has the label (:Thing)",
+    );
+}
+
+#[test]
+fn a_set_of_the_key_of_a_table_to_declare() {
+    said(
+        &[],
+        "MERGE (n:Thing {id: 1}) SET n.id = 2",
+        "no node table has the label (:Thing)",
+    );
+    said(
+        &[],
+        "MERGE (n:Thing {name: 'x'}) SET n.id = 2",
+        "no node table has the label (:Thing)",
+    );
+}
+
+/// A node table whose key is a text, which the database does not fill.
+const C: &str = "CREATE NODE TABLE C(code STRING, PRIMARY KEY (code))";
+
+#[test]
+fn a_key_that_on_create_set_gives() {
+    let m = check(&[C], "MERGE (n:C {email: 'a'}) ON CREATE SET n.code = 'c'");
+    assert!(
+        m.contains("ALTER TABLE C ADD email STRING; CREATE CONSTRAINT"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_new_row_without_its_key_gets_no_statement() {
+    let setup = [
+        C,
+        "ALTER TABLE C ADD email STRING",
+        "CREATE CONSTRAINT FOR (n:C) REQUIRE n.email IS UNIQUE",
+    ];
+    for statement in [
+        "MERGE (n:C {email: 'a'}) ON CREATE SET n.age = 1",
+        "CREATE (:C {age: 1})",
+        "CREATE (:C {code: 'a', age: 1}), (:C)",
+    ] {
+        said(&setup, statement, "has no property age");
+    }
+    said(&[C], "MERGE (:C {email: 'a'})", "has no property email");
+    check(
+        &setup,
+        "MERGE (n:C {email: 'a'}) ON CREATE SET n.code = 'c', n.age = 1",
+    );
+}
+
+#[test]
+fn a_property_written_twice() {
+    said(
+        &[P],
+        "CREATE (:New) MERGE (:P {a: 1, a: 2})",
+        "no node table has the label (:New)",
+    );
+    said(
+        &[],
+        "CREATE (:Thing {a: 1, a: 2})",
+        "no node table has the label (:Thing)",
+    );
+    said(
+        &[],
+        "CREATE (:A)-[:R {w: 1, w: 2}]->(:B)",
+        "no node table has the label (:A)",
+    );
+}
+
+#[test]
+fn a_negation_that_overflows() {
+    for statement in [
+        "CREATE (:Thing {id: -(-9223372036854775808)})",
+        "CREATE (:Thing {a: -(-9223372036854775808)})",
+    ] {
+        said(&[], statement, "no node table has the label (:Thing)");
+    }
+}
+
 const ROWS_P: &str = "CREATE (:P {id: 1})";
 
 #[test]
@@ -401,4 +588,17 @@ fn a_parameter_map_names_no_key() {
         .to_string();
     println!("MATCH (n:P) SET n += $m\n    {m}");
     assert!(m.contains("ALTER TABLE P ADD <property> <type>"), "{m}");
+}
+
+#[test]
+fn a_set_on_a_relationship_without_a_key_of_one_column() {
+    let person = "CREATE TABLE person(id INTEGER PRIMARY KEY)";
+    let knows = "CREATE TABLE knows(src INTEGER REFERENCES person(id), \
+                 dst INTEGER REFERENCES person(id), PRIMARY KEY (src, dst))";
+    // the `SET` is refused whatever else is declared
+    said(
+        &[person, knows],
+        "MATCH ()-[r:knows]->() CREATE (:Thing) SET r.id = 7",
+        "Thing",
+    );
 }

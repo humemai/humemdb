@@ -48,6 +48,12 @@ const TABLES: [(&str, &str); 8] = [
     ("wait", "(id INTEGER PRIMARY KEY, writes INTEGER NOT NULL)"),
 ];
 
+/// The log of the formats before this one, which had no `members`: a drop removes it too, so that the index can be made again.
+const OLD_LOG: (&str, &str) = (
+    "log",
+    "(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER)",
+);
+
 /// The distance of an index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Metric {
@@ -659,7 +665,7 @@ pub fn drop_remains(conn: &Connection, name: &str) -> Result<()> {
         if ours("index", &column, "sql GLOB ?3", "CREATE INDEX * WHERE 0")? {
             conn.execute_batch(&format!("DROP INDEX main.{column}"))?;
         }
-        for (table, columns) in TABLES {
+        for (table, columns) in TABLES.into_iter().chain([OLD_LOG]) {
             let table = format!("{p}_{table}");
             if ours(
                 "table",

@@ -1567,8 +1567,12 @@ fn an_index_of_another_format_is_refused() {
             assert!(e.to_string().contains(says), "{e}");
         }
     }
-    // one of the first format has no table of rows that wait
-    c.execute_batch("DROP TABLE humemdb_vector_i_wait").unwrap();
+    // one of the first format has no table of rows that wait, and the formats before this one have another log
+    c.execute_batch(
+        "DROP TABLE humemdb_vector_i_wait; DROP TABLE humemdb_vector_i_log; \
+         CREATE TABLE humemdb_vector_i_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER)",
+    )
+    .unwrap();
     drop_index(&c, "i").unwrap();
     create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
     walked(&c, &r.vector(), 10);

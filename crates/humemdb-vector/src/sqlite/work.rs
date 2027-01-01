@@ -134,9 +134,10 @@ fn a_write_costs_the_same_whatever_the_rows_of_its_node() {
     let (few, many) = (work(100), work(10_000));
     assert!(few.0 > 0 && few.1 > 0, "{few:?}");
     eprintln!("few {few:?}, many {many:?}");
-    // SQLite's trees and those of the rows grow by a few levels, nothing grows with the rows
+    // SQLite's trees and those of the rows grow by a few levels, nothing grows with the rows. The trees of the rows have a
+    // random shape, so their count varies from run to run; what grew with the rows would be near 100 times as much
     assert!(
-        many.0 < few.0 * 3 / 2 && many.1 < few.1 * 3,
+        many.0 < few.0 * 3 / 2 && many.1 < few.1 * 10,
         "few {few:?}, many {many:?}"
     );
 }

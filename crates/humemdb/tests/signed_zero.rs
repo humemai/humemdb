@@ -10,9 +10,9 @@ fn text(rows: &humemdb::Rows) -> Vec<String> {
     rows.to_values().iter().map(|r| format!("{r:?}")).collect()
 }
 
-const SQL: [&str; 19] = [
+const SQL: [&str; 21] = [
     // SQLite negates by `0 - x`, and a written number by itself
-    "SELECT -r, - -r, CASE WHEN r = 0 THEN -r ELSE r END, -0.0, -(0.0), -(-0.0) FROM z WHERE id < 6 ORDER BY id",
+    "SELECT -r, - -r, CASE WHEN r = 0 THEN -r ELSE r END, -0.0, -(0.0), -(-0.0), -(+0.0), -(+r) FROM z WHERE id < 6 ORDER BY id",
     "SELECT min(r), max(r) FROM z",
     "SELECT g, min(r), max(r) FROM z GROUP BY g ORDER BY g",
     "SELECT min(DISTINCT r), max(-r) FROM z",
@@ -30,6 +30,8 @@ const SQL: [&str; 19] = [
     "SELECT r FROM z ORDER BY r LIMIT 5",
     "SELECT r FROM z ORDER BY 1 LIMIT 5",
     "SELECT r AS v FROM z ORDER BY v LIMIT 5",
+    "SELECT r FROM z ORDER BY (1) LIMIT 5",
+    "SELECT r, count(*) FROM z WHERE r < 1 GROUP BY (1)",
     "WITH c AS (SELECT DISTINCT r FROM z WHERE r < 1) SELECT * FROM c",
 ];
 
@@ -88,6 +90,10 @@ fn a_zero_of_a_real_has_sqlites_sign_on_either_engine() {
         let got = db
             .query_on("SELECT r FROM z WHERE id = 1", &[], Engine::DuckDb)
             .unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+        // `UNION ALL` keeps every row, and chooses none
+        let sql = "SELECT r FROM z WHERE id = 1 UNION ALL SELECT r FROM z WHERE id = 2";
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
         assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
         // an automatic read and its repeat, which is remembered, answer as SQLite too
         let sql = SQL[1];

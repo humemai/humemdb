@@ -353,6 +353,15 @@ fn unbracketed<'a, 'b>(mut e: &'a Expr<'b>) -> &'a Expr<'b> {
     e
 }
 
+/// Whether the result column that a sort term names by its number is a REAL; `None` for another term.
+fn real_column(term: &Expr<'_>, cols: &[Col]) -> Option<bool> {
+    let Expr::Literal(Literal::Numeric(n)) = unbracketed(term) else {
+        return None;
+    };
+    let at = n.parse::<usize>().ok()?.checked_sub(1)?;
+    cols.get(at).map(|c| c.ex.t == T::Real)
+}
+
 /// The expression without brackets around it and signs before it.
 fn bare<'a, 'b>(mut e: &'a Expr<'b>) -> &'a Expr<'b> {
     loop {
@@ -806,6 +815,8 @@ impl Walk<'_> {
         let (mut cols, first) = self.part_of_compound(&s.body.select, outer, depth)?;
         let mut later: Vec<Vec<String>> = vec![Vec::new(); cols.len()];
         let mut sql = format!("({first})");
+        // an operator that keeps one of equal rows
+        let mut removes = false;
         // an operator that DuckDB binds after `INTERSECT` is in the text
         let mut looser = false;
         for part in rest {
@@ -832,6 +843,7 @@ impl Walk<'_> {
                 }
             };
             looser |= part.operator != CompoundOperator::Intersect;
+            removes |= part.operator != CompoundOperator::UnionAll;
             sql.push_str(&format!(" {op} ({text})"));
         }
         // a text of the copy begins with a word, and here `ORDER BY` and `LIMIT` are those of the whole
@@ -849,6 +861,7 @@ impl Walk<'_> {
                 if lone_name(&t.expr).is_some_and(|n| under_another_alias(&s.body.select, &n)) {
                     return Err("`ORDER BY` of a compound SELECT by a column that the first part also has under another alias: SQLite sorts by the first of them".into());
                 }
+                self.zero_choice |= cols.get(at - 1).is_some_and(|c| c.ex.t == T::Real);
                 terms.push(sorted(at.to_string(), t));
             }
             sql.push_str(" ORDER BY ");
@@ -865,8 +878,8 @@ impl Walk<'_> {
             sql.push_str(&self.count(&limit.expr)?);
         }
         self.seen.compound = true;
-        // `UNION`, `INTERSECT`, `EXCEPT`, and `ORDER BY` of the whole (#1407)
-        self.zero_choice |= cols.iter().any(|c| c.ex.t == T::Real);
+        // `UNION ALL` keeps every row, so it chooses none (#1407)
+        self.zero_choice |= removes && cols.iter().any(|c| c.ex.t == T::Real);
         Ok((cols, sql))
     }
 
@@ -1095,10 +1108,7 @@ impl Walk<'_> {
                 let term = terms.last().cloned().unwrap_or_default();
                 // a column number stands for the result column
                 by_number.extend(number);
-                self.zero_choice |= number
-                    .and_then(|n| n.checked_sub(1))
-                    .and_then(|at| cols.get(at))
-                    .is_some_and(|c| c.ex.t == T::Real);
+                self.zero_choice |= real_column(e, &cols) == Some(true);
                 let text = number
                     .and_then(|n| named.iter().find(|(at, ..)| at + 1 == n))
                     .map_or(term.as_str(), |(_, text, _)| text);
@@ -1143,15 +1153,8 @@ impl Walk<'_> {
                         }
                         None => {
                             let (node, seen) = w.part(|w| w.expr(&t.expr, &scope, depth))?;
-                            let numbered = match &t.expr {
-                                Expr::Literal(Literal::Numeric(n)) => n.parse::<usize>().ok(),
-                                _ => None,
-                            };
-                            w.zero_choice |= numbered
-                                .and_then(|n| n.checked_sub(1))
-                                .and_then(|at| cols.get(at))
-                                .map_or(node.ex.t, |c| c.ex.t)
-                                == T::Real;
+                            w.zero_choice |=
+                                real_column(&t.expr, &cols).unwrap_or(node.ex.t == T::Real);
                             // DuckDB drops a sort key that cannot change the order, and its sum with it
                             if seen.int_sum && named.iter().all(|(_, text, _)| *text != node.sql) {
                                 return Err("a sum of integers only in `ORDER BY`, which DuckDB may never add".into());
@@ -1978,7 +1981,12 @@ impl Walk<'_> {
         scope: &Scope<'_>,
         depth: usize,
     ) -> R<Node> {
-        let written = matches!(unbracketed(x), Expr::Literal(Literal::Numeric(_)));
+        // SQLite sees a written number through brackets and `+`, and through no other `-`
+        let mut number = unbracketed(x);
+        while let Expr::Unary(UnaryOperator::Positive, inner) = number {
+            number = unbracketed(inner);
+        }
+        let written = matches!(number, Expr::Literal(Literal::Numeric(_)));
         let x = self.expr(x, scope, depth)?;
         let sign = match op {
             UnaryOperator::Not => "NOT",

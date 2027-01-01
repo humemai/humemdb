@@ -166,7 +166,7 @@ def graph():
     conn.executescript(
         """
         CREATE TABLE City(id TEXT PRIMARY KEY, name TEXT UNIQUE);
-        -- a foreign key of a node table: LIVES_IN, from the person to the city
+        -- a foreign key of a node table: LIVES_IN_id, from the person to the city
         CREATE TABLE Person(id TEXT PRIMARY KEY, name TEXT, LIVES_IN_id TEXT REFERENCES City(id));
         CREATE TABLE KNOWS(src TEXT REFERENCES Person(id), dst TEXT REFERENCES Person(id), since INTEGER,
                            PRIMARY KEY (src, dst));
@@ -198,11 +198,11 @@ def graph():
         # undirected: both directions, and the relationship from Cyn to Cyn once
         ("MATCH (:Person {name: 'Cyn'})-[k:KNOWS]-(x) RETURN x.name, k.since", [["Bob", 2024], ["Cyn", 2025]]),
         ("MATCH (:Person {name: 'Ada'})-[:KNOWS*1..2]->(x) RETURN x.name", [["Bob"], ["Cyn"]]),
-        ("MATCH (p:Person)-[:LIVES_IN]->(c:City) RETURN p.name, c.name", [["Ada", "Delft"], ["Bob", "Leiden"]]),
-        ("MATCH (:City {name: 'Leiden'})<-[:LIVES_IN]-(p) RETURN p.name", [["Bob"]]),
+        ("MATCH (p:Person)-[:LIVES_IN_id]->(c:City) RETURN p.name, c.name", [["Ada", "Delft"], ["Bob", "Leiden"]]),
+        ("MATCH (:City {name: 'Leiden'})<-[:LIVES_IN_id]-(p) RETURN p.name", [["Bob"]]),
         ("MATCH (p)-[:VISITED]->(c:City) RETURN p.name, c.id", [["Ada", "c2"]]),
         (
-            "MATCH (a:Person)-[:KNOWS]->(b)-[:LIVES_IN]->(c) WHERE a.name = 'Ada' RETURN b.name, c.name",
+            "MATCH (a:Person)-[:KNOWS]->(b)-[:LIVES_IN_id]->(c) WHERE a.name = 'Ada' RETURN b.name, c.name",
             [["Bob", "Leiden"]],
         ),
         (
@@ -350,13 +350,13 @@ def knowledge():
 def test_inferred_relationships_are_written(knowledge):
     made = knowledge.cypher(
         "MATCH (a:Person {name: 'Ada'}), (b:Person {name: 'Grace'}), (t:Town {name: 'Delft'}) "
-        "CREATE (a)-[:KNOWS {since: 2020}]->(b) CREATE (b)-[:LIVES_IN]->(t)"
+        "CREATE (a)-[:KNOWS {since: 2020}]->(b) CREATE (b)-[:LIVES_IN_id]->(t)"
     )
     assert made.counters.relationships_created == 2 and made.counters.nodes_created == 0
     assert knowledge.execute("SELECT src, dst, since FROM knows").fetchall() == [(1, 2, 2020)]
     assert knowledge.execute("SELECT LIVES_IN_id FROM person WHERE id = 2").fetchall() == [(1,)]
     back = knowledge.cypher(
-        "MATCH (a:Person)-[k:KNOWS]->(b:Person)-[:LIVES_IN]->(t:Town) "
+        "MATCH (a:Person)-[k:KNOWS]->(b:Person)-[:LIVES_IN_id]->(t:Town) "
         "RETURN a.name AS a, k.since AS since, b.name AS b, t.name AS town"
     )
     assert back.data() == [{"a": "Ada", "since": 2020, "b": "Grace", "town": "Delft"}]

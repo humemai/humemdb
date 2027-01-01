@@ -257,7 +257,7 @@ Comparing a `DATE` or datetime property needs one step that [dates](dates.md#the
 | In the database | In the graph |
 |---|---|
 | a table with a primary key or a unique constraint | a node label with the table's name, and one node per row. Every column is a property. |
-| a foreign key of such a table | a relationship from the row to the row it references. Its type is the column name without a trailing `_id`, or the referenced table's name for a key of several columns. Where the name without `_id` is that of another foreign-key column of the table, the `_id` stays: `buyer` and `buyer_id` are two types. |
+| a foreign key of such a table | a relationship from the row to the row it references. Its type is the column name as you wrote it (a column `city_id` gives `[:city_id]`), or the referenced table's name for a key of several columns. |
 | a table whose key is exactly the columns of its two foreign keys | a relationship with the table's name as its type. The other columns are its properties. |
 | a table with no primary key and no unique constraint | not mapped |
 
@@ -273,7 +273,7 @@ conn.executescript(
     CREATE TABLE person(
         id INTEGER PRIMARY KEY,
         name TEXT,
-        city_id INTEGER REFERENCES city(id)  -- a relationship of type city
+        city_id INTEGER REFERENCES city(id)  -- a relationship of type city_id
     );
     CREATE TABLE knows(
         src INTEGER REFERENCES person(id),
@@ -289,7 +289,7 @@ conn.executescript(
 )
 rows = conn.cypher(
     """
-    MATCH (c:city)<-[:city]-(a:person)-[k:knows]->(b:person)
+    MATCH (c:city)<-[:city_id]-(a:person)-[k:knows]->(b:person)
     RETURN a.name AS a, c.name AS city, k.since AS since, b.name AS b
     """
 )

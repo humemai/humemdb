@@ -279,7 +279,7 @@ fn a_column_that_needs_a_unique_constraint_is_not_told_to_be_indexed_as_well() {
          CREATE TABLE visit(id INTEGER PRIMARY KEY, person_city_id INTEGER REFERENCES person(city_id));",
     )
     .unwrap();
-    let query = "MATCH (p:person)-[:city]->(c:city) RETURN p.id AS p";
+    let query = "MATCH (p:person)-[:city_id]->(c:city) RETURN p.id AS p";
     let notices = db.cypher(query, &[]).unwrap().notices;
     let told = notices
         .iter()

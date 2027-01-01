@@ -1,9 +1,9 @@
-//! The types that foreign-key columns get (#1327).
+//! The types that foreign-key columns get (#1327, #1353).
 
 use humemdb::{Database, Value};
 
 #[test]
-fn two_columns_that_differ_by_id_are_two_types() {
+fn the_type_of_a_foreign_key_is_its_column_name() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE person (id INTEGER PRIMARY KEY);
@@ -20,7 +20,7 @@ fn two_columns_that_differ_by_id_are_two_types() {
         ("buyer", 1),
         ("buyer_id", 2),
         ("buyer_id_id", 4),
-        ("seller", 3),
+        ("seller_id", 3),
     ] {
         let query = format!("MATCH (:orders)-[:{rel_type}]->(p) RETURN p.id");
         let found = db.cypher(&query, &[]).unwrap().to_values();

@@ -1325,7 +1325,7 @@ small.close()
 
 ### sq8, sq4, and sq2 vectors
 
-From 0.14.0. A column of these types stores floats in 8, 4, or 2 bits each (scalar quantization), in about a quarter, an eighth, or a sixteenth of the bytes of float32. Each vector is scaled by its own smallest and largest number: a number is stored as the nearest of 256, 16, or 4 steps between the two. The original floats are gone, so no search can rescore with them and recall against them cannot be measured later. float32 stays the default, and nothing is converted unless you say so: the column refuses anything but a vector of its own type.
+From 0.14.0. A column of these types stores floats in 8, 4, or 2 bits each (scalar quantization), in about a quarter, an eighth, or a sixteenth of the bytes of float32. Each vector has a range of its own, and a number is stored as the nearest of 256, 16, or 4 steps from one end to the other. The range of `sq8vec` runs from the smallest to the largest number of the vector. For `sq4vec` and `sq2vec` it is chosen to lower the squared error of the vector, as in optimized scalar quantization, so a few numbers that stand out can be cut off at its ends. The original floats are gone, so no search can rescore with them and recall against them cannot be measured later. float32 stays the default, and nothing is converted unless you say so: the column refuses anything but a vector of its own type.
 
 | Column | Made with | Index `type` | Bytes of a vector of `N` numbers | `N` |
 |---|---|---|---|---|
@@ -1353,6 +1353,30 @@ codes.close()
 - **Import.** JSON and CSV arrays, and Arrow lists of `float32`, are rounded to the type of the column.
 - **1 bit** is [`bitvec`](#int8-uint8-and-bit-vectors): `vector_bit` takes 0 and 1, which you choose.
 - **Older versions** cannot write such a column or read such an index.
+
+**Recall over such a column is the ceiling.** An index over it is built from the rounded numbers, and no setting of the index or of a search brings back what the column lost. On some data 2 bits loses almost all recall and 4 bits much of it (the Cohere columns below): use `sq8vec` or [`halfvec`](#half-size-vectors-float16) there.
+
+Check on your own data while you still have the floats. This compares the 10 nearest rows by the float32 column `v` with the 10 nearest by what `sq4vec` would store of it. It rounds every row for every query, so a few hundred queries are enough:
+
+```python
+own = humemdb.connect(":memory:")
+own.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, v vector(4))")
+for i in range(100):
+    own.execute("INSERT INTO docs VALUES (?1, vector_from_json(?2))", (i, f"[{i % 7}, {i % 11}, {i % 13}, 1]"))
+queries = ["[1, 2, 3, 1]", "[6, 1, 9, 1]"]
+top = "SELECT id FROM docs ORDER BY vector_distance({}, ?1, 'cosine'), id LIMIT 10"
+found = 0
+for q in queries:
+    exact = {row[0] for row in own.execute(top.format("v"), (q,)).fetchall()}
+    coded = {row[0] for row in own.execute(top.format("vector_sq4(v)"), (q,)).fetchall()}
+    found += len(exact & coded)
+print("recall@10:", found / (10 * len(queries)))
+own.close()
+```
+
+```text
+recall@10: RECALL_OUTPUT
+```
 
 Measured on 100,000 vectors of two real sets, recall@10 of 100 queries by cosine, against an exact search of the float32 vectors: OpenAI `text-embedding-3-large` (1536 numbers, from DBpedia) and Cohere Wikipedia (768 numbers). "Exact" compares every row; "index" is a vector index with the default settings. The file sizes are after `VACUUM`.
 

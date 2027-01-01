@@ -8,11 +8,12 @@
 //! | `int8` | `n` bytes in two's complement, then the tail |
 //! | `uint8` | `n` bytes, then the tail |
 //! | `bit` | `n / 8` bytes, the first number in the highest bit of the first byte, then the tail |
-//! | `sq8`, `sq4`, `sq2` | `n`, `n / 2`, or `n / 4` bytes of codes, the first in the highest bits; the smallest and the largest number of the vector as float32, little-endian; then the tail |
+//! | `sq8`, `sq4`, `sq2` | `n`, `n / 2`, or `n / 4` bytes of codes, the first in the highest bits; the two ends of the vector's range as float32, little-endian; then the tail |
 //!
 //! The codes of `sq8`, `sq4`, and `sq2` are scalar quantization with a range for each vector: a code of `w` bits is
-//! `round((x - min) / (max - min) * (2^w - 1))`. The smallest and the largest number read back exactly, so that what is read back
-//! is stored as the same bytes.
+//! `round((x - low) / (high - low) * (2^w - 1))`. `low` and `high` read back exactly, so that what is read back is stored as the
+//! same bytes. In `sq8` they are the smallest and the largest number of the vector. In `sq4` and `sq2` they are chosen for each
+//! vector to lower the squared error, as in optimized scalar quantization: a number outside the range takes the code of the end.
 //!
 //! The tail makes the length odd: one byte where the numbers take an even count of bytes, else a zero byte and one byte. The last
 //! byte is 6 or 7 for `int8`, 8 or 9 for `uint8`, 10 or 11 for `bit`, 12 or 13 for `sq8`, 14 or 15 for `sq4`, and 16 or 17 for `sq2`
@@ -33,7 +34,7 @@ const FLOAT16: u8 = 5;
 /// What a blob that is no vector is told.
 pub const FORMS: &str = "a vector blob is 4 bytes for each number (float32), 2 bytes for each number and one last byte 5 (float16), or what vector_int8(), vector_uint8(), vector_bit(), vector_sq8(), vector_sq4(), or vector_sq2() returns";
 
-/// The bytes of the smallest and the largest number of an `sq8`, `sq4`, or `sq2` vector.
+/// The bytes of the two ends of the range of an `sq8`, `sq4`, or `sq2` vector.
 const RANGE: usize = 8;
 
 /// The largest dimension accepted by a vector index.
@@ -360,27 +361,39 @@ impl VectorType {
         if let Some(x) = v.iter().find(|x| !x.is_finite()) {
             return Err(Unheld::Number(self, (*x).into()));
         }
+        // the whole range comes first: numbers that were read back are on its steps, and keep their bytes
+        let whole = self.scaled(v);
         let w = self.code_bits().expect("sq8, sq4, or sq2");
-        let top = f64::from((1u32 << w) - 1);
+        let error = |blob: &[u8]| squared_error(v, &self.dequantized(self.payload(blob)));
+        // a fitted range gains nothing in recall at 8 bits, and nothing is left to gain where the whole range loses nothing
+        let lost = if w < 8 { error(&whole) } else { 0.0 };
+        let top = (1u32 << w) - 1;
+        let Some((low, high)) = (lost > 0.0).then(|| fitted(v, top)).flatten() else {
+            return Ok(whole);
+        };
+        // The numbers that the fitted codes stand for, stored over their own whole range: the same codes and range where the
+        // codes reach both ends, and in any case a blob that reading back and writing leaves as it is.
+        let near: Vec<f32> = v.iter().map(|x| step(*x, low, high, top).1).collect();
+        let near = self.scaled(&near);
+        Ok(if error(&near) < lost { near } else { whole })
+    }
+
+    /// The blob of these finite numbers, with codes over the range from the smallest to the largest.
+    fn scaled(self, v: &[f32]) -> Vec<u8> {
+        let w = self.code_bits().expect("sq8, sq4, or sq2");
+        let top = (1u32 << w) - 1;
         // adding 0 makes -0 a 0, which is what a code of 0 reads back as
         let low = v.iter().copied().reduce(f32::min).unwrap_or_default() + 0.0;
         let high = v.iter().copied().reduce(f32::max).unwrap_or_default() + 0.0;
-        let width = f64::from(high) - f64::from(low);
-        let code = |x: f32| {
-            if width == 0.0 {
-                return 0;
-            }
-            ((f64::from(x) - f64::from(low)) / width * top).round() as u8
-        };
         let byte = |numbers: &[f32]| {
             // 8 bits fill the byte at once
-            let push = |b: u8, x: &f32| b.checked_shl(w).unwrap_or(0) | code(*x);
+            let push = |b: u8, x: &f32| b.checked_shl(w).unwrap_or(0) | step(*x, low, high, top).0;
             numbers.iter().fold(0u8, push)
         };
         let mut out: Vec<u8> = v.chunks(self.per_byte()).map(byte).collect();
         out.extend(low.to_le_bytes());
         out.extend(high.to_le_bytes());
-        Ok(self.packed(out))
+        self.packed(out)
     }
 
     /// The numbers that the codes and the range in `payload` stand for.
@@ -392,14 +405,11 @@ impl VectorType {
             .expect("codes and a range");
         let low = f32::from_le_bytes([*a, *b, *c, *d]);
         let high = f32::from_le_bytes([*e, *f, *g, *h]);
-        let step = (f64::from(high) - f64::from(low)) / f64::from(top);
         // every search that compares rows reads them here: the number of each code is worked out once
         let mut table = [0.0f32; 256];
-        for (code, x) in (0..top).zip(&mut table) {
-            *x = (f64::from(low) + f64::from(code) * step) as f32;
+        for (code, x) in (0..=top).zip(&mut table) {
+            *x = number_of(code, low, high, top);
         }
-        // the ends read back exactly
-        table[top as usize] = high;
         let number = |code: u8| table[usize::from(code)];
         let mut numbers = Vec::with_capacity(codes.len() * self.per_byte());
         match w {
@@ -488,6 +498,111 @@ pub fn decode(b: &[u8]) -> Option<Vec<f32>> {
         }
         VectorType::Sq8 | VectorType::Sq4 | VectorType::Sq2 => t.dequantized(t.payload(b)),
     })
+}
+
+/// The number that a code from 0 to `top` stands for; the ends read back exactly.
+fn number_of(code: u32, low: f32, high: f32, top: u32) -> f32 {
+    if code == top {
+        return high;
+    }
+    let step = (f64::from(high) - f64::from(low)) / f64::from(top);
+    (f64::from(low) + f64::from(code) * step) as f32
+}
+
+/// The code of the step from `low` to `high` that is nearest to `x`, and the number it stands for.
+fn step(x: f32, low: f32, high: f32, top: u32) -> (u8, f32) {
+    let width = f64::from(high) - f64::from(low);
+    let code = if width > 0.0 {
+        // the cast takes a number outside the range to 0 or 255
+        (((f64::from(x) - f64::from(low)) / width * f64::from(top)).round() as u8).min(top as u8)
+    } else {
+        0
+    };
+    (code, number_of(code.into(), low, high, top))
+}
+
+fn squared_error(a: &[f32], b: &[f32]) -> f64 {
+    let square = |(x, y): (&f32, &f32)| (f64::from(*x) - f64::from(*y)).powi(2);
+    a.iter().zip(b).map(square).sum()
+}
+
+/// A range for `v` whose codes up to `top` may have less squared error than those of its whole range: from the whole range
+/// and from a narrower one, round each number to a code, then fit the range to the codes by least squares, and again. `None`
+/// where all numbers are one.
+fn fitted(v: &[f32], top: u32) -> Option<(f32, f32)> {
+    let min = f64::from(v.iter().copied().reduce(f32::min)?);
+    let width = f64::from(v.iter().copied().reduce(f32::max)?) - min;
+    if width == 0.0 {
+        return None;
+    }
+    // the search is over the numbers moved to 0..=1, where float32 has digits to spare and nothing overflows
+    let unit: Vec<f32> = v
+        .iter()
+        .map(|x| ((f64::from(*x) - min) / width) as f32)
+        .collect();
+    let n = unit.len() as f32;
+    let last = unit.len() - 1;
+    let sum: f32 = unit.iter().sum();
+    let mut sorted = unit.clone();
+    let mut nth = |k: usize| *sorted.select_nth_unstable_by(k, f32::total_cmp).1;
+    // the count of numbers that the narrower range leaves out at each end
+    let narrow = (last as f64 * 0.01).round() as usize;
+    let mut starts = vec![(0.0, 1.0)];
+    if narrow > 0 {
+        starts.push((nth(narrow), nth(last - narrow)));
+    }
+    let (mut least, mut best) = (f32::INFINITY, (0.0, 1.0));
+    for (mut low, mut high) in starts {
+        let mut before = f32::INFINITY;
+        for _ in 0..6 {
+            let [error, codes, squares, products] = sums(&unit, low, high, top as f32);
+            if error < least {
+                (least, best) = (error, (low, high));
+            }
+            let spread = squares - codes * codes / n;
+            // stop where a further round gains less than a thousandth
+            if error >= before * 0.999 || spread <= 0.0 {
+                break;
+            }
+            before = error;
+            let size = ((products - codes * sum / n) / spread).max(0.0);
+            low = (sum - size * codes) / n;
+            high = low + size * top as f32;
+        }
+    }
+    let back = |x: f32| (min + f64::from(x) * width).clamp(f32::MIN.into(), f32::MAX.into()) as f32;
+    Some((back(best.0), back(best.1)))
+}
+
+/// For the codes up to `top` of the steps from `low` to `high` that are nearest to each number: the squared error, and the
+/// sums of the codes, of their squares, and of their products with the numbers.
+fn sums(v: &[f32], low: f32, high: f32, top: f32) -> [f32; 4] {
+    // 8 sums side by side, which the compiler turns into vector instructions
+    const LANES: usize = 8;
+    // adding and taking off 2^23 rounds a number from 0 to `top` to a whole one
+    const ROUND: f32 = 8_388_608.0;
+    let size = (high - low) / top;
+    let per = if size > 0.0 { size.recip() } else { 0.0 };
+    let mut sums = [[0.0f32; LANES]; 4];
+    let mut add = |numbers: &[f32; LANES]| {
+        for (i, x) in numbers.iter().enumerate() {
+            let code = (((x - low) * per).max(0.0).min(top) + ROUND) - ROUND;
+            let off = x - low - code * size;
+            sums[0][i] += off * off;
+            sums[1][i] += code;
+            sums[2][i] += code * code;
+            sums[3][i] += code * x;
+        }
+    };
+    let (whole, rest) = v.as_chunks::<LANES>();
+    whole.iter().for_each(&mut add);
+    // the last numbers, filled up with `low`, whose code is 0 and which is off by nothing
+    if !rest.is_empty() {
+        let mut filled = [low; LANES];
+        filled[..rest.len()].copy_from_slice(rest);
+        add(&filled);
+    }
+    sums.map(|lanes| lanes.iter().sum())
 }
 
 /// What a type cannot hold.
@@ -780,6 +895,43 @@ mod tests {
             }
             for x in [f64::NAN, f64::INFINITY, 1e39] {
                 assert!(t.encode(&[x; 4]).is_err(), "{t:?} {x}");
+            }
+        }
+        // sq4 and sq2 choose a range that loses less than the whole one where numbers have tails; sq8 keeps the whole range
+        for t in [Sq2, Sq4, Sq8] {
+            let v: Vec<f32> = (0..256)
+                .map(|_| next() + next() + next() + next())
+                .collect();
+            let blob = t.encode(&v).unwrap();
+            let back = decode(&blob).unwrap();
+            let whole = decode(&t.scaled(&v)).unwrap();
+            if t == Sq8 {
+                assert_eq!(back, whole);
+            } else {
+                assert!(
+                    squared_error(&v, &back) < squared_error(&v, &whole),
+                    "{t:?}"
+                );
+            }
+            assert_eq!(t.encode(&back).unwrap(), blob, "{t:?}");
+        }
+        // skewed numbers, and ranges of a few float32 steps, where several codes stand for one number
+        for t in [Sq4, Sq2] {
+            for i in 0..2000 {
+                let spread = [1u32, 2, 3, 5, 16, 40, 1000][i % 7];
+                let base = [1.0f32, -1.0, 1000.0, 1.999_999_6][i / 7 % 4];
+                let narrow: Vec<f32> = (0..16)
+                    .map(|_| {
+                        f32::from_bits(base.to_bits() + (next() * next() * spread as f32) as u32)
+                    })
+                    .collect();
+                let skewed: Vec<f32> = (0..16).map(|_| next().powi(8) - 0.01).collect();
+                for v in [narrow, skewed] {
+                    let blob = t.encode(&v).unwrap();
+                    assert_eq!(VectorType::of(&blob), Some(t), "{t:?} {v:?}");
+                    let back = decode(&blob).unwrap();
+                    assert_eq!(t.encode(&back).unwrap(), blob, "{t:?} {v:?}");
+                }
             }
         }
         assert_eq!(Sq4.encode(&[1.0; 3]), Err(Unheld::Codes(Sq4, 3)));

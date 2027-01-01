@@ -20,7 +20,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut tuning = Tuning {
-        search_list_size: Some(effort.parse()?),
+        // 200 is the default, which runs unset, as the SQL query that the smoke run compares with
+        search_list_size: Some(effort.parse()?).filter(|&n| n != 200),
         ..Tuning::default()
     };
     if let Some(floor) = floor {

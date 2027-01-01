@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use humemdb::{Database, Value};
 
-// `Bag` is made in SQL: a JSON column, a column with no type, and two foreign keys that give the
-// relationship type LINKS, which a declared relationship table has too.
+// `Bag` is made in SQL: a JSON column, a column with no type, and a foreign key and a join table
+// that both give the relationship type HELD, to two targets.
 const SCHEMA: &str = "CREATE NODE TABLE Person(id INT64, name STRING, age INT64, score DOUBLE,
         active BOOL, born DATE, seen TIMESTAMPTZ, local TIMESTAMP, photo BLOB, embedding BLOB,
         PRIMARY KEY (id));
@@ -14,7 +14,9 @@ const SCHEMA: &str = "CREATE NODE TABLE Person(id INT64, name STRING, age INT64,
     CREATE NODE TABLE Ghost(id INT64, PRIMARY KEY (id));
     CREATE REL TABLE LINKS(FROM Person TO Company, since INT64, role STRING);
     CREATE TABLE Bag(id INTEGER PRIMARY KEY, tags JSON, misc,
-        LINKS INTEGER REFERENCES Company(id), LINKS_id INTEGER REFERENCES Ghost(id));";
+        HELD INTEGER REFERENCES Company(id));
+    CREATE TABLE HELD(bag INTEGER REFERENCES Bag(id), ghost INTEGER REFERENCES Ghost(id),
+        PRIMARY KEY (bag, ghost));";
 
 const ALL: &str = "CALL apoc.meta.data() YIELD elementType, label, property, type, other \
                    RETURN elementType, label, property, type, other";
@@ -68,9 +70,8 @@ fn refused(db: &Database, q: &str, params: &[(&str, Value)]) -> String {
 #[test]
 fn every_type_and_a_type_on_several_tables() {
     let want = [
-        "node Bag LINKS INTEGER []",
-        r#"node Bag LINKS RELATIONSHIP ["Company","Ghost"]"#,
-        "node Bag LINKS_id INTEGER []",
+        "node Bag HELD INTEGER []",
+        r#"node Bag HELD RELATIONSHIP ["Company","Ghost"]"#,
         "node Bag id INTEGER []",
         "node Bag misc ANY []",
         "node Bag tags ANY []",

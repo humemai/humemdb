@@ -962,7 +962,8 @@ impl Mapping {
         }
         for t in node_tables {
             let key = key_of(t).unwrap_or_default();
-            for fk in &t.foreign_keys {
+            let types: Vec<String> = t.foreign_keys.iter().map(fk_type).collect();
+            for (fk, short) in t.foreign_keys.iter().zip(&types) {
                 let Some(target) = out.mapping.nodes.iter().find(|n| n.table == fk.table) else {
                     out.notes.push(Note::TargetNotANode {
                         table: t.name.clone(),
@@ -971,8 +972,14 @@ impl Mapping {
                     });
                     continue;
                 };
+                // `buyer` and `buyer_id` are two facts: the `_id` stays where dropping it would
+                // give both one type (#1327)
+                let rel_type = match fk.columns.as_slice() {
+                    [one] if types.iter().filter(|x| *x == short).count() > 1 => one,
+                    _ => short,
+                };
                 out.mapping.relationships.push(RelationshipSource {
-                    rel_type: fk_type(fk),
+                    rel_type: rel_type.clone(),
                     origin: RelationshipOrigin::ForeignKey {
                         table: t.name.clone(),
                     },

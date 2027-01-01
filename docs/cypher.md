@@ -8,7 +8,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 
 | Area | What |
 |---|---|
-| Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length `*m..n`, `*`, and `*m..` ([without an upper bound](#paths-without-an-upper-bound)), a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()`, with or without an upper bound, also between nodes matched earlier ([how](#path-length-and-shortestpath)) |
+| Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, [one of several labels](#one-of-several-labels) `(n:A\|B)`, variable length `*m..n`, `*`, and `*m..` ([without an upper bound](#paths-without-an-upper-bound)), a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()`, with or without an upper bound, also between nodes matched earlier ([how](#path-length-and-shortestpath)) |
 | Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and [`any`, `all`, `none`, and `single`](#lists-comprehensions-and-list-predicates) over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, [list comprehensions](#lists-comprehensions-and-list-predicates), indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
@@ -70,6 +70,37 @@ After loading data, run `ANALYZE` to give the planner statistics for indexed pro
 The existing rules for keys and small limits still apply without statistics, when the earlier matches combine several alternatives, or when the query includes a recursive walk. An estimate never establishes uniqueness.
 
 Run `ANALYZE` through the same database handle after a large change or reusing table and index names. Commit before repeating queries. A transaction with unpublished estimates or an older snapshot can bypass the shared program cache. Changes through another handle or manual edits to `sqlite_stat1` in triggers can leave cached estimates stale.
+
+## One of several labels
+
+`(n:A|B)` matches a node that has the label `A` or the label `B`, and reads the tables of both. A property that one table lacks is null on its nodes, and `labels(n)` tells them apart. Give a property the same type in both tables: where the types differ, a comparison reads the stored values, so `true` also equals `1` ([#1389](https://github.com/humemai/humemdb/issues/1389)). It works wherever a `MATCH`, `OPTIONAL MATCH`, `EXISTS { }`, or pattern predicate names a node. Name the labels where the variable is first matched.
+
+```python
+import humemdb
+
+db = humemdb.connect(":memory:")
+db.cypher("CREATE NODE TABLE Person(id INT64, name STRING, PRIMARY KEY (id))")
+db.cypher("CREATE NODE TABLE Post(id INT64, image STRING, PRIMARY KEY (id))")
+db.cypher("CREATE NODE TABLE Comment(id INT64, content STRING, PRIMARY KEY (id))")
+db.cypher("CREATE REL TABLE HAS_CREATOR(FROM Post TO Person, FROM Comment TO Person)")
+db.cypher("CREATE (:Person {id: 1, name: 'Ada'})<-[:HAS_CREATOR]-(:Post {id: 10, image: 'a.png'})")
+db.cypher("MATCH (p:Person {id: 1}) CREATE (p)<-[:HAS_CREATOR]-(:Comment {id: 11, content: 'yes'})")
+
+result = db.cypher(
+    """
+    MATCH (p:Person {id: 1})<-[:HAS_CREATOR]-(m:Post|Comment)
+    RETURN labels(m) AS labels, m.id AS id, m.image AS image, m.content AS content
+    ORDER BY id
+    """
+)
+print(result.data())
+```
+
+```text
+[{'labels': ['Post'], 'id': 10, 'image': 'a.png', 'content': None}, {'labels': ['Comment'], 'id': 11, 'image': None, 'content': 'yes'}]
+```
+
+A `CREATE` or `MERGE` pattern takes no `|`, since a new node goes into one table, and `SET`, `REMOVE`, and a new relationship need a node that was matched in one table: match it with that label. `DELETE` and `DETACH DELETE` work. `&`, `!`, and `%` are refused (`read.match.multi_label`), and so is `|` beside a label that the node must also carry, as in `(n:A|B:C)`.
 
 ## EXISTS and COUNT
 

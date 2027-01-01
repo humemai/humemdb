@@ -622,7 +622,8 @@ mod tests {
                 "read.all_shortest",
             ),
             ("CREATE p = (a)-[:R]->(b) RETURN a", "read.named_path"),
-            ("MATCH (a:A|B) RETURN a", "read.match.multi_label"),
+            ("MATCH (a:A&B) RETURN a", "read.match.multi_label"),
+            ("CREATE (a:A|B) RETURN a", "read.match.multi_label"),
             (
                 "MATCH (a) RETURN [(a)-->(b) | b.name]",
                 "read.pattern_comprehension",

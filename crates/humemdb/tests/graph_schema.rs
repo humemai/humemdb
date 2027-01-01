@@ -339,7 +339,6 @@ fn alter_table_adds_drops_and_renames_a_property_and_keeps_the_mapping() {
         "ALTER TABLE lives_in DROP src",
         "ALTER TABLE lives_in ADD src INT64",
         "ALTER TABLE person ADD humemdb_x INT64",
-        "ALTER TABLE person RENAME TO human",
         "ALTER TABLE nothing ADD x INT64",
     ] {
         let before = schema_dump(&db);

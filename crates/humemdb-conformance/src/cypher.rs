@@ -724,6 +724,9 @@ fn execute(db: &Connection, steps: &[Step]) -> Response {
                 Step::Execute { sql, binds } if binds.is_empty() => db.execute_batch(sql)?,
                 Step::CreateVectorIndex(new) => make_vector_index(db, new)?,
                 Step::DropVectorIndex { index } => humemdb_vector::drop_index(db, index)?,
+                Step::RenameVectorIndex { index, to } => {
+                    humemdb_vector::table_renamed(db, index, to)?
+                }
                 other => {
                     return Err(rusqlite::Error::InvalidParameterName(format!(
                         "a schema program with another step: {other:?}"

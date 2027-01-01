@@ -6,6 +6,7 @@ The first host is the one trained on. Reads `shapes.jsonl`, `tpch.jsonl`, and `a
 claim (or of a folder that holds them itself, as a smoke's), each statement as the median of its repetitions.
 Without `--final` only train and validation are read: features, model, and fallback are chosen there. `--final` also
 scores test, TPC-H, the agent statements, and the other hosts; run it once, when the choice is made.
+`--smoke` takes a single run of each statement, to try the script on a smoke; its output says nothing.
 
 A model predicts the run time of each engine with no change waiting, or the ratio of the two (then SQLite's time
 is the refitted formula's, and DuckDB's that times the ratio). The catch-up of the copy is added on top, as

@@ -202,3 +202,23 @@ fn only_a_primary_key_and_a_qualifying_table_count() {
     );
     db.cypher("MATCH (p:person) RETURN p.id", &[]).unwrap();
 }
+
+#[test]
+fn a_descending_integer_key_is_not_the_rowid_and_one_without_rowid_is_never_null() {
+    let refs = "person_id INTEGER NOT NULL REFERENCES person(id), city_id INTEGER NOT NULL REFERENCES city(id), \
+                UNIQUE (person_id, city_id)";
+    let insert = "INSERT INTO lives (id, person_id, city_id) VALUES";
+    let edges = "MATCH (:person)-[r:lives]->(:city) RETURN count(r)";
+    // SQLite does not fill `INTEGER PRIMARY KEY DESC`, so a row can hold a null there
+    let db = open(&format!(
+        "CREATE TABLE lives(id INTEGER PRIMARY KEY DESC, {refs})"
+    ));
+    db.execute_batch(&format!("{insert} (1, 1, 10)")).unwrap();
+    assert_eq!(ints(&db, "MATCH (x:lives) RETURN count(x)"), [[1]]);
+    // a table without rowid takes no null in its key
+    let db = open(&format!(
+        "CREATE TABLE lives(id INTEGER PRIMARY KEY, {refs}) WITHOUT ROWID"
+    ));
+    db.execute_batch(&format!("{insert} (1, 1, 10)")).unwrap();
+    assert_eq!(ints(&db, edges), [[1]]);
+}

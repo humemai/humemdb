@@ -59,6 +59,20 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
         }
         pk.sort();
         table.primary_key = pk.into_iter().map(|(_, c)| c).collect();
+        // SQLite takes no null in the key of a table without rowid, and does not say so as `NOT NULL`
+        let without_rowid: bool = db.query_row(
+            "SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?1",
+            [&name],
+            |r| r.get(0),
+        )?;
+        if without_rowid {
+            table.not_null.extend(table.primary_key.iter().cloned());
+        }
+        table.indexed_primary_key = db.query_row(
+            "SELECT count(*) FROM pragma_index_list(?1, 'main') WHERE origin = 'pk'",
+            [&name],
+            |r| r.get(0),
+        )?;
         let indexes: Vec<String> = db
             .prepare(
                 "SELECT name FROM pragma_index_list(?1, 'main') WHERE \"unique\" = 1 AND origin = 'u' \

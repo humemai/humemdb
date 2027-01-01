@@ -21,6 +21,7 @@ fn mapping() -> Mapping {
         primary_key: vec!["id".into()],
         unique: vec![],
         unique_indexes: Vec::new(),
+        indexed_primary_key: false,
         not_null: Vec::new(),
         foreign_keys: vec![],
     };
@@ -40,6 +41,7 @@ fn mapping() -> Mapping {
         primary_key: vec!["id".into()],
         unique: vec![],
         unique_indexes: Vec::new(),
+        indexed_primary_key: false,
         not_null: Vec::new(),
         foreign_keys: vec![reference("a"), reference("b")],
     };
@@ -212,6 +214,7 @@ fn items() -> Mapping {
         primary_key: vec!["id".into()],
         unique: vec![],
         unique_indexes: Vec::new(),
+        indexed_primary_key: false,
         not_null: Vec::new(),
         foreign_keys: fks,
     };
@@ -410,6 +413,7 @@ fn nested_coalesce_with_a_column_of_json_grows_linearly() {
         primary_key: vec!["id".into()],
         unique: vec![],
         unique_indexes: Vec::new(),
+        indexed_primary_key: false,
         not_null: Vec::new(),
         foreign_keys: vec![],
     };

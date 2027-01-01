@@ -28,6 +28,9 @@ pub struct Table {
     pub unique_indexes: Vec<Vec<String>>,
     /// The columns declared `NOT NULL`.
     pub not_null: Vec<String>,
+    /// Whether the primary key has an index of its own. A key of one `INTEGER` column without
+    /// one is the rowid, which SQLite fills (`INTEGER PRIMARY KEY DESC` has one).
+    pub indexed_primary_key: bool,
     pub foreign_keys: Vec<ForeignKey>,
 }
 
@@ -628,7 +631,8 @@ fn pair_of(t: &Table) -> Option<&Vec<String>> {
 /// Whether no row can hold a null in the primary key: SQLite fills an `INTEGER PRIMARY KEY`, and
 /// lets any other key column of a rowid table be null unless it says `NOT NULL`.
 fn never_null(t: &Table) -> bool {
-    let rowid = matches!(t.primary_key.as_slice(), [k] if t
+    let rowid = !t.indexed_primary_key
+        && matches!(t.primary_key.as_slice(), [k] if t
         .columns
         .iter()
         .any(|c| c.name == *k && c.declared_type.eq_ignore_ascii_case("INTEGER")));

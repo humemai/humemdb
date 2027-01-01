@@ -28,6 +28,7 @@ fn table(
         primary_key: cols(pk),
         unique: vec![],
         unique_indexes: Vec::new(),
+        indexed_primary_key: false,
         not_null: Vec::new(),
         foreign_keys: fks
             .iter()

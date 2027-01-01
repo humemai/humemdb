@@ -1119,7 +1119,9 @@ impl Database {
         // (not with a time limit, which the wait for a connection looks at)
         if plain_read
             && !limits::timed()
-            && self.reads_on_writer()
+            // `pragma_optimize` writes when it is stepped, which a reader refuses
+            && (self.reads_on_writer()
+                || (sql.to_ascii_lowercase().contains("pragma_optimize") && self.solo()))
             && let Some(conn) = self.shared.writer.try_get()
         {
             conn.take_settings(&self.shared)?;
@@ -1447,13 +1449,13 @@ impl Database {
     }
 
     /// Whether a read takes the writer: one thread uses the handle ([`Database::solo`]), and no build or catch-up of the
-    /// DuckDB copy runs. A first build sets up its change log and triggers on the writer and waits [`BUSY_TIMEOUT`] for it
+    /// DuckDB copy runs or a build waits to run. A first build sets up its change log and triggers on the writer and waits [`BUSY_TIMEOUT`] for it
     /// at most, so a read that held the writer for longer ended every build (#1374). With one reader the work holds it, and
     /// a read that left the writer would wait for the whole of the work: such a read stays.
     fn reads_on_writer(&self) -> bool {
         let solo = self.solo();
         #[cfg(feature = "analytics")]
-        if self.shared.readers.max > 1 && self.copy_building() {
+        if self.shared.readers.max > 1 && self.copy_building_or_queued() {
             return false;
         }
         solo
@@ -7283,18 +7285,18 @@ mod tests {
     #[cfg(feature = "analytics")]
     #[test]
     fn a_long_read_of_the_only_thread_does_not_keep_the_first_build_from_the_writer() {
-        use std::sync::{Arc, OnceLock};
+        use std::sync::{Arc, Mutex};
         let dir = std::env::temp_dir().join(format!("humemdb-1374-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let handle = Arc::new(OnceLock::<Database>::new());
+        let handle = Arc::new(Mutex::new(None::<Database>));
         let (seen, me) = (handle.clone(), std::thread::current().id());
         let options = super::Options {
             progress: Some(super::Progress {
                 every: 100,
                 check: Arc::new(move || {
                     if std::thread::current().id() == me
-                        && let Some(db) = seen.get()
+                        && let Some(db) = seen.lock().unwrap().clone()
                     {
                         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
                         while db.copy_building() && std::time::Instant::now() < until {
@@ -7315,7 +7317,7 @@ mod tests {
         .unwrap();
         // what earlier reads missed has paid for a build, so the next read starts one in the background
         db.shared.missed.add(1e12);
-        assert!(handle.set(db.clone()).is_ok());
+        *handle.lock().unwrap() = Some(db.clone());
         let sql = "SELECT g, count(*) FROM t GROUP BY g";
         let first = db.query_routed(sql, &[]).unwrap();
         assert_eq!(first.engine, super::Engine::Sqlite, "{}", first.reason);
@@ -7328,9 +7330,9 @@ mod tests {
             ),
             "the build left no copy"
         );
-        drop(db);
         // the check holds a handle of its own database
-        drop(handle);
+        handle.lock().unwrap().take();
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -143,7 +143,7 @@ fn codes_of_32_bits_are_the_vectors_through_every_write() {
                 assert_eq!(graph_settings(c, "i").unwrap(), FULL);
                 assert_eq!(code_bytes(c), (full, full));
                 let format: i64 = one(c, "SELECT v FROM humemdb_vector_i_meta WHERE k = 'format'");
-                assert_eq!(format, 5);
+                assert_eq!(format, 6);
                 check(c, metric, ty);
             };
             settled(&c);
@@ -256,11 +256,8 @@ fn build_list_size_is_that_of_the_build_and_of_later_inserts() {
         links(&told),
         "a build on one thread repeats"
     );
-    told.execute_batch(
-        "INSERT INTO humemdb_vector_i_meta VALUES('build_list_size', 256);
-         UPDATE humemdb_vector_i_meta SET v = 5 WHERE k = 'format'",
-    )
-    .unwrap();
+    told.execute_batch("INSERT INTO humemdb_vector_i_meta VALUES('build_list_size', 256)")
+        .unwrap();
     drop(told);
     let told = open(&told_dir);
     for c in [&as_made, &told] {
@@ -309,21 +306,14 @@ fn settings_without_sense_are_refused() {
         VectorType::Float32,
         GraphSettings::default(),
     );
-    // a saved setting that no index can have, and one of a format that has no such setting
-    for (key, value, format) in [("max_degree", 4, 5), ("max_degree", 64, 2)] {
-        c.execute(
-            "INSERT OR REPLACE INTO humemdb_vector_i_meta VALUES(?1, ?2)",
-            params![key, value],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE humemdb_vector_i_meta SET v = ?1 WHERE k = 'format'",
-            [format],
-        )
-        .unwrap();
-        let e = search(&c, &[0.0; DIM], 1).unwrap_err();
-        assert!(e.to_string().contains("damaged"), "{e}");
-    }
+    // a saved setting that no index can have
+    c.execute(
+        "INSERT OR REPLACE INTO humemdb_vector_i_meta VALUES('max_degree', 4)",
+        [],
+    )
+    .unwrap();
+    let e = search(&c, &[0.0; DIM], 1).unwrap_err();
+    assert!(e.to_string().contains("damaged"), "{e}");
 }
 
 /// The share of the ten nearest rows that a search finds where the codes alone pick them, with no rescoring.

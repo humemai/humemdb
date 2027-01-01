@@ -319,6 +319,7 @@ dependencies = [
  "diskann-utils",
  "diskann-vector",
  "diskann-wide",
+ "hashbrown 0.17.2",
  "humemdb-vector-form",
  "parking_lot",
  "rusqlite",

@@ -51,9 +51,14 @@ fn a_graph_built_on_threads_answers_like_the_table() {
     let c = open(&dir.db());
     table(&c, 6000, &mut r);
     create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
+    // 120 rows are NULL; a node for the 600 copies, one for each other row, and the start point
     assert_eq!(
         count(&c, "SELECT count(*) FROM humemdb_vector_i_code"),
-        6000 - 120 + 1
+        6000 - 120 - 600 + 2
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM humemdb_vector_i_same"),
+        600 - 1
     );
 
     let before = compared_all();
@@ -69,7 +74,7 @@ fn a_graph_built_on_threads_answers_like_the_table() {
     for (id, v) in rows.iter().filter(|(id, _)| *id % 10 != 1) {
         missed += usize::from(!search(&c, v, 10).unwrap().iter().any(|g| g.0 == *id));
     }
-    assert!(missed <= 5, "{missed} rows are not found");
+    assert_eq!(missed, 0, "{missed} rows are not found");
     assert_eq!(compared_all(), before, "every row was compared");
 
     // and it goes on as any index: the file alone holds it

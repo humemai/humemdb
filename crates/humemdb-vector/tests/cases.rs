@@ -59,8 +59,14 @@ fn the_graph_starts_at_256_vectors_that_are_apart() {
     check(&c, &r.vector(), 10, "before the start");
     assert_eq!(compared_all(), before + 1);
     insert(&c, START, &r.vector());
-    // every row with a vector, and the start point
-    assert_eq!(code_rows(&c), START + 100 + 1);
+    // a node for each different vector, and the start point; the copies share the node of their row
+    assert_eq!(code_rows(&c), START + 1);
+    let copies: i64 = c
+        .query_row("SELECT count(*) FROM humemdb_vector_i_same", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(copies, 100);
     walked(&c, &r.vector(), 10);
 }
 
@@ -1509,7 +1515,7 @@ fn minmax_width_is_per_index_and_survives_reopen() {
 fn malformed_widths_are_refused_by_graph_operations() {
     let dir = Dir::new("bad-widths");
     let (c, mut r) = filled(&dir, 300);
-    for (format, bits) in [(2, 1), (4, 3), (4, 8), (4, 32), (5, 3)] {
+    for (format, bits) in [(2, 1), (6, 3)] {
         c.execute(
             "UPDATE humemdb_vector_i_meta SET v = ?1 WHERE k = 'format'",
             [format],
@@ -1526,7 +1532,7 @@ fn malformed_widths_are_refused_by_graph_operations() {
                 .is_err()
         );
     }
-    c.execute_batch("UPDATE humemdb_vector_i_meta SET v = 2 WHERE k = 'bits'; DELETE FROM humemdb_vector_i_meta WHERE k = 'type'")
+    c.execute_batch("UPDATE humemdb_vector_i_meta SET v = 6 WHERE k = 'format'; UPDATE humemdb_vector_i_meta SET v = 2 WHERE k = 'bits'; DELETE FROM humemdb_vector_i_meta WHERE k = 'type'")
         .unwrap();
     assert!(search(&c, &r.vector(), 1).is_err());
     c.execute_batch("DELETE FROM humemdb_vector_i_meta WHERE k IN ('bits', 'format')")
@@ -1539,12 +1545,13 @@ fn malformed_widths_are_refused_by_graph_operations() {
 fn an_index_of_another_format_is_refused() {
     let dir = Dir::new("newer");
     let (c, mut r) = filled(&dir, 300);
-    // 3 is that of an index of float16 vectors, and this one has float32
+    // 2 to 5 are those of 0.12.0 and before
     for (format, says) in [
-        (6, "newer"),
-        (5, "damaged"),
-        (4, "damaged"),
-        (3, "damaged"),
+        (7, "newer"),
+        (5, "create it again"),
+        (4, "create it again"),
+        (3, "create it again"),
+        (2, "create it again"),
         (1, "create it again"),
     ] {
         c.execute(
@@ -2665,23 +2672,18 @@ fn a_float16_index_through_writes_transactions_and_a_reopen() {
     assert!(e.contains("vector_from_json(vector_to_json(?))"), "{e}");
 }
 
-/// The meta table of 0.8.1 has no type.
 #[test]
-fn an_index_that_does_not_say_its_type_is_one_of_float32() {
+fn an_index_that_does_not_say_its_type_is_damaged() {
     let dir = Dir::new("no-type");
     let (c, mut r) = filled(&dir, 300);
-    c.execute("DELETE FROM humemdb_vector_i_meta WHERE k = 'type'", [])
-        .unwrap();
-    assert_eq!(vector_type(&c, "i").unwrap(), VectorType::Float32);
-    insert(&c, 301, &r.vector());
-    walked(&c, &r.vector(), 10);
-    c.execute(
-        "INSERT INTO humemdb_vector_i_meta VALUES('type', 'int4')",
-        [],
-    )
-    .unwrap();
-    let e = search(&c, &r.vector(), 1).unwrap_err().to_string();
-    assert!(e.contains("damaged"), "{e}");
+    for damage in [
+        "UPDATE humemdb_vector_i_meta SET v = 'int4' WHERE k = 'type'",
+        "DELETE FROM humemdb_vector_i_meta WHERE k = 'type'",
+    ] {
+        c.execute(damage, []).unwrap();
+        let e = search(&c, &r.vector(), 1).unwrap_err().to_string();
+        assert!(e.contains("damaged"), "{e}");
+    }
 }
 
 #[test]

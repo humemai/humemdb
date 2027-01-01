@@ -26,13 +26,18 @@ const ROW: &str = "humemdb_vector_row";
 const STATEMENTS: usize = 64;
 
 /// The tables of an index: the end of the name, and the columns.
-const TABLES: [(&str, &str); 6] = [
+const TABLES: [(&str, &str); 8] = [
     ("meta", "(k TEXT PRIMARY KEY, v)"),
     (
         "code",
         "(slot INTEGER PRIMARY KEY, id INTEGER NOT NULL, code BLOB NOT NULL)",
     ),
     ("link", "(slot INTEGER PRIMARY KEY, links BLOB NOT NULL)"),
+    (
+        "same",
+        "(slot INTEGER, id INTEGER, PRIMARY KEY(slot, id)) WITHOUT ROWID",
+    ),
+    ("hash", "(slot INTEGER PRIMARY KEY, hash INTEGER NOT NULL)"),
     (
         "log",
         "(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER)",
@@ -464,7 +469,8 @@ fn make(
             conn.execute_batch(&format!("CREATE TABLE main.{p}_{table}{columns}"))?;
         }
         conn.execute_batch(&format!(
-            "CREATE INDEX main.{p}_column ON {vectors}({vector}) WHERE 0;
+            "CREATE INDEX main.{p}_hashed ON {p}_hash(hash);
+             CREATE INDEX main.{p}_column ON {vectors}({vector}) WHERE 0;
              CREATE TRIGGER main.{p}_insert AFTER INSERT ON {t} BEGIN {new} END;
              CREATE TRIGGER main.{p}_update AFTER UPDATE{of} ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
              CREATE TRIGGER main.{p}_delete AFTER DELETE ON {t} BEGIN {old} END;",
@@ -486,7 +492,7 @@ fn make(
         }
         put.execute(("metric", metric.name()))?;
         put.execute(("type", vectors.vector_type.name()))?;
-        put.execute(("format", index::format_of(vectors.vector_type, graph)))?;
+        put.execute(("format", index::FORMAT))?;
         let default = GraphSettings::default();
         if graph.quantization_bits != default.quantization_bits {
             put.execute(("bits", graph.quantization_bits))?;

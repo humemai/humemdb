@@ -6812,7 +6812,7 @@ fn notice(n: &Notice) -> String {
         Notice::NodeLabelAsType { name, table } => format!(
             "the relationship type {name} is not in the mapping: {name} is the label of the node table {table}, not a relationship type. \
              A table with a key of its own is a node: a relationship type is a table that CREATE REL TABLE declares, or one whose \
-             primary key is its two foreign keys"
+             two foreign keys are its primary key, or are unique and NOT NULL beside a key of its own"
         ),
         Notice::TypeAsLabel(t) => format!(
             "the label {t} is not in the mapping: {t} is a relationship type here, written in brackets as in -[:{t}]->, not a label of a node"

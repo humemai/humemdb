@@ -26,6 +26,8 @@ fn mapping() -> Mapping {
                 .collect(),
             primary_key: vec!["id".into()],
             unique: vec![],
+            unique_indexes: Vec::new(),
+            not_null: Vec::new(),
             foreign_keys: vec![],
         }],
     };

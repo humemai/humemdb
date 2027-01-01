@@ -39,14 +39,18 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
             ..Table::default()
         };
         let mut pk: Vec<(i64, String)> = Vec::new();
-        let mut st =
-            db.prepare("SELECT name, type, pk FROM pragma_table_info(?1, 'main') ORDER BY cid")?;
+        let mut st = db.prepare(
+            "SELECT name, type, pk, \"notnull\" FROM pragma_table_info(?1, 'main') ORDER BY cid",
+        )?;
         let mut rows = st.query([&name])?;
         while let Some(r) = rows.next()? {
             let column: String = r.get(0)?;
             let position: i64 = r.get(2)?;
             if position > 0 {
                 pk.push((position, column.clone()));
+            }
+            if r.get(3)? {
+                table.not_null.push(column.clone());
             }
             table.columns.push(Column {
                 name: column,
@@ -68,6 +72,23 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
                 .query_map([&index], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             table.unique.push(columns);
+        }
+        let indexes: Vec<String> = db
+            .prepare(
+                "SELECT name FROM pragma_index_list(?1, 'main') WHERE \"unique\" = 1 AND origin = 'c' \
+                 AND partial = 0 ORDER BY seq DESC",
+            )?
+            .query_map([&name], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for index in indexes {
+            // an expression has no column name: such an index is not one of columns
+            let columns: Vec<Option<String>> = db
+                .prepare("SELECT name FROM pragma_index_info(?1, 'main') ORDER BY seqno")?
+                .query_map([&index], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if let Some(columns) = columns.into_iter().collect() {
+                table.unique_indexes.push(columns);
+            }
         }
         let mut st = db.prepare(
             "SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1, 'main') \

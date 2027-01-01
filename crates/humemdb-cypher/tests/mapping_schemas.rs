@@ -27,6 +27,8 @@ fn table(
             .collect(),
         primary_key: cols(pk),
         unique: vec![],
+        unique_indexes: Vec::new(),
+        not_null: Vec::new(),
         foreign_keys: fks
             .iter()
             .map(|(c, t, r)| ForeignKey {
@@ -343,7 +345,8 @@ fn a_table_without_a_key_is_reported() {
 
 #[test]
 fn a_table_with_its_own_key_and_two_references_is_ambiguous() {
-    // person(id) and knows(id, a, b, since): knows has a key of its own, so it stays a node
+    // person(id) and knows(id, a, b, since): knows has a key of its own and no unique pair, so it
+    // stays a node
     let c = Catalog {
         tables: vec![
             table("person", &[("id", I), ("name", "TEXT")], &["id"], &[]),

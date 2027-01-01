@@ -748,7 +748,9 @@ impl Database {
         #[cfg(feature = "analytics")]
         copy_life::watch_end();
         // open the writer: it sets the file up (WAL is kept in the file)
-        drop(db.writer_lease()?);
+        let writer = db.writer_lease()?;
+        catalog::refuse_stored_graph(&writer.conn)?;
+        drop(writer);
         // a failure leaves the log as it is, and the database opens all the same
         #[cfg(feature = "analytics")]
         let _ = db.drop_stray_capture();
@@ -5714,7 +5716,6 @@ impl Connection {
             // is compiled without the declarations that no longer fit (#511)
             Err(e) => match &route {
                 Some(humemdb_cypher::graph_schema::Route::OnTable(_)) => {
-                    catalog::refuse_stored_graph(&self.conn)?;
                     let catalog = catalog::read_catalog(&self.conn)?;
                     let mut m = catalog::base_mapping(&catalog, sh.declared.as_ref())?;
                     m.record(catalog::read_record(&self.conn)?);

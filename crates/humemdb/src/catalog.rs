@@ -278,7 +278,7 @@ fn facts(db: &Connection, table: &str) -> rusqlite::Result<Vec<FactRow>> {
 
 /// Up to 0.11.0 a file could hold a graph that was stored in the record, under this kind, and
 /// that the tables were read through. It is not read any more, and reading the tables without it
-/// would give other labels and relationships, so a file that holds one has no mapping.
+/// would give other labels and relationships, so such a file is not opened.
 pub(crate) fn refuse_stored_graph(db: &Connection) -> Result<()> {
     let stored = read_record_rows(db)?
         .into_iter()
@@ -286,15 +286,16 @@ pub(crate) fn refuse_stored_graph(db: &Connection) -> Result<()> {
     let Some(r) = stored else {
         return Ok(());
     };
-    Err(crate::Error::Misuse(crate::Message::with_fix(
+    Err(crate::Error::Open(crate::Message::with_fix(
         format!(
-            "the database file holds the stored graph {}, which HumemDB reads no longer, and without \
-             it the tables would give other labels and relationships: ",
+            "the database file holds the stored graph {}, which HumemDB reads no longer: ",
             r.name
         ),
-        "open the file with HumemDB 0.11.0, or remove the stored graph with the SQL statement \
-         DELETE FROM humemdb_objects WHERE kind = 'PROPERTY GRAPH', after which the tables are \
-         read by their keys and declarations",
+        format!(
+            "open it with HumemDB 0.11.0 and run DROP PROPERTY GRAPH {}, after which the tables \
+             are read by their keys and declarations",
+            r.name
+        ),
     )))
 }
 
@@ -410,7 +411,6 @@ fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
 /// The mapping to compile against: the one given at open, or the one inferred from the catalog,
 /// with the declared tables on top, the record and the facts of its node tables added.
 pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
-    refuse_stored_graph(db)?;
     let catalog = read_catalog(db)?;
     let mut mapping = base_mapping(&catalog, declared)?;
     let declared = read_declared(db)?;

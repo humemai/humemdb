@@ -331,6 +331,4 @@ From Rust, `Options::with_mapping` takes a `Mapping` value built in code; the ty
 
 Up to 0.11.0, HumemDB also read the SQL/PGQ statement `CREATE PROPERTY GRAPH`, which stored a graph in the file over tables made with SQL. It could give a label or a relationship type another name, map a link column without `REFERENCES`, a view, or a table without a key, read a column as a date (`CAST`), and read labels and properties from the values of columns (`DYNAMIC LABEL` and `DYNAMIC PROPERTIES`). 0.11.0 is the last release with it. Its code is at the tag [0.11.0](https://github.com/humemai/humemdb/tree/0.11.0): the parser in `crates/humemdb-cypher/src/graph_ddl.rs`, the storing in `crates/humemdb/src/lib.rs` and `crates/humemdb/src/catalog.rs`, and the tests in `crates/humemdb/tests/property_graph.rs`.
 
-A database file that holds such a graph is not read as if it had none, since the tables would then give other labels and relationships. Cypher statements fail with an error that names the graph. Open the file with 0.11.0, or remove the graph with this SQL statement, after which the tables are read by their keys and declarations:
-
-    DELETE FROM humemdb_objects WHERE kind = 'PROPERTY GRAPH'
+A database file that still holds such a graph does not open, since the tables without it would give other labels and relationships. Open it with 0.11.0 and run `DROP PROPERTY GRAPH` with the name that the error gives.

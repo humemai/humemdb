@@ -1688,6 +1688,9 @@ struct UnreadPart {
     limit: Option<i64>,
 }
 
+/// The most columns SQLite takes in one result (`SQLITE_MAX_COLUMN` as built).
+const MAX_RESULT_COLUMNS: usize = 2000;
+
 /// A `CALL { }` that runs once for each row before it (see [`Planner::call_per_row`]).
 struct PerRow {
     /// The table of the rows before the CALL, and the alias its scans have here.
@@ -2639,13 +2642,14 @@ impl Planner<'_> {
             return Ok(input);
         }
         self.cols = columns;
+        // A UNION compares every column, and SQLite takes no more than it takes in a result.
+        // Past that, group over UNION ALL: the number of the outer row decides the outer variables.
+        let wide = all == Some(false) && names.len() > MAX_RESULT_COLUMNS;
         let mut union = Plan::Union {
             inputs,
-            distinct: None,
+            distinct: (all == Some(false) && !wide).then(|| vec![false; names.len()]),
         };
-        // UNION as a grouping over UNION ALL: the number of the outer row decides the outer
-        // variables, whose columns may be more than a UNION can compare
-        if all == Some(false) {
+        if wide {
             compared.push(names[0].clone());
             let from = self.name("call");
             union = Plan::Aggregate {
@@ -4890,16 +4894,8 @@ impl Planner<'_> {
                 }
             }
         }
-        // Inside a CALL, DISTINCT compares the values above and the number of the outer row,
-        // which decides the outer variables. A SELECT DISTINCT would also compare each of
-        // their columns, past SQLite's limit of 2000 for wide nodes. So it groups by those
-        // two, and the outer columns are read only where a later clause does.
-        let per_row_distinct = p.distinct && self.per_row.is_some() && partition_flags.is_empty();
-        let compared: Vec<SExpr> = if per_row_distinct && !grouping {
-            items.iter().map(|(e, _)| e.clone()).collect()
-        } else {
-            Vec::new()
-        };
+        let returned = items.len();
+        let unpartitioned = partition_flags.is_empty();
         // inside a CALL, the number of the outer row and its variables go along
         let mut carried_row = None;
         let mut carried = Vec::new();
@@ -4920,6 +4916,18 @@ impl Planner<'_> {
             carried = self.pass_outer(&layouts, &mut items)?;
             carried_row = Some(rid);
         }
+        // Inside a CALL, DISTINCT also takes each column of the outer variables. Where that
+        // passes what SQLite takes in a result, group by the returned values and the number of
+        // the outer row instead: the number decides the outer variables.
+        let per_row_distinct = p.distinct
+            && self.per_row.is_some()
+            && unpartitioned
+            && items.len() > MAX_RESULT_COLUMNS;
+        let compared: Vec<SExpr> = if per_row_distinct && !grouping {
+            items[..returned].iter().map(|(e, _)| e.clone()).collect()
+        } else {
+            Vec::new()
+        };
         // The collect/UNWIND rewrite emits each entity directly. All rows
         // from the original group still share one precision, even when the
         // collected entities are distinct. Inside a CALL a group is of one outer row.
@@ -5033,7 +5041,7 @@ impl Planner<'_> {
             carried = outer;
             joined
         } else if grouping {
-            // in a CALL the grouping keys and the outer row already tell the rows apart
+            // in a wide CALL the grouping keys and the outer row already tell the rows apart
             Plan::Aggregate {
                 input: Box::new(rel),
                 items,

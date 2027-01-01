@@ -1578,19 +1578,16 @@ fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Er
         )));
         vec![(old.as_str(), RENAMING), (RENAMING, to)]
     } else {
-        // SQLite rewrites a temp view or trigger that reads the table to the new name without
-        // `main.`, which a temp table of that name would then take
+        // queries read the table without `main.`, and so do the temp views and triggers that
+        // SQLite rewrites: a temp table of the new name would take their place
         steps.push(check(format!(
             "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM temp.sqlite_schema \
-             WHERE type IN ('table', 'view') AND name = {} COLLATE NOCASE AND EXISTS (SELECT 1 \
-             FROM temp.sqlite_schema WHERE type IN ('view', 'trigger') AND instr(lower(sql), \
-             lower({})) > 0)",
+             WHERE type IN ('table', 'view') AND name = {} COLLATE NOCASE",
             lit(&format!(
-                "temp.{to} exists, and a temp view or trigger that reads {old} would read it \
-                 after the rename: drop one of the two first, or use another name"
+                "temp.{to} exists, and would be read in place of the renamed table: drop it \
+                 first, or use another name"
             )),
             lit(to),
-            lit(&old),
         )));
         vec![(old.as_str(), to)]
     };

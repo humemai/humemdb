@@ -223,6 +223,20 @@ fn index_name(
     }
 }
 
+/// An unnamed search index keeps its name when its table is renamed, so an unnamed index of a
+/// new table of the old name can make the same name, which is no success then: the fix to say.
+fn name_of_another(mapping: &Mapping, name: &str, table: &str) -> Option<String> {
+    let other = mapping
+        .record
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(name) && !r.table.eq_ignore_ascii_case(table))?;
+    Some(format!(
+        "the name {name}, which HumemDB gives to this unnamed index, is taken by an index on \
+         {}: give this index a name",
+        other.table
+    ))
+}
+
 /// What the record says about one Cypher index or constraint.
 struct Entry<'a> {
     name: &'a str,
@@ -435,6 +449,11 @@ fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error>
     steps.push(exec(RECORD_DDL.to_owned()));
     for (table, columns) in &tables {
         let name = index_name(s.name.as_ref(), s.kind, table, columns, several);
+        if s.name.is_none()
+            && let Some(fix) = name_of_another(mapping, &name, table)
+        {
+            return Err(syntax::refuse_with(query, row, target.span, fix).into());
+        }
         // an index of Cypher compares as Cypher does, whatever the column declares (#235)
         let cols: Vec<String> = columns
             .iter()
@@ -786,19 +805,9 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         );
         return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
     }
-    // an unnamed index keeps its name when its table is renamed, so a new table of the old name
-    // can make the same name, which is no success either
     if s.name.is_none()
-        && let Some(other) = mapping
-            .record
-            .iter()
-            .find(|r| r.name.eq_ignore_ascii_case(&name) && !r.table.eq_ignore_ascii_case(n.table))
+        && let Some(fix) = name_of_another(mapping, &name, n.table)
     {
-        let fix = format!(
-            "the name {name}, which HumemDB gives to this unnamed index, is taken by an index on \
-             {}: give this index a name",
-            other.table
-        );
         return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
     }
     // `IF NOT EXISTS` is no success for an index that does not fit its table (#817): it is

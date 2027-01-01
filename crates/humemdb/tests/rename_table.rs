@@ -578,10 +578,12 @@ fn a_temp_table_takes_the_sql_statement_that_does_not_say_main() {
     db.execute_batch("CREATE TEMP TABLE person(x)").unwrap();
     db.execute("ALTER TABLE main.person RENAME TO human", &[])
         .unwrap();
-    db.cypher("ALTER TABLE human RENAME TO person", &[])
-        .unwrap();
-    db.cypher("ALTER TABLE person RENAME TO human", &[])
-        .unwrap();
+    // but not back to the name that the temp table has
+    let e = db
+        .cypher("ALTER TABLE human RENAME TO person", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("temp.person exists"), "{e}");
     assert_eq!(temp(&db, "person"), [[text("x")]]);
     assert_eq!(
         rows(&db, "MATCH (p:human {id: 1}) RETURN p.name"),
@@ -854,6 +856,19 @@ fn a_table_named_as_the_legacy_alter_pragma_does_not_hide_the_setting() {
 }
 
 #[test]
+fn a_table_is_not_renamed_to_the_name_of_a_temp_table() {
+    let db = db();
+    db.execute_batch("CREATE TEMP TABLE human(id)").unwrap();
+    let before = dump(&db);
+    let e = db
+        .cypher("ALTER TABLE person RENAME TO human", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("temp.human exists"), "{e}");
+    assert_eq!(dump(&db), before);
+}
+
+#[test]
 fn a_temp_view_of_the_table_is_not_handed_to_a_temp_table_of_the_new_name() {
     let db = db();
     db.execute_batch(
@@ -895,6 +910,14 @@ fn an_unnamed_search_index_does_not_take_a_renamed_index_for_its_own() {
         let e = db.cypher(q, &[]).unwrap_err().to_string();
         assert!(e.contains("is taken by an index on human"), "{q}: {e}");
     }
+    assert_eq!(dump(&db), before);
+    // nor does an unnamed range index, whose name ends with the property
+    db.cypher("ALTER TABLE person ADD name_fulltext STRING", &[])
+        .unwrap();
+    let before = dump(&db);
+    let q = "CREATE INDEX IF NOT EXISTS FOR (p:person) ON (p.name_fulltext)";
+    let e = db.cypher(q, &[]).unwrap_err().to_string();
+    assert!(e.contains("is taken by an index on human"), "{e}");
     assert_eq!(dump(&db), before);
     db.cypher(
         "CREATE FULLTEXT INDEX names IF NOT EXISTS FOR (p:person) ON EACH [p.name]",

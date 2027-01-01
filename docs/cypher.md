@@ -82,14 +82,13 @@ db = humemdb.connect(":memory:")
 db.cypher("CREATE NODE TABLE Person(id INT64, name STRING, PRIMARY KEY (id))")
 db.cypher("CREATE NODE TABLE Post(id INT64, image STRING, PRIMARY KEY (id))")
 db.cypher("CREATE NODE TABLE Comment(id INT64, content STRING, PRIMARY KEY (id))")
-db.cypher("CREATE REL TABLE wrote(FROM Person TO Post)")
-db.cypher("CREATE REL TABLE replied(FROM Person TO Comment)")
-db.cypher("CREATE (:Person {id: 1, name: 'Ada'})-[:wrote]->(:Post {id: 10, image: 'a.png'})")
-db.cypher("MATCH (p:Person {id: 1}) CREATE (p)-[:replied]->(:Comment {id: 11, content: 'yes'})")
+db.cypher("CREATE REL TABLE HAS_CREATOR(FROM Post TO Person, FROM Comment TO Person)")
+db.cypher("CREATE (:Person {id: 1, name: 'Ada'})<-[:HAS_CREATOR]-(:Post {id: 10, image: 'a.png'})")
+db.cypher("MATCH (p:Person {id: 1}) CREATE (p)<-[:HAS_CREATOR]-(:Comment {id: 11, content: 'yes'})")
 
 result = db.cypher(
     """
-    MATCH (p:Person {id: 1})-[:wrote|replied]->(m:Post|Comment)
+    MATCH (p:Person {id: 1})<-[:HAS_CREATOR]-(m:Post|Comment)
     RETURN labels(m) AS labels, m.id AS id, m.image AS image, m.content AS content
     ORDER BY id
     """

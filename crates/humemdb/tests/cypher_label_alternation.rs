@@ -10,23 +10,20 @@ fn db() -> Database {
          CREATE NODE TABLE Forum(id INT64, PRIMARY KEY (id));
          CREATE NODE TABLE Post(id INT64, content STRING, image STRING, PRIMARY KEY (id));
          CREATE NODE TABLE Comment(id INT64, content STRING, PRIMARY KEY (id));
-         CREATE REL TABLE postBy(FROM Post TO Person);
-         CREATE REL TABLE commentBy(FROM Comment TO Person);
-         CREATE REL TABLE likesPost(FROM Person TO Post);
-         CREATE REL TABLE likesComment(FROM Person TO Comment);
-         CREATE REL TABLE onPost(FROM Comment TO Post);
-         CREATE REL TABLE onComment(FROM Comment TO Comment);
+         CREATE REL TABLE HAS_CREATOR(FROM Post TO Person, FROM Comment TO Person);
+         CREATE REL TABLE LIKES(FROM Person TO Post, FROM Person TO Comment);
+         CREATE REL TABLE REPLY_OF(FROM Comment TO Post, FROM Comment TO Comment);
          CREATE REL TABLE holds(FROM Forum TO Post);
          INSERT INTO Person VALUES (1, 'Ann'), (2, 'Bob'), (3, 'Cid');
          INSERT INTO Forum VALUES (1);
          INSERT INTO Post VALUES (1, 'p1', 'a.png'), (2, NULL, 'b.png');
          INSERT INTO Comment VALUES (1, 'c1'), (3, 'c3'), (4, 'c4');
-         INSERT INTO postBy(src, dst) VALUES (1, 1), (2, 2);
-         INSERT INTO commentBy(src, dst) VALUES (1, 2), (3, 1), (4, 1);
-         INSERT INTO likesPost(src, dst) VALUES (3, 1);
-         INSERT INTO likesComment(src, dst) VALUES (3, 3);
-         INSERT INTO onPost(src, dst) VALUES (1, 1);
-         INSERT INTO onComment(src, dst) VALUES (3, 1), (4, 3);
+         INSERT INTO HAS_CREATOR_Post_Person(src, dst) VALUES (1, 1), (2, 2);
+         INSERT INTO HAS_CREATOR_Comment_Person(src, dst) VALUES (1, 2), (3, 1), (4, 1);
+         INSERT INTO LIKES_Person_Post(src, dst) VALUES (3, 1);
+         INSERT INTO LIKES_Person_Comment(src, dst) VALUES (3, 3);
+         INSERT INTO REPLY_OF_Comment_Post(src, dst) VALUES (1, 1);
+         INSERT INTO REPLY_OF_Comment_Comment(src, dst) VALUES (3, 1), (4, 3);
          INSERT INTO holds(src, dst) VALUES (1, 1), (1, 2);",
     )
     .unwrap();
@@ -104,38 +101,38 @@ fn a_node_pattern_reads_the_rows_of_every_named_table() {
 fn hops_optional_match_and_predicates_reach_both_tables() {
     check(&[
         (
-            "MATCH (m:Post|Comment)-[:postBy|commentBy]->(p:Person {id: 1}) \
+            "MATCH (m:Post|Comment)-[:HAS_CREATOR]->(p:Person {id: 1}) \
              RETURN labels(m)[0], m.id ORDER BY m.id, labels(m)[0]",
             "Post,1; Comment,3; Comment,4",
         ),
         (
-            "MATCH (p:Person {id: 3})-[:likesPost|likesComment]->(m:Post|Comment) \
+            "MATCH (p:Person {id: 3})-[:LIKES]->(m:Post|Comment) \
              RETURN labels(m)[0], m.content",
             "Comment,c3; Post,p1",
         ),
         (
-            "MATCH (p:Person)<-[:postBy|commentBy]-(m:Post|Comment) \
+            "MATCH (p:Person)<-[:HAS_CREATOR]-(m:Post|Comment) \
              RETURN p.name, count(m) ORDER BY p.name",
             "Ann,3; Bob,2",
         ),
         (
-            "MATCH (p:Person) OPTIONAL MATCH (p)<-[:postBy|commentBy]-(m:Post|Comment) \
+            "MATCH (p:Person) OPTIONAL MATCH (p)<-[:HAS_CREATOR]-(m:Post|Comment) \
              RETURN p.name, count(m) ORDER BY p.name",
             "Ann,3; Bob,2; Cid,0",
         ),
         (
-            "MATCH (p:Person) WHERE NOT (p)<-[:postBy|commentBy]-(:Post|Comment) RETURN p.name",
+            "MATCH (p:Person) WHERE NOT (p)<-[:HAS_CREATOR]-(:Post|Comment) RETURN p.name",
             "Cid",
         ),
         (
             "MATCH (p:Person) \
-             WHERE EXISTS { (p)-[:likesPost|likesComment]->(m:Post|Comment) WHERE m.id = 3 } \
+             WHERE EXISTS { (p)-[:LIKES]->(m:Post|Comment) WHERE m.id = 3 } \
              RETURN p.name",
             "Cid",
         ),
         (
             "MATCH (m:Post|Comment {id: 1}) \
-             OPTIONAL MATCH (m)<-[:onPost|onComment]-(c:Comment) RETURN labels(m)[0], c.id",
+             OPTIONAL MATCH (m)<-[:REPLY_OF]-(c:Comment) RETURN labels(m)[0], c.id",
             "Comment,3; Post,1",
         ),
     ]);
@@ -145,18 +142,18 @@ fn hops_optional_match_and_predicates_reach_both_tables() {
 fn variable_length_paths_start_and_end_on_either_table() {
     check(&[
         (
-            "MATCH (m:Post|Comment {id: 1})<-[:onPost|onComment*0..]-(c:Post|Comment) \
+            "MATCH (m:Post|Comment {id: 1})<-[:REPLY_OF*0..]-(c:Post|Comment) \
              RETURN labels(m)[0], labels(c)[0], c.id",
             "Comment,Comment,1; Comment,Comment,3; Comment,Comment,4; \
              Post,Comment,1; Post,Comment,3; Post,Comment,4; Post,Post,1",
         ),
         (
-            "MATCH (c:Comment {id: 4})-[:onPost|onComment*0..]->(m:Post|Comment) \
+            "MATCH (c:Comment {id: 4})-[:REPLY_OF*0..]->(m:Post|Comment) \
              RETURN labels(m)[0], m.id",
             "Comment,1; Comment,3; Comment,4; Post,1",
         ),
         (
-            "MATCH (m:Post|Comment {id: 4})-[:onPost|onComment*0..]->(root:Post)\
+            "MATCH (m:Post|Comment {id: 4})-[:REPLY_OF*0..]->(root:Post)\
              <-[:holds]-(f:Forum) RETURN labels(m)[0], root.id, f.id",
             "Comment,1,1",
         ),
@@ -167,8 +164,8 @@ fn variable_length_paths_start_and_end_on_either_table() {
 fn a_hop_searches_the_named_tables_by_their_indexes() {
     let db = db();
     for query in [
-        "MATCH (p:Person {id: 1})<-[:postBy|commentBy]-(m:Post|Comment) RETURN m.id",
-        "MATCH (p:Person {id: 3})-[:likesPost|likesComment]->(m:Post|Comment) RETURN m.id",
+        "MATCH (p:Person {id: 1})<-[:HAS_CREATOR]-(m:Post|Comment) RETURN m.id",
+        "MATCH (p:Person {id: 3})-[:LIKES]->(m:Post|Comment) RETURN m.id",
     ] {
         let found = db.explain(query, &[]).unwrap();
         let sql = found.steps[0].sql.as_deref().unwrap();
@@ -186,7 +183,7 @@ fn a_write_and_the_other_label_expressions_are_refused() {
     for query in [
         "CREATE (:Post|Comment {id: 9})",
         "MERGE (m:Post|Comment {id: 9})",
-        "MATCH (p:Person) CREATE (p)<-[:postBy]-(:Post|Comment {id: 9})",
+        "MATCH (p:Person) CREATE (p)<-[:HAS_CREATOR]-(:Post|Comment {id: 9})",
         "MATCH (m:Post&Comment) RETURN m.id",
         "MATCH (m:!Post) RETURN m.id",
         "MATCH (m:%) RETURN m.id",
@@ -210,7 +207,7 @@ fn after_the_match_a_node_is_deleted_but_not_set_or_linked() {
             "write.set.property",
         ),
         (
-            "MATCH (p:Person {id: 1}), (m:Post|Comment {id: 3}) CREATE (p)-[:likesComment]->(m)",
+            "MATCH (p:Person {id: 1}), (m:Post|Comment {id: 3}) CREATE (p)-[:LIKES]->(m)",
             "write.create.rel",
         ),
     ] {

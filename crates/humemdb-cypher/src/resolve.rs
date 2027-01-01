@@ -5006,11 +5006,6 @@ impl Resolver<'_> {
                         }
                     }
                 }
-                // an overwritten entry is left out, so that no later check reads it. Where one
-                // of them aggregates, all stay: they are written one over the other
-                let entries = self
-                    .last_of_each_key(entries.clone(), e.span)
-                    .unwrap_or(entries);
                 Expr::MapProjection(v, all, entries)
             }
         })

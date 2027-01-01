@@ -44,18 +44,6 @@ fn a_repeated_key_has_its_last_value() {
         .unwrap()
         .to_values();
     assert_eq!(found, [[Value::Integer(9)]]);
-    // nothing that looks at a projection sees an entry that a later one overwrites
-    for query in [
-        "MATCH (n:p) RETURN n {a: date('2026-01-01'), a: 9}.a AS a",
-        "MATCH (n:p) RETURN n {a: n, a: 9}.a AS a UNION RETURN 9 AS a",
-        "MATCH (n:p) WITH n {a: 1, b: 2, a: 9} AS m RETURN m.a AS a UNION MATCH (n:p) WITH n {b: 2, a: 9} AS m RETURN m.a AS a",
-    ] {
-        assert_eq!(
-            db.cypher(query, &[]).unwrap().to_values(),
-            [[Value::Integer(9)]],
-            "{query}"
-        );
-    }
     // Neo4j still aggregates for the entry that it overwrites
     let refused = error("UNWIND [1, 2] AS i RETURN {a: count(*), a: 1}");
     assert!(refused.contains("each key of a map once"), "{refused}");

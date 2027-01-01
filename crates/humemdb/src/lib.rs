@@ -5716,6 +5716,7 @@ impl Connection {
             // is compiled without the declarations that no longer fit (#511)
             Err(e) => match &route {
                 Some(humemdb_cypher::graph_schema::Route::OnTable(_)) => {
+                    catalog::refuse_stored_graph(&self.conn)?;
                     let catalog = catalog::read_catalog(&self.conn)?;
                     let mut m = catalog::base_mapping(&catalog, sh.declared.as_ref())?;
                     m.record(catalog::read_record(&self.conn)?);

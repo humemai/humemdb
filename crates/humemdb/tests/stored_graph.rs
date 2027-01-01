@@ -26,11 +26,27 @@ fn a_file_with_a_stored_graph_is_not_opened() {
     for part in [
         "holds the stored graph g",
         "HumemDB 0.11.0",
-        "DROP PROPERTY GRAPH g",
+        "DROP PROPERTY GRAPH \"g\"",
     ] {
         assert!(text.contains(part), "{part} not in: {text}");
     }
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_stored_graph_that_appears_while_the_file_is_open_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE NODE TABLE city (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.cypher("MATCH (c:city) RETURN c.id", &[]).unwrap();
+    db.execute(STORED, &[]).unwrap();
+    // 0.11.0 moves the schema version when it stores a graph
+    db.execute_batch("CREATE TABLE person (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    for query in ["MATCH (c:city) RETURN c.id", "DROP TABLE city"] {
+        let text = db.cypher(query, &[]).unwrap_err().to_string();
+        assert!(text.contains("holds the stored graph g"), "{query}: {text}");
+    }
 }
 
 #[test]

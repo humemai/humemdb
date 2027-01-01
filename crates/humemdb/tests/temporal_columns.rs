@@ -596,6 +596,8 @@ fn a_not_null_date_or_datetime_is_compared() {
                 let copy = db
                     .cypher_on(&q, &[], humemdb::Engine::DuckDb)
                     .unwrap_or_else(|e| panic!("{ty}: {q}: {e}"));
+                // the checks make it more than one query, so it does not go to the copy
+                assert_eq!(copy.engine, humemdb::Engine::Sqlite, "{ty}: {q}");
                 assert_eq!(copy.rows.to_values(), got, "{ty}: {q}");
             }
         }

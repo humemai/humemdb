@@ -16,8 +16,9 @@ struct Written<'a> {
     name: &'a str,
     is_type: bool,
     properties: Vec<(&'a str, &'static str)>,
-    /// The node patterns that make a row, and the values of `id` that they give.
-    nodes: usize,
+    /// For each node pattern that makes a row, the properties that give the row a value, and the
+    /// values of `id` of all of them.
+    rows: Vec<Vec<&'a str>>,
     ids: Vec<String>,
     /// The property names of a `MERGE` of one node.
     merged: Option<Vec<&'a str>>,
@@ -144,7 +145,16 @@ impl<'a> Walk<'a> {
                 Some(ast::Properties::Parameter(_)) => return Err(None),
             };
             let w = self.entry(&label.text, false);
-            w.nodes += 1;
+            if repeats(entries) {
+                return Err(None);
+            }
+            w.rows.push(
+                entries
+                    .iter()
+                    .filter(|(_, v)| v.kind != ast::ExprKind::Null)
+                    .map(|(k, _)| k.text.as_str())
+                    .collect(),
+            );
             if merge {
                 if w.merged.is_some() || entries.is_empty() {
                     return Err(None);
@@ -158,7 +168,7 @@ impl<'a> Walk<'a> {
                         ast::ExprKind::String(s) => w.ids.push(format!("s{s}")),
                         ast::ExprKind::Unary(ast::UnaryOp::Negate, x) => match x.kind {
                             ast::ExprKind::Integer(i) => {
-                                w.ids.push(format!("i{}", i.wrapping_neg()));
+                                w.ids.push(format!("i{}", i.checked_neg().ok_or(None)?));
                             }
                             _ => return Err(None),
                         },
@@ -193,6 +203,9 @@ impl<'a> Walk<'a> {
             match &r.properties {
                 None => {}
                 Some(ast::Properties::Map(entries)) => {
+                    if repeats(entries) {
+                        return Err(None);
+                    }
                     for (key, value) in entries {
                         self.property(&t.text, true, &key.text, value)?;
                     }
@@ -208,7 +221,8 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    fn set(&mut self, item: &'a ast::SetItem) -> Result<(), No> {
+    /// `updates` is false for `ON CREATE SET`, whose values are those of a new row.
+    fn set(&mut self, item: &'a ast::SetItem, updates: bool) -> Result<(), No> {
         let ast::SetItem::Property {
             variable,
             key,
@@ -219,7 +233,14 @@ impl<'a> Walk<'a> {
             return Err(None);
         };
         let (name, is_type) = self.variable(variable).ok_or(None)?;
-        self.entry(name, is_type).sets.push(&key.text);
+        if updates {
+            self.entry(name, is_type).sets.push(&key.text);
+        } else if !is_type
+            && value.kind != ast::ExprKind::Null
+            && let Some(row) = self.entry(name, is_type).rows.last_mut()
+        {
+            row.push(&key.text);
+        }
         self.property(name, is_type, &key.text, value)
     }
 
@@ -263,8 +284,11 @@ impl<'a> Walk<'a> {
                 if rewrites(m) {
                     return Err(None);
                 }
-                for item in m.on_create.iter().chain(&m.on_match) {
-                    self.set(item)?;
+                for item in &m.on_create {
+                    self.set(item, false)?;
+                }
+                for item in &m.on_match {
+                    self.set(item, true)?;
                 }
             }
             ast::Clause::Set(s) => {
@@ -274,7 +298,7 @@ impl<'a> Walk<'a> {
                     {
                         return Err(None);
                     }
-                    self.set(item)?;
+                    self.set(item, true)?;
                 }
             }
             ast::Clause::Return(_) => {}
@@ -282,6 +306,14 @@ impl<'a> Walk<'a> {
         }
         Ok(())
     }
+}
+
+/// Whether a map writes a property twice, which no write takes.
+fn repeats(entries: &[(ast::Name, ast::Expr)]) -> bool {
+    entries
+        .iter()
+        .enumerate()
+        .any(|(i, (k, _))| entries[..i].iter().any(|(x, _)| x.text == k.text))
 }
 
 /// The variable and the key that a `SET` item writes, where it writes one property.
@@ -331,7 +363,7 @@ fn literal(e: &ast::Expr, what: &str) -> Result<Option<&'static str>, No> {
         E::String(_) => "STRING",
         E::Bool(_) => "BOOL",
         E::Unary(ast::UnaryOp::Negate, x) => match x.kind {
-            E::Integer(_) => "INT64",
+            E::Integer(i) if i.checked_neg().is_some() => "INT64",
             E::Float(_) => "DOUBLE",
             _ => return Err(None),
         },
@@ -514,7 +546,7 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                             }
                             [] => all
                                 .iter()
-                                .any(|x| !x.is_type && x.name == label && x.nodes > 0),
+                                .any(|x| !x.is_type && x.name == label && !x.rows.is_empty()),
                             _ => false,
                         };
                         if !declared && known(m, label, false).is_none() {
@@ -557,7 +589,8 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
         let sources: Vec<usize> = m.sources_of(w.name).collect();
         let (names, has) = match sources.as_slice() {
             [] => {
-                if w.nodes == 0 {
+                // the table to declare is keyed by `id`, which a `SET` does not change
+                if w.rows.is_empty() || w.sets.iter().any(|k| k.eq_ignore_ascii_case("id")) {
                     return Err(None);
                 }
                 if w.ids.is_empty() {
@@ -573,7 +606,7 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                     let mut values = w.ids.clone();
                     values.sort_unstable();
                     values.dedup();
-                    if walk.matched || values.len() != w.nodes {
+                    if walk.matched || values.len() != w.rows.len() {
                         return Err(None);
                     }
                 }
@@ -599,6 +632,29 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
                     return Err(None);
                 }
                 alter(m, &n.table, &n.properties, w, &mut run)?;
+                // a new row gives each key column that the database does not fill
+                let filled = |key: &String| {
+                    m.tables.get(&n.table).is_some_and(|f| {
+                        f.rowid
+                            .as_ref()
+                            .is_some_and(|c| c.eq_ignore_ascii_case(key))
+                            || f.columns
+                                .iter()
+                                .any(|c| c.name.eq_ignore_ascii_case(key) && c.default.is_some())
+                    })
+                };
+                let given = |key: &String| {
+                    w.rows.iter().all(|row| {
+                        row.iter().any(|name| {
+                            n.properties
+                                .iter()
+                                .any(|p| p.name == *name && p.column.eq_ignore_ascii_case(key))
+                        })
+                    })
+                };
+                if !n.key.iter().all(|key| filled(key) || given(key)) {
+                    return Err(None);
+                }
                 let new_name = |k: &&str| !n.properties.iter().any(|p| p.name == *k);
                 let added = w
                     .merged
@@ -627,7 +683,7 @@ fn plan(m: &Mapping, tree: &ast::Query) -> Result<Vec<String>, No> {
         if let Some(names) = names
             && *names != has
         {
-            if w.nodes != 1 || !names.iter().all(|k| plain(k)) {
+            if w.rows.len() != 1 || !names.iter().all(|k| plain(k)) {
                 return Err(None);
             }
             let each: Vec<String> = names.iter().map(|k| format!("n.{k}")).collect();

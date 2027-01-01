@@ -493,6 +493,82 @@ fn a_negative_integer_id() {
     );
 }
 
+#[test]
+fn a_set_of_the_key_of_a_table_to_declare() {
+    said(
+        &[],
+        "MERGE (n:Thing {id: 1}) SET n.id = 2",
+        "no node table has the label (:Thing)",
+    );
+    said(
+        &[],
+        "MERGE (n:Thing {name: 'x'}) SET n.id = 2",
+        "no node table has the label (:Thing)",
+    );
+}
+
+/// A node table whose key is a text, which the database does not fill.
+const C: &str = "CREATE NODE TABLE C(code STRING, PRIMARY KEY (code))";
+
+#[test]
+fn a_key_that_on_create_set_gives() {
+    let m = check(&[C], "MERGE (n:C {email: 'a'}) ON CREATE SET n.code = 'c'");
+    assert!(
+        m.contains("ALTER TABLE C ADD email STRING; CREATE CONSTRAINT"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_new_row_without_its_key_gets_no_statement() {
+    let setup = [
+        C,
+        "ALTER TABLE C ADD email STRING",
+        "CREATE CONSTRAINT FOR (n:C) REQUIRE n.email IS UNIQUE",
+    ];
+    for statement in [
+        "MERGE (n:C {email: 'a'}) ON CREATE SET n.age = 1",
+        "CREATE (:C {age: 1})",
+        "CREATE (:C {code: 'a', age: 1}), (:C)",
+    ] {
+        said(&setup, statement, "has no property age");
+    }
+    said(&[C], "MERGE (:C {email: 'a'})", "has no property email");
+    check(
+        &setup,
+        "MERGE (n:C {email: 'a'}) ON CREATE SET n.code = 'c', n.age = 1",
+    );
+}
+
+#[test]
+fn a_property_written_twice() {
+    said(
+        &[P],
+        "CREATE (:New) MERGE (:P {a: 1, a: 2})",
+        "no node table has the label (:New)",
+    );
+    said(
+        &[],
+        "CREATE (:Thing {a: 1, a: 2})",
+        "no node table has the label (:Thing)",
+    );
+    said(
+        &[],
+        "CREATE (:A)-[:R {w: 1, w: 2}]->(:B)",
+        "no node table has the label (:A)",
+    );
+}
+
+#[test]
+fn a_negation_that_overflows() {
+    for statement in [
+        "CREATE (:Thing {id: -(-9223372036854775808)})",
+        "CREATE (:Thing {a: -(-9223372036854775808)})",
+    ] {
+        said(&[], statement, "no node table has the label (:Thing)");
+    }
+}
+
 const ROWS_P: &str = "CREATE (:P {id: 1})";
 
 #[test]

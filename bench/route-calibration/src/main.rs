@@ -13,6 +13,8 @@ use humemdb::{Database, Engine, Value};
 use std::io::Write;
 use std::time::Instant;
 
+mod shapes;
+
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
 struct Read {
@@ -92,6 +94,11 @@ fn reads(n: i64) -> Vec<Read> {
 
 /// The fixture, deterministic: the same rows on every host.
 fn make(path: &str, n: i64) -> R<()> {
+    make_with(path, n, "")
+}
+
+/// [`make`] with the tables of `more` added before the copy is built.
+fn make_with(path: &str, n: i64, more: &str) -> R<()> {
     let db = Database::open(path)?;
     let numbers = |k: i64| {
         format!("WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < {k})")
@@ -110,6 +117,7 @@ fn make(path: &str, n: i64) -> R<()> {
          CREATE INDEX memories_session ON memories (session, created);
          CREATE INDEX notes_memory ON notes (memory_id);
          CREATE INDEX metrics_sensor ON metrics (sensor, ts);
+         {more}
          ANALYZE;",
         all = numbers(n),
         agents = numbers(1000),
@@ -265,6 +273,23 @@ fn main() -> R<()> {
     match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["make", db, rows] => make(db, rows.parse()?),
         ["run", db, rows, group, threads, rep, out] => run(db, rows.parse()?, group, threads.parse()?, rep.parse()?, out),
+        ["shapes-make", db, rows] => shapes::make(db, rows.parse()?),
+        ["shapes-load", db, setup] => shapes::load(db, setup),
+        ["shapes-list", rows] => {
+            for s in shapes::shapes(rows.parse()?) {
+                println!("{}\t{}\t{}", s.family, s.name, s.text);
+            }
+            Ok(())
+        }
+        ["shapes", db, rows, shard, threads, rep, out, file @ ..] if file.len() <= 1 => {
+            let (from, of) = shard.split_once('/').ok_or("the shard is <i>/<n>")?;
+            let n: i64 = rows.parse()?;
+            let list = match file.first() {
+                Some(f) => shapes::from_file(f)?,
+                None => shapes::shapes(n),
+            };
+            shapes::run(db, n, (from.parse()?, of.parse()?), threads.parse()?, rep.parse()?, out, list)
+        }
         _ => Err("usage: route-calibration make <db> <rows> | run <db> <rows> <group> <duckdb-threads> <rep> <out.jsonl>".into()),
     }
 }

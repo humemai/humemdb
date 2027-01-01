@@ -14,6 +14,8 @@ publish = false
 
 [dependencies]
 humemdb = { path = "../../crates/humemdb", features = ["analytics"] }
+# the SQLite that humemdb links (the same pin), for the work counters of a statement, which humemdb does not hand out
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
 
 # The release profile of the workspace.
 [profile.release]

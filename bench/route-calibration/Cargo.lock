@@ -747,6 +747,7 @@ name = "humemdb-route-calibration"
 version = "0.12.0"
 dependencies = [
  "humemdb",
+ "rusqlite",
 ]
 
 [[package]]

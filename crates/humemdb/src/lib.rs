@@ -4230,6 +4230,12 @@ impl Connection {
         match humemdb_cypher::graph_schema::route(sql) {
             Some(Route::Create) => true,
             Some(Route::OnTable(table)) => {
+                // SQLite takes a temp table of the name, unless the statement says `main`
+                if !humemdb_cypher::graph_schema::names_main(sql)
+                    && self.shadowed_by_temp(&table).unwrap_or(false)
+                {
+                    return false;
+                }
                 catalog::read_declared(&self.conn)
                     .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(&table)))
                     || self.indexed_table_change(sql).is_some()
@@ -5816,6 +5822,7 @@ impl Connection {
                 mapping: &mapping,
                 catalog: &catalog::read_catalog(&self.conn)?,
                 declared: &catalog::read_declared(&self.conn)?,
+                given: sh.declared.as_ref(),
             };
             if let Some(program) = humemdb_cypher::graph_schema::compile(query, &world)? {
                 return Ok(program);

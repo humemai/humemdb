@@ -23,7 +23,7 @@
 //! | `TIMESTAMPTZ` | `TEXT` | datetime |
 
 use crate::element::{self, Element, EndRef, PropertyDef};
-use crate::mapping::{Catalog, Mapping, Recorded, Table, ValueType};
+use crate::mapping::{Catalog, Mapping, Recorded, RelationshipOrigin, Table, ValueType};
 use crate::render::quote;
 use crate::schema;
 use crate::syntax::ast::{Schema, SchemaKind, SchemaTarget};
@@ -54,6 +54,8 @@ pub struct World<'a> {
     pub mapping: &'a Mapping,
     pub catalog: &'a Catalog,
     pub declared: &'a [Declared],
+    /// The mapping given when the database was opened, whose table names no statement changes.
+    pub given: Option<&'a Mapping>,
 }
 
 // ---- tokens ----------------------------------------------------------------------------------
@@ -1513,6 +1515,16 @@ fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Er
             ));
         }
     }
+    if w.given.is_some_and(|m| names_table(m, &old)) {
+        return Err(fail(
+            q,
+            format!(
+                "the mapping given when the database was opened names the table {old}, and HumemDB \
+                 cannot change it: open the database with a mapping that does not name {old} (or \
+                 with none), rename the table, and then give a mapping with the new name"
+            ),
+        ));
+    }
     let rows = recorded(w, &old);
     if let Some(r) = rows.iter().find(|r| w.mapping.broken.contains_key(&r.name)) {
         return Err(fail(
@@ -1583,6 +1595,37 @@ fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Er
     Ok(program(steps))
 }
 
+fn names_table(m: &Mapping, table: &str) -> bool {
+    m.nodes.iter().any(|n| eq(&n.table, table))
+        || m.relationships.iter().any(|r| {
+            let (RelationshipOrigin::Table { table: holder, .. }
+            | RelationshipOrigin::ForeignKey { table: holder }) = &r.origin;
+            [holder, &r.from.table, &r.to.table]
+                .iter()
+                .any(|t| eq(t, table))
+        })
+}
+
+/// Where the statement of an FTS5 table names `table` as its content: the option itself, not the
+/// same text inside the quotes of a column name.
+fn content_option(sql: &str, option: &str) -> Option<usize> {
+    let mut quoted = None;
+    for (i, c) in sql.char_indices() {
+        match quoted {
+            // a doubled quote closes and opens again
+            Some(q) => {
+                if c == q {
+                    quoted = None;
+                }
+            }
+            None if c == '"' || c == '\'' => quoted = Some(c),
+            None if sql[i..].starts_with(option) => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
 /// The steps that make the record of an index, and the index, follow its table from `old` to
 /// `to`. The index of a constraint or a lookup that the user named, and a search index, keep
 /// their names, which statements use. An index that HumemDB named after the table is made again
@@ -1625,6 +1668,25 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
         };
         match made {
             Some((new, create)) => {
+                // `IF NOT EXISTS` would skip a name that is taken, and the old index would be gone
+                let drop = if r.kind == "UNIQUENESS" {
+                    "CONSTRAINT"
+                } else {
+                    "INDEX"
+                };
+                steps.push(check(format!(
+                    "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message \
+                     FROM main.sqlite_schema WHERE name = {} COLLATE NOCASE \
+                     AND name <> {} COLLATE NOCASE",
+                    lit(&format!(
+                        "the index of {} would be named {new} after the rename, and that name \
+                         is taken, so nothing is changed: run DROP {drop} {} first, rename the \
+                         table, and create it again with a name of your own",
+                        r.name, r.name
+                    )),
+                    lit(&new),
+                    lit(&r.object),
+                )));
                 steps.push(exec(format!(
                     "DROP INDEX IF EXISTS main.{}",
                     quote(&r.object)
@@ -1637,8 +1699,8 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
     } else if r.kind == "FULLTEXT" && r.object_type == "table" {
         // an FTS5 table over the table itself names it, and SQLite leaves that text alone
         let content = format!("content={}", lit(&r.table));
-        if r.sql.contains(&content) {
-            sql = r.sql.replacen(&content, &format!("content={}", lit(to)), 1);
+        if let Some(at) = content_option(&r.sql, &content) {
+            sql.replace_range(at..at + content.len(), &format!("content={}", lit(to)));
             let search = quote(&r.object);
             steps.push(exec(format!("DROP TABLE main.{search}")));
             after.push(exec(sql.clone()));

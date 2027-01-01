@@ -515,3 +515,150 @@ fn a_restricted_database_renames_too() {
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The unnamed constraint of `person(contact_email)` would get the name, but for the case, that
+/// the one of `Human_contact(email)` has.
+#[test]
+fn a_rename_never_loses_a_constraint_to_a_taken_index_name() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE person(id INT64, contact_email STRING, PRIMARY KEY (id));
+         CREATE NODE TABLE Human_contact(id INT64, email STRING, PRIMARY KEY (id));",
+    )
+    .unwrap();
+    for q in [
+        "CREATE CONSTRAINT FOR (p:person) REQUIRE p.contact_email IS UNIQUE",
+        "CREATE CONSTRAINT FOR (h:Human_contact) REQUIRE h.email IS UNIQUE",
+        "CREATE (:person {id: 1, contact_email: 'a@x'})",
+    ] {
+        db.cypher(q, &[]).unwrap();
+    }
+    let before = dump(&db);
+    let e = db
+        .cypher("ALTER TABLE person RENAME TO human", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("DROP CONSTRAINT humemdb_person_contact_email_unique"),
+        "{e}"
+    );
+    assert_eq!(dump(&db), before);
+    assert!(
+        db.cypher("CREATE (:person {id: 2, contact_email: 'a@x'})", &[])
+            .is_err()
+    );
+}
+
+#[test]
+fn a_temp_table_takes_the_sql_statement_that_does_not_say_main() {
+    let db = db();
+    db.execute_batch("CREATE TEMP TABLE person(id INTEGER PRIMARY KEY, old INT)")
+        .unwrap();
+    let before = dump(&db);
+    let temp = |db: &Database, name: &str| {
+        sql(
+            db,
+            &format!("SELECT name FROM pragma_table_info('{name}', 'temp') ORDER BY cid"),
+        )
+    };
+    db.execute("ALTER TABLE person ADD age INTEGER", &[])
+        .unwrap();
+    db.execute("ALTER TABLE person RENAME old TO years", &[])
+        .unwrap();
+    db.execute("ALTER TABLE person DROP age", &[]).unwrap();
+    db.execute("ALTER TABLE person RENAME TO scratch", &[])
+        .unwrap();
+    assert_eq!(temp(&db, "scratch"), [[text("id")], [text("years")]]);
+    assert_eq!(dump(&db), before);
+    db.execute_batch("CREATE TEMP TABLE person(x); DROP TABLE person;")
+        .unwrap();
+    assert!(temp(&db, "person").is_empty());
+    assert_eq!(dump(&db), before);
+    // `main.` and Cypher name the graph's table
+    db.execute_batch("CREATE TEMP TABLE person(x)").unwrap();
+    db.execute("ALTER TABLE main.person RENAME TO human", &[])
+        .unwrap();
+    db.cypher("ALTER TABLE human RENAME TO person", &[])
+        .unwrap();
+    db.cypher("ALTER TABLE person RENAME TO human", &[])
+        .unwrap();
+    assert_eq!(temp(&db, "person"), [[text("x")]]);
+    assert_eq!(
+        rows(&db, "MATCH (p:human {id: 1}) RETURN p.name"),
+        [[text("Ada")]]
+    );
+}
+
+/// A mapping given at open names tables, which HumemDB cannot rewrite.
+#[test]
+fn a_table_that_the_mapping_given_at_open_names_is_not_renamed() {
+    use humemdb::Mapping;
+    use humemdb_cypher::mapping::{NodeSource, Property, ValueType};
+    let dir = std::env::temp_dir().join(format!("humemdb-1363-m-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("r.db");
+    Database::open(&path)
+        .unwrap()
+        .execute_batch(SCHEMA)
+        .unwrap();
+    let mut mapping = Mapping::default();
+    mapping.nodes.push(NodeSource {
+        labels: vec!["person".into()],
+        table: "person".into(),
+        key: vec!["id".into()],
+        properties: vec![Property {
+            name: "id".into(),
+            column: "id".into(),
+            value_type: ValueType::Integer,
+        }],
+    });
+    let db = Database::open_with(&path, Options::with_mapping(mapping)).unwrap();
+    let before = dump(&db);
+    for q in [
+        "ALTER TABLE person RENAME TO human",
+        "ALTER TABLE person RENAME TO Person",
+    ] {
+        let e = db.cypher(q, &[]).unwrap_err().to_string();
+        assert!(
+            e.contains("mapping given when the database was opened"),
+            "{e}"
+        );
+        assert!(db.execute(q, &[]).is_err());
+        assert_eq!(dump(&db), before);
+    }
+    // a table that the mapping does not name is renamed
+    db.cypher("ALTER TABLE city RENAME TO town", &[]).unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_column_that_reads_like_an_fts5_option_is_no_option() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE doc(key STRING, `content='doc'` STRING, PRIMARY KEY (key));",
+    )
+    .unwrap();
+    db.cypher("CREATE (:doc {key: 'a', `content='doc'`: 'kiwi'})", &[])
+        .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX f IF NOT EXISTS FOR (d:doc) ON EACH [d.`content='doc'`]",
+        &[],
+    )
+    .unwrap();
+    db.cypher("ALTER TABLE doc RENAME TO paper", &[]).unwrap();
+    db.cypher("CREATE (:paper {key: 'b', `content='doc'`: 'fig'})", &[])
+        .unwrap();
+    for (word, key) in [("kiwi", "a"), ("fig", "b")] {
+        assert_eq!(
+            rows(
+                &db,
+                &format!(
+                    "CALL db.index.fulltext.queryNodes('f', '{word}') YIELD node RETURN node.key"
+                )
+            ),
+            [[text(key)]]
+        );
+    }
+}

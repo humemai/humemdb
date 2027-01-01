@@ -239,10 +239,10 @@ fn a_filter_over_several_labels_checks_the_text_first() {
         db.execute("INSERT INTO firm VALUES (1, ?1, 1)", &[text(stored)])
             .unwrap();
         for query in [
-            "MATCH (n)-[:town]->() WHERE n.profile.n > 3 RETURN n.age",
-            "MATCH (n)-[:town]->() WHERE n.profile.city = 'Delft' RETURN n.age",
-            "MATCH (n)-[:town]->() WITH n WHERE n.profile.n > 3 RETURN n.age",
-            "MATCH (n)-[:town]->() WITH DISTINCT n WHERE n.profile.n > 3 RETURN n.age",
+            "MATCH (n)-[:town_id]->() WHERE n.profile.n > 3 RETURN n.age",
+            "MATCH (n)-[:town_id]->() WHERE n.profile.city = 'Delft' RETURN n.age",
+            "MATCH (n)-[:town_id]->() WITH n WHERE n.profile.n > 3 RETURN n.age",
+            "MATCH (n)-[:town_id]->() WITH DISTINCT n WHERE n.profile.n > 3 RETURN n.age",
         ] {
             let result = db.cypher(query, &[]);
             let error = match result {

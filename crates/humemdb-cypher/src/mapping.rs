@@ -585,17 +585,11 @@ fn properties(t: &Table, skip: &[String]) -> Vec<Property> {
         .collect()
 }
 
-/// The relationship type of a foreign key of a node table: the column name without a trailing
-/// `_id`, or the referenced table for a composite key.
+/// The relationship type of a foreign key of a node table: the column name as written, or the
+/// referenced table for a composite key. No name is made up (#1327, #1353).
 fn fk_type(fk: &ForeignKey) -> String {
     match fk.columns.as_slice() {
-        [one] => {
-            let lower = one.to_ascii_lowercase();
-            match lower.strip_suffix("_id") {
-                Some(_) if one.len() > 3 => one[..one.len() - 3].to_string(),
-                _ => one.clone(),
-            }
-        }
+        [one] => one.clone(),
         _ => fk.table.clone(),
     }
 }
@@ -973,12 +967,6 @@ impl Mapping {
         }
         for t in node_tables {
             let key = key_of(t).unwrap_or_default();
-            // the foreign keys that become relationships
-            let mapped: Vec<&ForeignKey> = t
-                .foreign_keys
-                .iter()
-                .filter(|fk| out.mapping.nodes.iter().any(|n| n.table == fk.table))
-                .collect();
             for fk in &t.foreign_keys {
                 let Some(target) = out.mapping.nodes.iter().find(|n| n.table == fk.table) else {
                     out.notes.push(Note::TargetNotANode {
@@ -988,22 +976,8 @@ impl Mapping {
                     });
                     continue;
                 };
-                // `buyer` and `buyer_id` are two facts: the `_id` stays where the name without it
-                // is that of another of these keys (#1327)
-                let short = fk_type(fk);
-                let taken = mapped.iter().any(|other| {
-                    other.columns != fk.columns
-                        && match other.columns.as_slice() {
-                            [one] => *one == short,
-                            _ => other.table == short,
-                        }
-                });
-                let rel_type = match fk.columns.as_slice() {
-                    [one] if taken => one.clone(),
-                    _ => short,
-                };
                 out.mapping.relationships.push(RelationshipSource {
-                    rel_type,
+                    rel_type: fk_type(fk),
                     origin: RelationshipOrigin::ForeignKey {
                         table: t.name.clone(),
                     },
@@ -1024,6 +998,28 @@ impl Mapping {
         }
         out.mapping.validate(catalog)?;
         Ok(out)
+    }
+
+    /// The columns that tell the relationship source `j` apart in `id()` from another foreign
+    /// key of its table with the same type (a column `x_id` beside a composite key to a table
+    /// `x_id`); empty for every other source.
+    pub(crate) fn shared_type_columns(&self, j: usize) -> &[String] {
+        let of = |r: &RelationshipSource| match &r.origin {
+            RelationshipOrigin::ForeignKey { table } => Some((r.rel_type.clone(), table.clone())),
+            RelationshipOrigin::Table { .. } => None,
+        };
+        let own = of(&self.relationships[j]);
+        let shared = own.is_some()
+            && self
+                .relationships
+                .iter()
+                .enumerate()
+                .any(|(i, r)| i != j && of(r) == own);
+        if shared {
+            &self.relationships[j].to.columns
+        } else {
+            &[]
+        }
     }
 
     /// Check the mapping against the catalog: tables and columns exist, keys are not empty, a

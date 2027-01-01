@@ -604,7 +604,7 @@ memory.execute("INSERT INTO user VALUES ('u1')")
 memory.execute("INSERT INTO topic VALUES (1, 'travel')")
 result = memory.cypher(
     "MATCH (u:user {id: $user}), (t:topic {name: $topic}) "
-    "CREATE (m:memory {text: $text})-[:about]->(t) "
+    "CREATE (m:memory {text: $text})-[:about_id]->(t) "
     "CREATE (u)-[:remembers]->(m) RETURN m.id AS id",
     user="u1",
     topic="travel",

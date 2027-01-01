@@ -4214,6 +4214,8 @@ impl Planner<'_> {
         } else {
             let mut a = vec![type_of_row(), SExpr::Str(table.clone())];
             a.extend(key.iter().cloned());
+            let after = self.m.shared_type_columns(source).iter();
+            a.extend(after.map(|c| SExpr::Str(c.clone())));
             SExpr::Call(SqlFn::KeyArray, a)
         };
         let mut props: Vec<(String, SExpr)> = self

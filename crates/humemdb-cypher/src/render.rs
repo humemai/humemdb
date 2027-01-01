@@ -1543,10 +1543,10 @@ mod tests {
     #[test]
     fn a_pattern_predicate_over_a_foreign_key_of_the_node_reads_the_column() {
         // `city` is a foreign key of Person: the row the subquery finds by key is p's own
-        let s = sql("MATCH (p:Person) WHERE NOT (p)-[:city]->() RETURN p.name");
+        let s = sql("MATCH (p:Person) WHERE NOT (p)-[:city_id]->() RETURN p.name");
         assert!(!s.contains("EXISTS"), "{s}");
         // a property of the end node keeps the subquery
-        let s = sql("MATCH (p:Person) WHERE NOT (p)-[:city]->({name: 'x'}) RETURN p.name");
+        let s = sql("MATCH (p:Person) WHERE NOT (p)-[:city_id]->({name: 'x'}) RETURN p.name");
         assert!(s.contains("NOT EXISTS"), "{s}");
     }
 

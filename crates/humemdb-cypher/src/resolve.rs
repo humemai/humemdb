@@ -7200,7 +7200,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_foreign_key_relationship_fixes_the_label_of_its_end() {
-        let b = bind("MATCH (p:Person)-[:city]->(c) RETURN c.name").unwrap();
+        let b = bind("MATCH (p:Person)-[:city_id]->(c) RETURN c.name").unwrap();
         assert_eq!(b.columns(&sample())[0].1, Type::String);
     }
 

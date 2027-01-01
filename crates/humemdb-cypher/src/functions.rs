@@ -200,6 +200,12 @@ pub const VECTOR_EUCLIDEAN: &str = "humemdb_vector_euclidean";
 pub const VECTOR_BLOB: &str = "humemdb_vector_blob";
 /// [`VECTOR_BLOB`] for a column of float16 vectors.
 pub const VECTOR_BLOB16: &str = "humemdb_vector_blob16";
+/// [`VECTOR_BLOB`] for a column of int8 vectors, which takes only numbers that it holds as they are.
+pub const VECTOR_BLOB_INT8: &str = "humemdb_vector_blob_int8";
+/// [`VECTOR_BLOB_INT8`] for uint8.
+pub const VECTOR_BLOB_UINT8: &str = "humemdb_vector_blob_uint8";
+/// [`VECTOR_BLOB_INT8`] for bits, a list of 0 and 1.
+pub const VECTOR_BLOB_BIT: &str = "humemdb_vector_blob_bit";
 /// The blob of a JSON list of bytes, which is how JSON text carries the bytes under a key of a
 /// parameter's map; null stays null.
 pub const BYTES_BLOB: &str = "humemdb_bytes_blob";
@@ -500,6 +506,21 @@ pub const FUNCTIONS: &[Function] = &[
         name: VECTOR_BLOB16,
         arity: 2,
         call: |a| vector_blob(a[0], a[1], VectorType::Float16),
+    },
+    Function {
+        name: VECTOR_BLOB_INT8,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Int8),
+    },
+    Function {
+        name: VECTOR_BLOB_UINT8,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Uint8),
+    },
+    Function {
+        name: VECTOR_BLOB_BIT,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Bit),
     },
     Function {
         name: BYTES_BLOB,
@@ -1202,8 +1223,8 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>, t: VectorType) -> Result<Out, Ra
         Arg::Integer(d) => Some(d),
         _ => None,
     };
-    let encoded = |x: &[f32]| {
-        t.encode(x).map(Out::Blob).map_err(|e| Raised {
+    let encoded = |x: Result<Vec<u8>, form::Unheld>| {
+        x.map(Out::Blob).map_err(|e| Raised {
             code: ARGUMENT_ERROR,
             message: e.to_string(),
         })
@@ -1222,12 +1243,12 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>, t: VectorType) -> Result<Out, Ra
                     b.len()
                 )));
             };
-            return encoded(&v);
+            return encoded(t.encode(&v));
         }
         Arg::Text(t) => t,
         _ => return Err(refuse("a vector column takes a list of numbers".into())),
     };
-    let x = vector(text, false).ok_or_else(|| {
+    let x = numbers(text).ok_or_else(|| {
         refuse("the value is not a list of finite numbers, or it is empty".into())
     })?;
     if let Some(d) = d.filter(|d| *d != x.len() as i64) {
@@ -1236,23 +1257,30 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>, t: VectorType) -> Result<Out, Ra
             x.len()
         )));
     }
-    encoded(&narrow(&x))
+    encoded(t.encode(&x))
 }
 
 /// The elements of a JSON list of numbers as 32-bit floats, widened. `None` for anything else:
 /// no list, no element, a value that is not a finite number, or (`not_zero`) all zeros.
 fn vector(text: &str, not_zero: bool) -> Option<Vec<f64>> {
+    let mut out = numbers(text)?;
+    out.iter_mut().for_each(|n| *n = f64::from(*n as f32));
+    (!(not_zero && out.iter().all(|n| *n == 0.0))).then_some(out)
+}
+
+/// The numbers of a list as it is written, each finite also as a 32-bit float; `None` where the list is empty or holds anything
+/// else. A column of int8, uint8, or bits looks at them before any is narrowed.
+fn numbers(text: &str) -> Option<Vec<f64>> {
     let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?;
     let mut out = Vec::new();
     for part in inner.split(',') {
         let n: f64 = part.trim().parse().ok()?;
-        let n = f64::from(n as f32);
-        if !n.is_finite() {
+        if !(n as f32).is_finite() {
             return None;
         }
         out.push(n);
     }
-    (!out.is_empty() && !(not_zero && out.iter().all(|n| *n == 0.0))).then_some(out)
+    (!out.is_empty()).then_some(out)
 }
 
 fn divide(a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {

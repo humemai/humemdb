@@ -1354,7 +1354,7 @@ fn float32_buffer(ob: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
                 "a vector parameter is a float32 buffer (format 'f'), this buffer has format \
              '{format}': "
             ),
-            "pass `array.astype(\"float32\")`, or bytes for a blob",
+            "pass `array.astype(\"float32\")`, or bytes for a blob (int8 and uint8 data: `array.tobytes()` to vector_int8(?) or vector_uint8(?))",
         ));
     }
     let dimensions: usize = view.getattr("ndim")?.extract()?;

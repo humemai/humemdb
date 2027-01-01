@@ -696,3 +696,26 @@ def test_a_merge_on_bytes_of_a_row_says_what_works(conn):
             conn.cypher(merge, rows=[{"h": h}])
     conn.cypher("MERGE (n:doc {hash: $h})", h=b"ab")
     assert count(conn, "doc") == 1
+
+
+@both
+def test_int8_and_uint8_lists_keep_their_type(conn, pa):
+    conn.execute("CREATE TABLE d(id INTEGER PRIMARY KEY, i i8vec(2), u u8vec(3))")
+    conn.import_arrow(
+        pa.table(
+            {
+                "id": [1],
+                "i": pa.array([[-128, 127]], pa.list_(pa.int8(), 2)),
+                "u": pa.array([[0, 7, 255]], pa.list_(pa.uint8(), 3)),
+            }
+        ),
+        table="d",
+    )
+    assert conn.execute("SELECT i, u FROM d").fetchone() == (b"\x80\x7f\x06", b"\x00\x07\xff\x00\x09")
+    # the bytes of the numbers, as `array.tobytes()` gives them
+    raw = array.array("b", [-128, 127]).tobytes()
+    assert conn.execute("SELECT i = vector_int8(?) FROM d", (raw,)).fetchone() == (1,)
+    with pytest.raises(humemdb.ProgrammingError, match="vector_int8"):
+        conn.execute("SELECT ?", (array.array("b", [1]),))
+    with pytest.raises(humemdb.DataError, match="at least one number"):
+        conn.import_arrow(pa.table({"v": pa.array([[]], pa.list_(pa.int8(), 0))}), table="empty")

@@ -2134,10 +2134,13 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             let p = i + 1;
             let given = match w {
                 Want::Vector(VectorType::Float16) => format!("vector16(?{p})"),
-                Want::Blob | Want::Vector(VectorType::Float32) => {
-                    format!(
-                        "CASE typeof(?{p}) WHEN 'text' THEN vector_from_json(?{p}) ELSE ?{p} END"
-                    )
+                // bytes are stored as they are: the column checks their type
+                Want::Blob | Want::Vector(_) => {
+                    let make = match w {
+                        Want::Vector(t) => t.function(),
+                        _ => "vector_from_json",
+                    };
+                    format!("CASE typeof(?{p}) WHEN 'text' THEN {make}(?{p}) ELSE ?{p} END")
                 }
                 _ => format!("?{p}"),
             };

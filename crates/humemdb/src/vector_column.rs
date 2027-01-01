@@ -19,6 +19,10 @@ fn width(ty: VectorType) -> u8 {
     match ty {
         VectorType::Float32 => 32,
         VectorType::Float16 => 16,
+        VectorType::Int8 => 8,
+        // the numbers of the check name a type: 9 is not a width
+        VectorType::Uint8 => 9,
+        VectorType::Bit => 1,
     }
 }
 
@@ -26,7 +30,12 @@ fn precision(ctx: &Context<'_>, at: usize) -> Result<VectorType> {
     match ctx.get::<i64>(at)? {
         32 => Ok(VectorType::Float32),
         16 => Ok(VectorType::Float16),
-        _ => refuse("a vector column holds float32 or float16 numbers".into()),
+        8 => Ok(VectorType::Int8),
+        9 => Ok(VectorType::Uint8),
+        1 => Ok(VectorType::Bit),
+        _ => refuse(
+            "this vector column was declared by a newer version of HumemDB: update it".into(),
+        ),
     }
 }
 
@@ -43,12 +52,12 @@ fn encode(text: &[u8], ty: VectorType) -> Result<Vec<u8>> {
             form::MAX_VECTOR_DIMENSIONS
         ));
     }
-    let values = serde_json::from_slice::<Vec<f32>>(text).map_err(|_| {
+    let values = serde_json::from_slice::<Vec<f64>>(text).map_err(|_| {
         Error::UserFunctionError(
             "a vector column needs a JSON array of numbers or a vector blob".into(),
         )
     })?;
-    if values.iter().any(|x| !x.is_finite()) {
+    if values.iter().any(|x| !(*x as f32).is_finite()) {
         return refuse("a vector column holds only finite numbers".into());
     }
     ty.encode(&values)
@@ -68,6 +77,8 @@ fn valid(ctx: &Context<'_>) -> Result<bool> {
     if !(1..=form::MAX_VECTOR_DIMENSIONS).contains(&n)
         || bytes.len() != ty.bytes(n)
         || VectorType::of(bytes) != Some(ty)
+        // one and two bytes of numbers make blobs of one length
+        || form::dimensions(bytes) != Some(n)
     {
         return Ok(false);
     }
@@ -78,6 +89,8 @@ fn valid(ctx: &Context<'_>) -> Result<bool> {
             .iter()
             .all(|x| f32::from_le_bytes(*x).is_finite()),
         VectorType::Float16 => bytes.as_chunks::<2>().0.iter().all(|x| x[1] & 0x7c != 0x7c),
+        // the length and the tail say all there is
+        VectorType::Int8 | VectorType::Uint8 | VectorType::Bit => true,
     })
 }
 
@@ -125,7 +138,8 @@ fn column(sql: &str, col: &[Tok], edits: &mut Edits) -> Result<()> {
     let Some(kind) = name_of(sql, ty) else {
         return Ok(());
     };
-    if !kind.eq_ignore_ascii_case("vector") && !kind.eq_ignore_ascii_case("halfvec") {
+    let ours = ["vector", "halfvec", "i8vec", "u8vec", "bitvec"];
+    if !ours.iter().any(|name| kind.eq_ignore_ascii_case(name)) {
         return Ok(());
     }
     let Some(end) = closing(col, 2) else {
@@ -139,7 +153,8 @@ fn column(sql: &str, col: &[Tok], edits: &mut Edits) -> Result<()> {
     let declaration = format!("{kind}({dimensions})");
     let Some((ty, n)) = form::declaration(&declaration) else {
         return refuse(format!(
-            "use vector(N) or halfvec(N) with a whole number of dimensions from 1 to {}",
+            "use vector(N), halfvec(N), i8vec(N), u8vec(N), or bitvec(N) with a whole number of dimensions from 1 \
+             to {}, for bitvec a multiple of 8",
             form::MAX_VECTOR_DIMENSIONS
         ));
     };
@@ -173,7 +188,7 @@ fn column(sql: &str, col: &[Tok], edits: &mut Edits) -> Result<()> {
         }
         let text = &sql[value.s + 1..value.e - 1];
         let bytes = encode(text.as_bytes(), ty)?;
-        if bytes.len() != ty.bytes(n) {
+        if form::dimensions(&bytes) != Some(n) {
             return refuse(format!("the vector default must have {n} dimensions"));
         }
         let mut literal = String::from("X'");

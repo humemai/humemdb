@@ -1166,6 +1166,8 @@ sized.close()
 
 The result is `blob` and `7`. HumemDB stores a sized column with SQLite BLOB affinity and a check on the packed values. For SQL writes, bind a packed blob or convert a JSON array with `vector_from_json(x)` for float32 or `vector16(x)` for float16. A plain string fails the check. JSON Lines imports use the declared precision automatically. Existing tables are never converted on open. The plain `BLOB` form below remains available.
 
+From 0.13.0, a column can also hold `int8`, `uint8`, or bit vectors ([below](#int8-uint8-and-bit-vectors)).
+
 The index has a separate setting for the codes that a search walks. It defaults to MinMax codes of 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. At 32 (from 0.12.0) there are no codes: the graph holds and walks the vectors as float32 numbers, also over a `halfvec` column. At 16 (from 0.13.0) it holds and walks them as float16 numbers, which is half the size ([16 bits](#16-bits)). Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
 
 The index holds one code for each vector in memory, and a copy of it in the file: `4 * N` bytes for `N` dimensions at 32 bits, `2 * N` at 16, and `N + 20` at 8. Each vector also holds its links there, at most 132 bytes by default. For 1 million vectors of 768 dimensions that is about 3.2 GB of memory at 32 bits, 1.7 GB at 16, and 0.9 GB at 8.
@@ -1176,6 +1178,59 @@ The index holds one code for each vector in memory, and a copy of it in the file
 | Cypher `CREATE VECTOR INDEX` | ``OPTIONS {indexConfig: {`vector.quantization.bits`: 4}}`` |
 
 These width settings are HumemDB extensions. Unsupported quantization options now raise an error, including Neo4j's `vector.quantization.type`. A 1-bit MinMax code uses each vector's own range.
+
+### int8, uint8, and bit vectors
+
+From 0.13.0. Some data arrives as 8-bit integers or as single bits: SIFT is `uint8`, and some embedding models return `int8` or binary vectors. A column of such a type stores those numbers as they are, in a quarter of the bytes of float32, or a thirty-second for bits. Nothing is rounded or scaled, and a float32 vector is never converted on the way in.
+
+| Column | Numbers | Function | `type` of an index | Bytes of `N` numbers |
+|---|---|---|---|---|
+| `i8vec(N)` | -128 to 127 | `vector_int8(x)` | `'int8'` | `N`, and 1 or 2 more |
+| `u8vec(N)` | 0 to 255 | `vector_uint8(x)` | `'uint8'` | `N`, and 1 or 2 more |
+| `bitvec(N)`, `N` a multiple of 8 | 0 and 1 | `vector_bit(x)` | `'bit'` | `N / 8`, and 1 or 2 more |
+
+The column names have no `int` in them, because SQLite gives a column whose type does integer affinity.
+
+Each function takes a JSON array of numbers, or a blob whose bytes are the numbers, as `array.tobytes()` of a NumPy array gives them, and for bits as `numpy.packbits()` does (the first number in the highest bit). It is the reading of sqlite-vec's `vec_int8()` and `vec_bit()`. A blob of float32 given to one of them is read as bytes too, so a column that declares its dimensions refuses it for its length. A number that the type does not hold is refused, not rounded.
+
+A search takes a query vector of any type, float32 too. Bit vectors also have the Hamming distance, the count of places that differ: `vector_distance(a, b, 'hamming')`, pgvector's `<~>`, and its `bit_hamming_ops`. Both sides hold 0 and 1.
+
+```python
+import array
+
+import humemdb
+
+small = humemdb.connect(":memory:")
+small.executescript(
+    """
+    CREATE TABLE docs(id INTEGER PRIMARY KEY, code u8vec(4), flags bitvec(8));
+    CREATE VECTOR INDEX docs_code ON docs(code) WITH (metric = 'l2');
+    CREATE INDEX docs_flags ON docs USING hnsw (flags bit_hamming_ops);
+    """
+)
+code = array.array("B", [0, 7, 200, 255]).tobytes()
+small.execute("INSERT INTO docs VALUES (1, vector_uint8(?), vector_bit(X'F0'))", (code,))
+small.execute("INSERT INTO docs VALUES (2, vector_uint8('[9, 9, 9, 9]'), vector_bit(X'0F'))")
+print(small.execute("SELECT length(code), vector_to_json(code) FROM docs WHERE id = 1").fetchall())
+print(
+    small.execute(
+        "SELECT id, flags <~> vector_bit(X'F1') FROM docs ORDER BY flags <~> vector_bit(X'F1') LIMIT 2"
+    ).fetchall()
+)
+small.close()
+```
+
+```text
+[(5, '[0,7,200,255]')]
+[(1, 1.0), (2, 7.0)]
+```
+
+- **Index.** Every code width works over these columns, and no width changes the stored bytes: a 16 or 32-bit code holds the numbers exactly, and fewer bits are codes made from them. The metric is `'cosine'` or `'l2'`, and for bits also `'hamming'`, which is `'l2'` over 0 and 1 and ranks the same. A SQL index of bits without a metric is Hamming. A Cypher index is cosine unless it says `'euclidean'`, which ranks by the Hamming distance.
+- **Cypher** writes a list of numbers into a column that has a vector index of the type, and reads it as a list of floats. It has no `vector()` of these types.
+- **pgvector** has no 8-bit type; its `bit(N)` is `bitvec(N)` here, since a SQLite table may already declare a `bit` column that holds something else. The operator classes of the integers are `i8vec_cosine_ops`, `i8vec_l2_ops`, `u8vec_cosine_ops`, and `u8vec_l2_ops`.
+- **Import.** JSON and CSV arrays are stored in the type of the column. An Arrow fixed-size list of `int8` or `uint8` is stored as that type. Arrow has no list of packed bits here: import bits as JSON arrays of 0 and 1.
+- **From float32.** `vector_int8(vector_to_json(x))` converts a float32 vector whose numbers are all whole and in range.
+- **Older versions** cannot write such a column or read such an index.
 
 ### 16 bits
 
@@ -1601,8 +1656,9 @@ These functions are built in, so SQL can rank rows by a vector without an index,
 |---|---|
 | `vector_from_json(text)` | the vector of a JSON array of numbers, as 32-bit floats in a blob; null gives null |
 | `vector16(x)` | the vector as [16-bit floats](#half-size-vectors-float16) in a blob of half the size, from a blob or a JSON array; null gives null (from 0.9.0) |
+| `vector_int8(x)`, `vector_uint8(x)`, `vector_bit(x)` | a blob of [`int8`, `uint8`, or bits](#int8-uint8-and-bit-vectors), from a JSON array of numbers that the type holds, or from the bytes of the numbers; null gives null (from 0.13.0) |
 | `vector_to_json(blob)` | the JSON array of a vector; null gives null |
-| `vector_distance(a, b, metric)` | the distance: for `'cosine'` it is `1 - cos`, which is 0 for the same direction, 2 for the opposite one, and 1 when either vector is all zeros; for `'l2'` the Euclidean distance; for `'ip'` the negative inner product. Null gives null |
+| `vector_distance(a, b, metric)` | the distance: for `'cosine'` it is `1 - cos`, which is 0 for the same direction, 2 for the opposite one, and 1 when either vector is all zeros; for `'l2'` the Euclidean distance; for `'ip'` the negative inner product; for `'hamming'` the count of places where two bit vectors differ. Null gives null |
 
 Two vectors of different lengths are an error. SQLite sorts null first, so leave out the rows that have no vector. The query reads every row of the table, so its time grows with the table.
 
@@ -1653,7 +1709,7 @@ error
 | Statement | What it does |
 |---|---|
 | `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N, type = 'float16')]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. `type` is `'float32'` (the default) or [`'float16'`](#half-size-vectors-float16). The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `DROP INDEX name` removes it, in SQL and in Cypher |
-| `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'`, the Euclidean distance for `'l2'`, and the negative inner product for `'ip'` (no index serves it). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes), a [float16](#half-size-vectors-float16) blob, or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
+| `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'`, the Euclidean distance for `'l2'`, the negative inner product for `'ip'` (no index serves it), and the count of places that differ for `'hamming'` between [bit vectors](#int8-uint8-and-bit-vectors). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes), a [float16](#half-size-vectors-float16) blob, or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
 | `SELECT ... FROM t ORDER BY vector_distance(column, ?, 'metric') [ASC] LIMIT k` | the `k` nearest rows. Over a column with a vector index of that metric, the statement is answered from the index: it walks the graph and can miss a row ([exact or approximate](#exact-or-approximate)). Otherwise it is an exact scan of the table |
 
 ```python
@@ -1709,6 +1765,7 @@ An agent or a user who writes pgvector's SQL gets the same answers. The three di
 | `a <=> b` | cosine distance, `1 - cos` | `vector_distance(a, b, 'cosine')`, index-served |
 | `a <-> b` | Euclidean (L2) distance | `vector_distance(a, b, 'l2')`, index-served |
 | `a <#> b` | the negative inner product (a smaller number is a larger inner product, so an ascending `ORDER BY` ranks by the inner product, largest first) | `vector_distance(a, b, 'ip')`, an exact scan: no index ranks by it |
+| `a <~> b` | Hamming distance of two bit vectors | `vector_distance(a, b, 'hamming')`, index-served |
 
 ```python
 import humemdb
@@ -1738,7 +1795,7 @@ except humemdb.ProgrammingError as e:
 
 ```text
 [(3, 0.0, 0.0, -25.0), (2, 0.2, 3.6056, -8.0)]
-misuse: `::halfvec` is not supported: drop the cast, or write `::vector`, since a float16 column is searched with the same query vectors; vector16(x) makes a float16 vector
+misuse: `::halfvec` is not supported: drop the cast, or write `::vector`, since a column of another type is searched with the same query vectors; vector16(x), vector_int8(x), vector_uint8(x), and vector_bit(x) make vectors of the other types
 ```
 
 - Write the query vector as a parameter bound to a float32 blob or to a JSON array text, as a text literal `'[1,2,3]'`, or as `vector_from_json(?)`. A `::vector` or `::vector(3)` cast after an operand is dropped, since a text or blob is a vector as it is; any other cast (`::halfvec`, `::sparsevec`) is refused with the fix named.

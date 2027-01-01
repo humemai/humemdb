@@ -159,7 +159,7 @@ fn refusals_name_the_fix() {
         (
             "SELECT vector_distance(embedding, ?1, 'manhattan') FROM memory",
             vec![q.clone()],
-            "use 'cosine', 'l2' or 'ip'",
+            "use 'cosine', 'l2', 'ip' or 'hamming'",
         ),
         (
             "SELECT vector_distance(embedding, 3, 'cosine') FROM memory",
@@ -169,12 +169,12 @@ fn refusals_name_the_fix() {
         (
             "SELECT vector_distance(embedding, ?1, 3) FROM memory",
             vec![q.clone()],
-            "'cosine', 'l2' or 'ip'",
+            "'cosine', 'l2', 'ip' or 'hamming'",
         ),
         (
-            "SELECT vector_distance(embedding, x'0102030406', 'cosine') FROM memory",
+            "SELECT vector_distance(embedding, x'01020304ff', 'cosine') FROM memory",
             vec![],
-            "a vector blob is 4 bytes for each number (float32), or 2 bytes for each number and one last byte 5 (float16)",
+            "a vector blob is 4 bytes for each number (float32), 2 bytes for each number and one last byte 5 (float16), or what",
         ),
     ];
     for (sql, params, fix) in cases {
@@ -534,7 +534,7 @@ fn the_index_statement_is_idempotent_and_its_errors_name_the_fix() {
         )
         .unwrap_err()
         .to_string();
-    assert!(bad.contains("use 'cosine' or 'l2'"), "{bad}");
+    assert!(bad.contains("use 'cosine', 'l2'"), "{bad}");
     let bad = db
         .execute(
             "CREATE VECTOR INDEX x ON memory(embedding) WITH (lists = 4)",

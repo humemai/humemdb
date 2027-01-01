@@ -88,4 +88,7 @@ def test_advice_of_a_float32_buffer(conn):
     array = pytest.importorskip("numpy").zeros(2, dtype="float64")
     with pytest.raises(humemdb.ProgrammingError) as raised:
         conn.execute("SELECT ?", [array])
-    assert raised.value.fix == 'pass `array.astype("float32")`, or bytes for a blob'
+    assert raised.value.fix == (
+        'pass `array.astype("float32")`, or bytes for a blob '
+        "(int8 and uint8 data: `array.tobytes()` to vector_int8(?) or vector_uint8(?))"
+    )

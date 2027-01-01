@@ -348,6 +348,8 @@ struct Shape {
     column: String,
     /// Cosine, not Euclidean.
     cosine: bool,
+    /// The metric is `hamming`.
+    hamming: bool,
     query: (usize, usize),
     limit: (usize, usize),
     /// The end of `FROM table [alias] [WHERE column IS NOT NULL]`, and whether it has the `WHERE`.
@@ -931,9 +933,11 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         return None;
     }
     // the negative inner product is an exact scan: no index ranks by it
-    let cosine = match sql[m.s + 1..m.e - 1].trim().to_ascii_lowercase().as_str() {
+    let metric = sql[m.s + 1..m.e - 1].trim().to_ascii_lowercase();
+    let cosine = match metric.as_str() {
         "cosine" => true,
-        "l2" => false,
+        // an index of bit vectors under l2 ranks by the Hamming distance
+        "l2" | "hamming" => false,
         _ => return None,
     };
     if c1 + 1 >= c2 {
@@ -965,6 +969,7 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         owners,
         column,
         cosine,
+        hamming: metric == "hamming",
         query,
         limit: (k.s, k.e),
         at: toks[order - 1].e,
@@ -1018,6 +1023,8 @@ pub(crate) struct Index {
     pub key_table: Option<String>,
     pub key_column: String,
     pub dimensions: Option<i64>,
+    /// The index holds bit vectors, and so can answer a search by the Hamming distance.
+    pub bits: bool,
 }
 
 /// The statement rewritten so that each `SELECT` of the shape asks the vector index of its column for the `k` nearest
@@ -1038,6 +1045,10 @@ pub(crate) fn rewrite(
         .filter_map(|s| {
             let (owner, index) = s.owners.iter().find_map(|o| {
                 let index = find(o.table.as_deref()?, &s.column, s.cosine, s.named.as_ref())?;
+                // an exact scan refuses a number that is no bit, and an index of other numbers would pass it over
+                if s.hamming && !index.bits {
+                    return None;
+                }
                 Some((o, index))
             })?;
             let query = numbered(sql, &numbers, s.query);
@@ -1168,7 +1179,9 @@ fn condition(
 /// Whether the text may hold a pgvector distance operator. A cheap test, so that every other
 /// statement runs as it did.
 pub(crate) fn has_pgvector_operator(sql: &str) -> bool {
-    ["<=>", "<->", "<#>"].iter().any(|op| sql.contains(op))
+    ["<=>", "<->", "<#>", "<~>"]
+        .iter()
+        .any(|op| sql.contains(op))
 }
 
 /// The pgvector operator whose three tokens start at `i`, as its metric and symbol: `<=>` cosine
@@ -1182,6 +1195,7 @@ fn vector_operator(toks: &[Tok], i: usize) -> Option<(&'static str, &'static str
         (K::Punct(b'<'), K::Punct(b'='), K::Punct(b'>')) => Some(("cosine", "<=>")),
         (K::Punct(b'<'), K::Punct(b'-'), K::Punct(b'>')) => Some(("l2", "<->")),
         (K::Punct(b'<'), K::Punct(b'#'), K::Punct(b'>')) => Some(("ip", "<#>")),
+        (K::Punct(b'<'), K::Punct(b'~'), K::Punct(b'>')) => Some(("hamming", "<~>")),
         _ => None,
     }
 }
@@ -1419,7 +1433,7 @@ fn check_cast(name: &str) -> Result<(), Message> {
     } else {
         Err(Message::with_fix(
             format!("`::{name}` is not supported: "),
-            "drop the cast, or write `::vector`, since a float16 column is searched with the same query vectors; vector16(x) makes a float16 vector",
+            "drop the cast, or write `::vector`, since a column of another type is searched with the same query vectors; vector16(x), vector_int8(x), vector_uint8(x), and vector_bit(x) make vectors of the other types",
         ))
     }
 }
@@ -1838,6 +1852,10 @@ pub(crate) struct CreateIndex {
     pub column: String,
     pub if_not_exists: bool,
     pub cosine: bool,
+    /// A metric or an operator class was written.
+    pub metric_written: bool,
+    /// The metric is `hamming`, which only bit vectors have: an index of them under `l2` ranks by it.
+    pub hamming: bool,
     pub dimensions: Option<i64>,
     pub vector_type: Option<VectorType>,
     pub quantization_bits: Option<u8>,
@@ -1854,7 +1872,7 @@ pub(crate) fn is_create_index(sql: &str) -> bool {
 }
 
 const CREATE_FIX: &str = "write CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) WITH \
-    (metric = 'cosine' or 'l2', dimensions = N, type = 'float32' or 'float16', quantization_bits = 8, max_degree = 32, \
+    (metric = 'cosine', 'l2', or 'hamming', dimensions = N, type = 'float32', 'float16', 'int8', 'uint8', or 'bit', quantization_bits = 8, max_degree = 32, \
     build_list_size = 64), where each option may be left out (cosine; the dimensions of the first vector in the column; float32; \
     the numbers shown)";
 
@@ -1956,6 +1974,11 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, M
         "vector_l2_ops" => (false, VectorType::Float32),
         "halfvec_cosine_ops" => (true, VectorType::Float16),
         "halfvec_l2_ops" => (false, VectorType::Float16),
+        "i8vec_cosine_ops" => (true, VectorType::Int8),
+        "i8vec_l2_ops" => (false, VectorType::Int8),
+        "u8vec_cosine_ops" => (true, VectorType::Uint8),
+        "u8vec_l2_ops" => (false, VectorType::Uint8),
+        "bit_hamming_ops" => (false, VectorType::Bit),
         "vector_ip_ops" | "halfvec_ip_ops" => {
             return Some(bad(&format!(
                 "no index ranks by the inner product, so {class} is not read: ORDER BY a <#> b \
@@ -1965,7 +1988,8 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, M
         _ => {
             return Some(bad(&format!(
                 "the operator class {class} is not read: use vector_cosine_ops or vector_l2_ops, \
-                 or halfvec_cosine_ops or halfvec_l2_ops for float16"
+                 halfvec_cosine_ops or halfvec_l2_ops for float16, i8vec_ or u8vec_ with cosine_ops or \
+                 l2_ops, or bit_hamming_ops"
             )));
         }
     };
@@ -1991,6 +2015,8 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, M
             column,
             if_not_exists,
             cosine,
+            metric_written: true,
+            hamming: vector_type == VectorType::Bit,
             dimensions: None,
             vector_type: Some(vector_type),
             quantization_bits: None,
@@ -2033,6 +2059,8 @@ fn parse_create_rest(
         column,
         if_not_exists,
         cosine: true,
+        metric_written: false,
+        hamming: false,
         dimensions: None,
         vector_type: None,
         quantization_bits: None,
@@ -2115,18 +2143,25 @@ fn parse_index_options(
                 ));
             }
             ("metric", K::Str) => {
+                out.metric_written = true;
+                out.hamming = false;
                 match text[1..text.len() - 1].trim().to_ascii_lowercase().as_str() {
                     "cosine" => out.cosine = true,
                     "l2" => out.cosine = false,
+                    "hamming" => (out.cosine, out.hamming) = (false, true),
                     _ => {
-                        return Err(bad(&format!("unknown metric {text}: use 'cosine' or 'l2'")));
+                        return Err(bad(&format!(
+                            "unknown metric {text}: use 'cosine', 'l2', or, for bit vectors, 'hamming'"
+                        )));
                     }
                 }
             }
             ("type", K::Str) => {
                 out.vector_type = Some(
                     VectorType::named(text[1..text.len() - 1].trim()).ok_or_else(|| {
-                        bad(&format!("unknown type {text}: use 'float32' or 'float16'"))
+                        bad(&format!(
+                            "unknown type {text}: use 'float32', 'float16', 'int8', 'uint8', or 'bit'"
+                        ))
                     })?,
                 );
             }
@@ -2264,6 +2299,7 @@ mod tests {
             key_table: None,
             key_column: "id".into(),
             dimensions: Some(8),
+            bits: false,
         })
     }
 

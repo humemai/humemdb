@@ -1297,8 +1297,9 @@ impl Renderer {
             SqlFn::VectorEuclidean => named(functions::VECTOR_EUCLIDEAN),
             SqlFn::VectorText => named(functions::VECTOR_TEXT),
             SqlFn::VectorReadable => named(functions::VECTOR_READABLE),
-            SqlFn::VectorList(VectorType::Float32) => named(functions::VECTOR_LIST),
             SqlFn::VectorList(VectorType::Float16) => named(functions::VECTOR_LIST16),
+            // the numbers of int8, uint8, and bit are exact as float32
+            SqlFn::VectorList(_) => named(functions::VECTOR_LIST),
             SqlFn::VectorListMixed => named(functions::VECTOR_LIST_MIXED),
             SqlFn::PartitionPrecision => {
                 format!(
@@ -1309,6 +1310,9 @@ impl Renderer {
             }
             SqlFn::VectorBlob(VectorType::Float32) => named(functions::VECTOR_BLOB),
             SqlFn::VectorBlob(VectorType::Float16) => named(functions::VECTOR_BLOB16),
+            SqlFn::VectorBlob(VectorType::Int8) => named(functions::VECTOR_BLOB_INT8),
+            SqlFn::VectorBlob(VectorType::Uint8) => named(functions::VECTOR_BLOB_UINT8),
+            SqlFn::VectorBlob(VectorType::Bit) => named(functions::VECTOR_BLOB_BIT),
             SqlFn::BytesBlob => named(functions::BYTES_BLOB),
             SqlFn::SumNan => named(functions::SUM_NAN),
             SqlFn::CheckedAvg => named(functions::AVG),

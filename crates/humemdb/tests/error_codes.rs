@@ -183,12 +183,12 @@ fn every_advice_after_a_colon_is_in_fix() {
     );
     check(
         fails(&db, "SELECT vector_distance('[1]', '[1]', 'bad')"),
-        "use 'cosine', 'l2' or 'ip'",
+        "use 'cosine', 'l2', 'ip' or 'hamming'",
     );
     // a value with the words of another advice is not taken for it
     check(
         fails(&db, "SELECT vector_distance('[1]', '[1]', 'a: pass bytes')"),
-        "use 'cosine', 'l2' or 'ip'",
+        "use 'cosine', 'l2', 'ip' or 'hamming'",
     );
     // and neither is a name of the user's
     db.execute(

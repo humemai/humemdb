@@ -11,6 +11,7 @@ use arrow_array::{Array, RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, DataType, TimeUnit};
 use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use humemdb::{ColumnType, RowSource, Value};
+use humemdb_vector_form::VectorType;
 
 /// The type of the values that an Arrow type gives, or `None` for one that is refused.
 fn column_type(t: &DataType) -> Option<ColumnType> {
@@ -27,7 +28,11 @@ fn column_type(t: &DataType) -> Option<ColumnType> {
         D::Date32 | D::Date64 => ColumnType::Date,
         D::Timestamp(_, Some(_)) => ColumnType::DateTime,
         D::Timestamp(_, None) => ColumnType::LocalDateTime,
-        D::FixedSizeList(item, _) if *item.data_type() == D::Float32 => ColumnType::Vector,
+        D::FixedSizeList(item, _)
+            if matches!(item.data_type(), D::Float32 | D::Int8 | D::UInt8) =>
+        {
+            ColumnType::Vector
+        }
         D::Dictionary(_, values) => match **values {
             D::Utf8 | D::LargeUtf8 | D::Utf8View => ColumnType::Text,
             _ => return None,
@@ -211,6 +216,27 @@ fn value(a: &dyn Array, i: usize) -> Result<Value, String> {
         D::FixedSizeList(..) => {
             let list = a.as_fixed_size_list();
             let items = list.value(i);
+            // int8 and uint8 keep their type: their bytes, as a blob of that type
+            let numbers = match items.data_type() {
+                D::Int8 => Some((
+                    VectorType::Int8,
+                    items.as_primitive::<Int8Type>().values().inner(),
+                )),
+                D::UInt8 => Some((
+                    VectorType::Uint8,
+                    items.as_primitive::<UInt8Type>().values().inner(),
+                )),
+                _ => None,
+            };
+            if let Some((t, bytes)) = numbers {
+                if items.is_empty() {
+                    return Err("a vector has at least one number".to_owned());
+                }
+                if items.null_count() > 0 {
+                    return Err("a vector cannot hold a null".to_owned());
+                }
+                return Ok(Value::Blob(t.packed(bytes.as_slice().to_vec())));
+            }
             let floats = items.as_primitive::<Float32Type>();
             if floats.null_count() > 0 {
                 return Err("a vector cannot hold a null".to_owned());

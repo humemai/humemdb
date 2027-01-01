@@ -220,12 +220,18 @@ impl Meta {
             _ => return Err(self.refused()),
         };
         match (self.vector_type, VectorType::of(bytes)) {
-            (VectorType::Float16, Some(VectorType::Float32)) => Err(fail(
-                "the vector column has an index of float16 vectors, and this is a float32 one: write it with vector16(?)",
-            )),
-            (VectorType::Float32, Some(VectorType::Float16)) => Err(fail(
-                "the vector column has an index of float32 vectors, and this is a float16 one: write the float32 vector, or vector_from_json(vector_to_json(?))",
-            )),
+            (index, Some(given)) if index != given => Err(fail(format!(
+                "the vector column has an index of {} vectors, and this is a {} one: {}",
+                index.name(),
+                given.name(),
+                match index {
+                    VectorType::Float32 =>
+                        "write the float32 vector, or vector_from_json(vector_to_json(?))"
+                            .to_owned(),
+                    VectorType::Float16 => "write it with vector16(?)".to_owned(),
+                    t => format!("write it with {}(?)", t.function()),
+                }
+            ))),
             _ => {
                 let v = self.numbers(bytes)?;
                 self.codable(&v)?;
@@ -263,17 +269,30 @@ impl Meta {
         let numbers = match t {
             VectorType::Float32 => "32-bit floats",
             VectorType::Float16 => "16-bit floats and a last byte 5",
+            VectorType::Int8 => "int8 numbers",
+            VectorType::Uint8 => "uint8 numbers",
+            VectorType::Bit => "bits",
         };
         let (holds, length) = match self.dimensions {
             0 => (String::new(), ""),
             d => (
-                format!("{} bytes ({d} floats) of ", t.bytes(d)),
+                format!(
+                    "{} bytes ({d} {}) of ",
+                    t.bytes(d),
+                    match t {
+                        VectorType::Float32 | VectorType::Float16 => "floats",
+                        _ => "numbers",
+                    }
+                ),
                 " of that length",
             ),
         };
         let write = match t {
             VectorType::Float32 => "vector_from_json('[...]') or bind a float32 blob",
             VectorType::Float16 => "vector16(?), from a JSON array or a float32 blob",
+            VectorType::Int8 => "vector_int8(?), from a JSON array or its bytes",
+            VectorType::Uint8 => "vector_uint8(?), from a JSON array or its bytes",
+            VectorType::Bit => "vector_bit(?), from a JSON array or its packed bytes",
         };
         fail(format!(
             "the vector column holds {holds}finite {numbers}, as a blob: write it with {write}{length}"

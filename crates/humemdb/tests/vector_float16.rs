@@ -455,8 +455,8 @@ fn the_wrong_type_is_refused_with_the_fix() {
     assert!(e.contains("= vector16(\"embedding\") WHERE typeof"), "{e}");
     for (sql, says) in [
         (
-            "CREATE VECTOR INDEX i ON doc(embedding) WITH (type = 'int8')",
-            "'float32' or 'float16'",
+            "CREATE VECTOR INDEX i ON doc(embedding) WITH (type = 'int4')",
+            "'float32', 'float16'",
         ),
         (
             "CREATE VECTOR INDEX i ON doc(embedding) WITH (type = float16)",
@@ -464,7 +464,7 @@ fn the_wrong_type_is_refused_with_the_fix() {
         ),
         (
             "CREATE VECTOR INDEX i IF NOT EXISTS FOR (d:doc) ON d.embedding OPTIONS {indexConfig: {`vector.type`: 'float64'}}",
-            "'float32', the default, or 'float16'",
+            "'float32', the default, 'float16'",
         ),
     ] {
         let run = if sql.contains(" FOR ") {

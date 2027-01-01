@@ -1,11 +1,11 @@
-//! The SQL functions over vectors, which are blobs of float32 or float16 numbers: `vector_distance`, `vector_from_json`, `vector16`,
-//! `vector_to_json`, and the score that a search in Cypher gives.
+//! The SQL functions over vectors, which are blobs of the types of `humemdb-vector-form`: `vector_distance`, `vector_from_json`,
+//! `vector16`, `vector_int8`, `vector_uint8`, `vector_bit`, `vector_to_json`, and the score that a search in Cypher gives.
 
 use rusqlite::functions::{Aggregate, Context, FunctionFlags};
 use rusqlite::types::{Value as S, ValueRef};
 use rusqlite::{Connection, Result};
 
-use humemdb_vector_form as form;
+use humemdb_vector_form::{self as form, VectorType};
 
 use crate::distance;
 
@@ -13,8 +13,8 @@ fn refuse<T>(message: String) -> Result<T> {
     Err(rusqlite::Error::UserFunctionError(message.into()))
 }
 
-/// The floats of a JSON array of finite numbers, `[0.1, 0.9]`.
-fn json_floats(text: &str) -> Option<Vec<f32>> {
+/// The numbers of a JSON array of finite numbers, `[0.1, 0.9]`, each finite also as a 32-bit float.
+fn json_numbers(text: &str) -> Option<Vec<f64>> {
     let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?;
     if inner.trim().is_empty() {
         return Some(Vec::new());
@@ -25,14 +25,17 @@ fn json_floats(text: &str) -> Option<Vec<f32>> {
             t.trim()
                 .parse::<f64>()
                 .ok()
-                .map(|x| x as f32)
                 // finite as a 32-bit float: `1e100` is finite as a double and not as a float
-                .filter(|x| x.is_finite())
+                .filter(|x| (*x as f32).is_finite())
         })
         .collect()
 }
 
-/// A vector argument: a float32 or float16 blob, or a JSON array as text. `who` names the function
+fn json_floats(text: &str) -> Option<Vec<f32>> {
+    json_numbers(text).map(|v| v.into_iter().map(|x| x as f32).collect())
+}
+
+/// A vector argument: a vector blob, or a JSON array as text. `who` names the function
 /// in the errors.
 pub fn floats(who: &str, v: ValueRef<'_>) -> Result<Vec<f32>> {
     match v {
@@ -82,7 +85,14 @@ pub fn floats(who: &str, v: ValueRef<'_>) -> Result<Vec<f32>> {
     }
 }
 
+/// The count of places where two vectors of 0 and 1 differ; `None` where one of them has another number.
+fn hamming(a: &[f32], b: &[f32]) -> Option<f64> {
+    let bits = a.iter().chain(b).all(|x| *x == 0.0 || *x == 1.0);
+    bits.then(|| distance::squared_l2(a, b))
+}
+
 fn vector_distance(ctx: &Context<'_>) -> Result<S> {
+    let mut count_bits = false;
     let distance: fn(&[f32], &[f32]) -> f64 = match ctx.get_raw(2) {
         ValueRef::Text(t) => {
             let name = String::from_utf8_lossy(t);
@@ -90,16 +100,20 @@ fn vector_distance(ctx: &Context<'_>) -> Result<S> {
                 "cosine" => distance::cosine,
                 "l2" => |a: &[f32], b: &[f32]| distance::squared_l2(a, b).sqrt(),
                 "ip" => distance::negative_inner_product,
+                "hamming" => {
+                    count_bits = true;
+                    distance::squared_l2
+                }
                 _ => {
                     return refuse(format!(
-                        "vector_distance: unknown metric '{name}': use 'cosine', 'l2' or 'ip'"
+                        "vector_distance: unknown metric '{name}': use 'cosine', 'l2', 'ip' or 'hamming'"
                     ));
                 }
             }
         }
         _ => {
             return refuse(
-                "vector_distance: the metric is the third argument, a text: 'cosine', 'l2' or 'ip'"
+                "vector_distance: the metric is the third argument, a text: 'cosine', 'l2', 'ip' or 'hamming'"
                     .into(),
             );
         }
@@ -116,6 +130,12 @@ fn vector_distance(ctx: &Context<'_>) -> Result<S> {
             a.len(),
             b.len()
         ));
+    }
+    if count_bits {
+        return hamming(&a, &b).map(S::Real).map_or_else(
+            || refuse("vector_distance: 'hamming' compares bit vectors, of 0 and 1 only".into()),
+            Ok,
+        );
     }
     Ok(S::Real(distance(&a, &b)))
 }
@@ -148,6 +168,57 @@ fn vector16(ctx: &Context<'_>) -> Result<S> {
         Ok(b) => Ok(S::Blob(b)),
         Err(e) => refuse(format!("vector16: {e}")),
     }
+}
+
+/// `vector_int8(x)`, `vector_uint8(x)`, `vector_bit(x)`: a JSON array of numbers that the type holds as they are, or a blob
+/// whose bytes are the numbers themselves, as sqlite-vec's `vec_int8` and `vec_bit` read one.
+fn packed(ctx: &Context<'_>, t: VectorType) -> Result<S> {
+    let who = t.function();
+    let blob = match ctx.get_raw(0) {
+        ValueRef::Null => return Ok(S::Null),
+        ValueRef::Blob([]) => Vec::new(),
+        ValueRef::Blob(b) => {
+            let n = if t == VectorType::Bit {
+                8 * b.len()
+            } else {
+                b.len()
+            };
+            if n > form::MAX_VECTOR_DIMENSIONS {
+                return refuse(format!(
+                    "{who}: a vector has at most {} numbers, and these bytes hold {n}",
+                    form::MAX_VECTOR_DIMENSIONS
+                ));
+            }
+            t.packed(b.to_vec())
+        }
+        other => {
+            // text is looked at as it is written: a number is not narrowed first
+            let numbers = match other {
+                ValueRef::Text(text) => std::str::from_utf8(text).ok().and_then(json_numbers),
+                _ => None,
+            };
+            let v = match numbers {
+                Some(v) => v,
+                None => floats(who, other)?.into_iter().map(f64::from).collect(),
+            };
+            if v.len() > form::MAX_VECTOR_DIMENSIONS {
+                return refuse(format!(
+                    "{who}: a vector has at most {} numbers, and this one has {}",
+                    form::MAX_VECTOR_DIMENSIONS,
+                    v.len()
+                ));
+            }
+            if v.is_empty() {
+                Vec::new()
+            } else {
+                t.encode(&v).or_else(|e| refuse(format!("{who}: {e}")))?
+            }
+        }
+    };
+    if blob.is_empty() {
+        return refuse(format!("{who}: a vector has at least one number"));
+    }
+    Ok(S::Blob(blob))
 }
 
 /// A blob as a JSON array, each number as short as it can be written and read back the same.
@@ -258,6 +329,9 @@ pub(super) fn register(conn: &Connection) -> Result<()> {
     conn.create_scalar_function("vector_distance", 3, flags, |ctx| vector_distance(ctx))?;
     conn.create_scalar_function("vector_from_json", 1, flags, |ctx| from_json(ctx))?;
     conn.create_scalar_function("vector16", 1, flags, |ctx| vector16(ctx))?;
+    for t in [VectorType::Int8, VectorType::Uint8, VectorType::Bit] {
+        conn.create_scalar_function(t.function(), 1, flags, move |ctx| packed(ctx, t))?;
+    }
     conn.create_scalar_function("vector_to_json", 1, flags, |ctx| to_json(ctx))?;
     conn.create_scalar_function("humemdb_vector_score", 3, flags, |ctx| score(ctx))?;
     conn.create_aggregate_function("humemdb_vector_ids", 1, flags, Ids)

@@ -256,12 +256,14 @@ pub(crate) fn vector_blob(v: &Value, dimensions: Option<i64>) -> Option<Vec<u8>>
     }
     let mut out = Vec::with_capacity(items.len() * 4);
     for x in items {
-        let n = match x {
+        let given = match x {
             Value::Integer(i) => *i as f64,
             Value::Real(f) => *f,
             _ => return None,
-        } as f32;
-        if !n.is_finite() {
+        };
+        let n = given as f32;
+        // a number that is whole only once narrowed goes as text: an int8, uint8, or bit column refuses it
+        if !n.is_finite() || (n.fract() == 0.0 && f64::from(n) != given) {
             return None;
         }
         out.extend_from_slice(&n.to_le_bytes());

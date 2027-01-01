@@ -17,7 +17,8 @@ else:
 
 # What a SQL parameter may be: one scalar per `?` placeholder, as in every SQL driver. A date or a
 # datetime binds as its isoformat() text. A one-dimensional, C-contiguous float32 buffer (a NumPy
-# array, array.array("f"), a memoryview of format "f") is a vector; Buffer also admits other
+# array, array.array("f"), a memoryview of format "f") is a vector, and int8, uint8, or bit data goes as
+# bytes to vector_int8(?), vector_uint8(?), or vector_bit(?); Buffer also admits other
 # buffers, which the call refuses with the fix named. A list, a tuple or a dict is refused with the
 # fix named (#544): pass one `?` per item for IN, or `json.dumps(value, separators=(",", ":"), sort_keys=True)` text (compact) to store or read JSON.
 SqlParam: TypeAlias = None | bool | int | float | str | bytes | bytearray | Buffer | datetime.date | datetime.datetime

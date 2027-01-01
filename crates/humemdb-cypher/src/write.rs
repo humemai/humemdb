@@ -40,7 +40,7 @@ pub use removal::{Delete, GONE, Removal, delete};
 pub use upsert::{Creation, Update as DirectUpdate, Upsert};
 
 use crate::mapping::{
-    Mapping, NodeSource, Packed, Property, RelationshipOrigin, TableFacts, ValueType,
+    ListItem, Mapping, NodeSource, Packed, Property, RelationshipOrigin, TableFacts, ValueType,
 };
 use crate::plan::{self, Bind, Compute, Keep};
 use crate::render::{self, quote};
@@ -1723,6 +1723,7 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
         ValueType::Bytes => "bytes",
         ValueType::Any => "any",
         ValueType::Json => "json",
+        ValueType::List(_) => "list",
         ValueType::Date => "date",
         ValueType::DateTime => "datetime",
         ValueType::LocalDateTime => "localdatetime",
@@ -1820,7 +1821,7 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
                 "the property {name} is a vector and takes a list of numbers: pass the list itself (in a JSON reply, \"{name}\": [0.5, 0.5]), not the text of one"
             )),
         },
-        ValueType::Json => match certain {
+        ValueType::Json | ValueType::List(_) => match certain {
             Certain::Is(Type::Json) => Ok(()),
             Certain::Is(Type::List(t)) if scalar(t) && **t != Type::Bytes => Ok(()),
             // an empty list, or a list that the check below reads item by item
@@ -1830,16 +1831,24 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
             )),
         }
         .map(|()| {
+            // the items that the list does not take, by their JSON types
+            let (other, items) = match declared {
+                ValueType::List(ListItem::Integer) => ("NOT IN ('integer')", "integers"),
+                ValueType::List(ListItem::Float) => ("NOT IN ('real')", "floats"),
+                ValueType::List(ListItem::String) => ("NOT IN ('text')", "strings"),
+                ValueType::List(ListItem::Boolean) => ("NOT IN ('true', 'false')", "booleans"),
+                _ => ("IN ('null', 'array', 'object')", "one simple type"),
+            };
             Rule::Refuse(
                 format!(
                     "{c} IS NOT NULL AND NOT (CASE WHEN typeof({c}) <> 'text' OR NOT json_valid({c}) \
                      THEN 0 WHEN json_type({c}) <> 'array' THEN 0 ELSE \
-                     NOT EXISTS (SELECT 1 FROM json_each({c}) WHERE type IN ('null', 'array', 'object')) \
+                     NOT EXISTS (SELECT 1 FROM json_each({c}) WHERE type {other}) \
                      AND (SELECT count(DISTINCT CASE type WHEN 'false' THEN 'true' ELSE type END) \
                      FROM json_each({c})) <= 1 END)"
                 ),
                 format!(
-                    "a value of the property {name} is not a list of one simple type without null, which is what Neo4j stores"
+                    "a value of the property {name} is not a list of {items} without null"
                 ),
             )
         }),
@@ -1879,7 +1888,7 @@ fn entry_rules(
             format!("({t} IN ('true', 'false') AND typeof({c}) = 'integer')"),
             "a boolean",
         ),
-        ValueType::Json => ("a list", is("array", "text"), "a list"),
+        ValueType::Json | ValueType::List(_) => ("a list", is("array", "text"), "a list"),
         // the held value is packed to a blob (`Keep::Vector`), which checks length and finiteness
         // `vector()` also reads the JSON text of a list (#977), which the packing checks
         ValueType::Vector if constructed => {
@@ -1919,7 +1928,7 @@ fn entry_rules(
             ),
         ),
     ];
-    if declared == ValueType::Json {
+    if matches!(declared, ValueType::Json | ValueType::List(_)) {
         // the items of the list, as for a list from anywhere else
         rules.push(rule(declared, &Certain::Is(Type::Json), held, name)?);
     }
@@ -3240,7 +3249,7 @@ impl<'a> Writer<'a> {
                 let list = matches!(
                     self.typer.certain(value),
                     Some(Certain::Is(Type::List(_) | Type::Json))
-                ) || p.value_type == ValueType::Json;
+                ) || matches!(p.value_type, ValueType::Json | ValueType::List(_));
                 NewValue::Computed(value, list)
             }
         }

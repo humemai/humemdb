@@ -436,7 +436,7 @@ fn refusals_name_the_fix() {
     for (q, want) in [
         ("CREATE NODE TABLE x(id UUID, PRIMARY KEY (id))", "INT64"),
         (
-            "CREATE NODE TABLE x(id INT64, tags STRING[], PRIMARY KEY (id))",
+            "CREATE NODE TABLE x(id INT64, tags DATE[], PRIMARY KEY (id))",
             "not built",
         ),
         (
@@ -1427,4 +1427,123 @@ fn a_column_that_exists_but_is_not_mapped_is_not_told_to_be_added() {
     assert!(e.contains("ALTER TABLE Person ADD age"), "{e}");
     drop(db);
     std::fs::remove_file(path).unwrap();
+}
+
+fn cypher_rows(db: &Database, q: &str) -> Vec<Vec<Value>> {
+    db.cypher(q, &[]).unwrap().to_values()
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+#[test]
+fn a_list_property_is_declared_and_written() {
+    let db = db();
+    for q in [
+        "CREATE NODE TABLE memory(id INT64 PRIMARY KEY, tags STRING[], hits INT64[] NOT NULL)",
+        "CREATE REL TABLE next(FROM memory TO memory, scores DOUBLE[])",
+        "ALTER TABLE memory ADD flags BOOL []",
+        "CREATE (:memory {id: 1, tags: ['work', 'urgent'], hits: [], flags: [true, false]})",
+        "CREATE (:memory {id: 2, tags: [], hits: [1, 2]})",
+        "MATCH (a:memory {id: 1}), (b:memory {id: 2}) CREATE (a)-[:next {scores: [1.0, 0.5]}]->(b)",
+    ] {
+        db.cypher(q, &[]).unwrap_or_else(|e| panic!("{q}: {e}"));
+    }
+    db.execute("ALTER TABLE next ADD words TEXT[]", &[])
+        .unwrap();
+    db.cypher("MATCH ()-[r:next]->() SET r.words = ['a']", &[])
+        .unwrap();
+    assert!(sql_of(&db, "memory").contains("\"tags\" JSON"));
+    assert_eq!(
+        cypher_rows(
+            &db,
+            "MATCH (a:memory)-[r:next]->() WHERE 'work' IN a.tags \
+             RETURN size(a.tags), a.tags[1], r.scores[1], r.words[0], a.flags[0]"
+        ),
+        vec![vec![
+            Value::Integer(2),
+            text("urgent"),
+            Value::Real(0.5),
+            text("a"),
+            Value::Boolean(true),
+        ]]
+    );
+    assert_eq!(
+        cypher_rows(
+            &db,
+            "MATCH (m:memory) UNWIND m.tags AS t RETURN t ORDER BY t"
+        ),
+        vec![vec![text("urgent")], vec![text("work")]]
+    );
+}
+
+#[test]
+fn a_list_property_takes_only_its_item_type() {
+    let db = db();
+    db.cypher(
+        "CREATE NODE TABLE m(id INT64 PRIMARY KEY, s STRING[], i INT64[], d DOUBLE[], b BOOL[])",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (:m {id: 1, s: ['a'], i: [1], d: [1.5], b: [true]})",
+        &[],
+    )
+    .unwrap();
+    for (property, wrong, items) in [
+        ("s", "[1]", "strings"),
+        ("s", "['a', null]", "strings"),
+        ("s", "[['a']]", "strings"),
+        ("i", "[1.5]", "integers"),
+        ("i", "[true]", "integers"),
+        ("d", "[1]", "floats"),
+        ("b", "[0]", "booleans"),
+    ] {
+        for q in [
+            format!("MATCH (n:m) SET n.{property} = {wrong}"),
+            format!("MATCH (n:m) SET n += {{{property}: {wrong}}}"),
+            format!("CREATE (:m {{id: 2, {property}: {wrong}}})"),
+            format!("MERGE (n:m {{id: 1}}) ON MATCH SET n.{property} = {wrong}"),
+            format!("UNWIND [{{v: {wrong}}}] AS row CREATE (:m {{id: 2, {property}: row.v}})"),
+        ] {
+            let e = db.cypher(&q, &[]).expect_err(&q).to_string();
+            assert!(e.contains(items) || e.contains("list"), "{q}: {e}");
+        }
+        let q = format!("CREATE (:m {{id: 2, {property}: $v}})");
+        let v: &[(&str, Value)] = &[("v", text(wrong))];
+        db.cypher(&q, v).expect_err(&q);
+    }
+    for q in ["MATCH (n:m) SET n.s = 'a'", "MATCH (n:m) SET n.s = {a: 1}"] {
+        db.cypher(q, &[]).expect_err(q);
+    }
+    assert_eq!(count(&db, "SELECT count(*) FROM m"), 1);
+    assert_eq!(
+        texts(&db, "SELECT s || i || d || b FROM m"),
+        vec![r#"["a"][1][1.5][true]"#]
+    );
+}
+
+#[test]
+fn a_list_type_that_is_not_built_is_refused() {
+    let db = db();
+    for (ty, says) in [
+        ("DATE[]", "a list of another type"),
+        ("BLOB[]", "a list of another type"),
+        ("SERIAL[]", "a list of another type"),
+        ("STRING[][]", "nested"),
+        ("DOUBLE[3]", "fixed-size"),
+        ("STRING(3)", "a type with parameters"),
+        ("STRING[] DEFAULT 'x'", "no DEFAULT"),
+        ("STRING[] PRIMARY KEY", "not a key"),
+    ] {
+        let q = format!("CREATE NODE TABLE t(id INT64 PRIMARY KEY, v {ty})");
+        let q = if ty.ends_with("PRIMARY KEY") {
+            format!("CREATE NODE TABLE t(v {ty})")
+        } else {
+            q
+        };
+        let e = cypher_error(&db, &q);
+        assert!(e.contains(says), "{q}: {e}");
+    }
 }

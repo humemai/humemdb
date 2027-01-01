@@ -353,6 +353,13 @@ fn rewrites(m: &ast::Merge) -> bool {
         })
 }
 
+fn list_fix(what: &str) -> String {
+    format!(
+        "{what} is a list, and a column holds a list of strings, integers, floats, or booleans, \
+         all of one type and with no null: declare it as STRING[], INT64[], DOUBLE[], or BOOL[]"
+    )
+}
+
 /// The column type of a literal; `None` for a null, which writes no property.
 fn literal(e: &ast::Expr, what: &str) -> Result<Option<&'static str>, No> {
     use ast::ExprKind as E;
@@ -367,9 +374,24 @@ fn literal(e: &ast::Expr, what: &str) -> Result<Option<&'static str>, No> {
             E::Float(_) => "DOUBLE",
             _ => return Err(None),
         },
-        E::List(_) | E::Map(_) => {
+        E::List(items) => {
+            let mut types = items.iter().map(|x| literal(x, what));
+            let list = match types.next() {
+                Some(Ok(Some("STRING"))) => "STRING[]",
+                Some(Ok(Some("INT64"))) => "INT64[]",
+                Some(Ok(Some("DOUBLE"))) => "DOUBLE[]",
+                Some(Ok(Some("BOOL"))) => "BOOL[]",
+                _ => return Err(Some(list_fix(what))),
+            };
+            let first = list.strip_suffix("[]");
+            if types.any(|t| t.ok().flatten() != first) {
+                return Err(Some(list_fix(what)));
+            }
+            list
+        }
+        E::Map(_) => {
             return Err(Some(format!(
-                "{what} is a list or a map, and a graph table has no such type: write it as a string of JSON"
+                "{what} is a map, and a graph table has no such type: write it as a string of JSON"
             )));
         }
         E::Function {

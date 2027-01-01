@@ -174,7 +174,12 @@ fn an_unusual_shape_gets_a_note_and_no_statement() {
     said(&[], "CREATE (:A:B {v: 1})", "write one label");
     said(
         &[],
-        "CREATE (:Thing {tags: [1]})",
+        "CREATE (:Thing {tags: [1, 'a']})",
+        "all of one type and with no null",
+    );
+    said(
+        &[],
+        "CREATE (:Thing {meta: {a: 1}})",
         "write it as a string of JSON",
     );
     said(
@@ -600,5 +605,13 @@ fn a_set_on_a_relationship_without_a_key_of_one_column() {
         &[person, knows],
         "MATCH ()-[r:knows]->() CREATE (:Thing) SET r.id = 7",
         "Thing",
+    );
+}
+
+#[test]
+fn a_list_of_one_type_gets_a_list_column() {
+    check(
+        &[],
+        "CREATE (:Thing {s: ['a'], i: [1, -2], d: [1.5], b: [true]})",
     );
 }

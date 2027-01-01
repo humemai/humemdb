@@ -72,7 +72,7 @@ impl Type {
             ValueType::Boolean => Type::Boolean,
             ValueType::Bytes => Type::Bytes,
             ValueType::Any => Type::Any,
-            ValueType::Json | ValueType::Vector => Type::Json,
+            ValueType::Json | ValueType::List(_) | ValueType::Vector => Type::Json,
             ValueType::Date => Type::Date,
             ValueType::DateTime => Type::DateTime,
             ValueType::LocalDateTime => Type::LocalDateTime,

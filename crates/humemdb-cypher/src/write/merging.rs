@@ -381,7 +381,7 @@ impl<'a> Writer<'a> {
                 ValueType::Date => Form::Date,
                 ValueType::DateTime => Form::DateTime,
                 ValueType::LocalDateTime => Form::LocalDateTime,
-                ValueType::Json | ValueType::Point => {
+                ValueType::Json | ValueType::List(_) | ValueType::Point => {
                     return Err(self.refuse(
                         span,
                         format!("MERGE does not find a {what} by {}, whose equal values can be stored as different text: MERGE on a property of a simple type", p.name),

@@ -24,7 +24,7 @@
 
 use crate::element::{self, Element, EndRef, PropertyDef};
 use crate::mapping::{
-    Catalog, Mapping, Recorded, RelationshipOrigin, Table, ValueType, parse_json_strings,
+    Catalog, ListItem, Mapping, Recorded, RelationshipOrigin, Table, ValueType, parse_json_strings,
 };
 use crate::render::quote;
 use crate::schema;
@@ -151,11 +151,13 @@ pub enum Ty {
     Date,
     Timestamp,
     TimestampTz,
+    /// `STRING[]`: a column declared `JSON`, and a property of one type of item.
+    List(ListItem),
 }
 
 impl Ty {
     const LIST: &'static str = "INT64, INT32, INT16, INT8, DOUBLE, FLOAT, STRING, BOOL, DATE, \
-        TIMESTAMP, TIMESTAMPTZ, BLOB, SERIAL";
+        TIMESTAMP, TIMESTAMPTZ, BLOB, SERIAL, and the lists STRING[], INT64[], DOUBLE[], BOOL[]";
 
     fn from_ddl(word: &str) -> Option<Ty> {
         Some(match word.to_ascii_uppercase().as_str() {
@@ -200,6 +202,10 @@ impl Ty {
             Ty::Date => "DATE",
             Ty::Timestamp => "TIMESTAMP",
             Ty::TimestampTz => "TIMESTAMPTZ",
+            Ty::List(ListItem::Integer) => "INT64[]",
+            Ty::List(ListItem::Float) => "DOUBLE[]",
+            Ty::List(ListItem::String) => "STRING[]",
+            Ty::List(ListItem::Boolean) => "BOOL[]",
         }
     }
 
@@ -210,6 +216,7 @@ impl Ty {
             Ty::Text | Ty::Date | Ty::Timestamp | Ty::TimestampTz => "TEXT",
             Ty::Bool => "BOOLEAN",
             Ty::Blob => "BLOB",
+            Ty::List(_) => "JSON",
         }
     }
 
@@ -223,19 +230,24 @@ impl Ty {
             Ty::Date => ValueType::Date,
             Ty::Timestamp => ValueType::LocalDateTime,
             Ty::TimestampTz => ValueType::DateTime,
+            Ty::List(item) => ValueType::List(item),
         }
     }
 
     /// The cast that the element needs: only a type that the SQLite type cannot say.
     fn cast(self) -> Option<ValueType> {
-        matches!(self, Ty::Date | Ty::Timestamp | Ty::TimestampTz).then(|| self.value_type())
+        matches!(
+            self,
+            Ty::Date | Ty::Timestamp | Ty::TimestampTz | Ty::List(_)
+        )
+        .then(|| self.value_type())
     }
 }
 
 fn type_fix(word: &str) -> String {
     format!(
         "the type {word} is not built: the types are {} (INT64 for any integer, STRING for text \
-         such as a UUID, and a list or a map as a STRING of JSON)",
+         such as a UUID, and a map as a STRING of JSON)",
         Ty::LIST
     )
 }
@@ -591,13 +603,30 @@ impl P {
             _ => return self.fail("a type", form),
         };
         self.at += 1;
-        if matches!(self.toks.get(self.at), Some(T::Sym('(' | '['))) {
-            return Err(format!(
-                "{}: a type with parameters, a list or a struct is not built",
+        let unbuilt = || {
+            format!(
+                "{}: a type with parameters, a fixed-size or nested list, a list of another type, \
+                 or a struct is not built",
                 type_fix(&word)
-            ));
+            )
+        };
+        if self.sym('(') {
+            return Err(unbuilt());
         }
-        Ty::from_ddl(&word).ok_or_else(|| type_fix(&word))
+        if !self.sym('[') {
+            return Ty::from_ddl(&word).ok_or_else(|| type_fix(&word));
+        }
+        let item = match Ty::from_ddl(&word) {
+            Some(Ty::Int) => ListItem::Integer,
+            Some(Ty::Double) => ListItem::Float,
+            Some(Ty::Text) => ListItem::String,
+            Some(Ty::Bool) => ListItem::Boolean,
+            _ => return Err(unbuilt()),
+        };
+        if !self.sym(']') || matches!(self.toks.get(self.at), Some(T::Sym('['))) {
+            return Err(unbuilt());
+        }
+        Ok(Ty::List(item))
     }
 
     fn literal(&mut self, form: &str) -> Parsed<String> {
@@ -625,6 +654,13 @@ impl P {
         let (mut default, mut not_null, mut primary) = (None, false, false);
         loop {
             if self.kw("default") {
+                if matches!(ty, Ty::List(_)) {
+                    return Err(format!(
+                        "a list column takes no DEFAULT: write the list when the row is created, \
+                         and leave out DEFAULT after {}",
+                        ty.name()
+                    ));
+                }
                 default = Some(self.literal(form)?);
             } else if self.kw("primary") {
                 if !self.kw("key") {
@@ -1947,6 +1983,15 @@ fn create_node(
         }
     }
     for k in key {
+        if cols
+            .iter()
+            .any(|c| eq(&c.name, k) && matches!(c.ty, Ty::List(_)))
+        {
+            return Err(fail(
+                q,
+                format!("the key column {k} is a list, which is not a key: use a STRING or INT64"),
+            ));
+        }
         if !cols.iter().any(|c| eq(&c.name, k)) {
             return Err(fail(
                 q,
@@ -2305,7 +2350,8 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
                 q,
                 format!(
                     "the type {n} is not built: use INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL \
-                     DATETIME, or ZONED DATETIME (a list or a map is a STRING of JSON)"
+                     DATETIME, or ZONED DATETIME (a list is declared with CREATE NODE TABLE or ALTER TABLE \
+                     ADD, as STRING[], and a map is a STRING of JSON)"
                 ),
             )
         })?),
@@ -2613,8 +2659,7 @@ mod tests {
         assert!(e.contains("multiplicity"), "{e}");
         let e = parse("CREATE NODE TABLE p(id UUID, PRIMARY KEY (id))").unwrap_err();
         assert!(e.contains("INT64"), "{e}");
-        let e =
-            parse("CREATE NODE TABLE p(tags STRING[], id INT64, PRIMARY KEY (id))").unwrap_err();
+        let e = parse("CREATE NODE TABLE p(tags DATE[], id INT64, PRIMARY KEY (id))").unwrap_err();
         assert!(e.contains("not built"), "{e}");
     }
 

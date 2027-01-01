@@ -662,3 +662,157 @@ fn a_column_that_reads_like_an_fts5_option_is_no_option() {
         );
     }
 }
+
+/// A search index has its name in the record only: the constraint that is made again must not
+/// take it, or `DROP INDEX` of one would drop both.
+#[test]
+fn a_rename_does_not_give_an_index_the_name_of_a_search_index() {
+    let db = db();
+    db.cypher(
+        "CREATE FULLTEXT INDEX humemdb_human_email_unique IF NOT EXISTS FOR (c:city) ON EACH [c.name]",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE CONSTRAINT FOR (p:person) REQUIRE p.email IS UNIQUE",
+        &[],
+    )
+    .unwrap();
+    let before = dump(&db);
+    let e = db
+        .cypher("ALTER TABLE person RENAME TO human", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is taken"), "{e}");
+    assert_eq!(dump(&db), before);
+}
+
+/// A trigger and an index may have one name.
+#[test]
+fn a_trigger_of_the_new_index_name_is_no_obstacle() {
+    let db = db();
+    db.cypher(
+        "CREATE CONSTRAINT FOR (p:person) REQUIRE p.email IS UNIQUE",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "CREATE TRIGGER humemdb_human_email_unique AFTER DELETE ON city BEGIN SELECT 1; END",
+        &[],
+    )
+    .unwrap();
+    db.cypher("ALTER TABLE person RENAME TO human", &[])
+        .unwrap();
+}
+
+#[test]
+fn a_temp_table_of_the_search_table_name_does_not_take_the_rebuild() {
+    let db = db();
+    db.cypher(
+        "CREATE FULLTEXT INDEX f IF NOT EXISTS FOR (p:person) ON EACH [p.name]",
+        &[],
+    )
+    .unwrap();
+    db.execute("CREATE TEMP TABLE humemdb_fts_f(humemdb_fts_f)", &[])
+        .unwrap();
+    db.cypher("ALTER TABLE person RENAME TO human", &[])
+        .unwrap();
+    assert_eq!(
+        sql(&db, "SELECT count(*) FROM temp.humemdb_fts_f"),
+        [[Value::Integer(0)]]
+    );
+    db.execute("DROP TABLE temp.humemdb_fts_f", &[]).unwrap();
+    assert_eq!(
+        rows(
+            &db,
+            "CALL db.index.fulltext.queryNodes('f', 'Ada') YIELD node RETURN node.id"
+        ),
+        [[Value::Integer(1)]]
+    );
+}
+
+#[test]
+fn a_case_change_is_refused_when_a_temp_table_has_the_name_it_goes_through() {
+    let db = db();
+    db.execute_batch(
+        "CREATE TEMP TABLE humemdb_renaming(x);
+         CREATE TEMP VIEW seen AS SELECT name FROM person;",
+    )
+    .unwrap();
+    let e = db
+        .cypher("ALTER TABLE person RENAME TO Person", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("temp.humemdb_renaming"), "{e}");
+    assert_eq!(sql(&db, "SELECT count(*) FROM seen"), [[Value::Integer(2)]]);
+}
+
+/// A number such as `.5` has a dot, which names no schema.
+#[test]
+fn a_dot_that_is_no_schema_leaves_the_statement_to_the_temp_table() {
+    let db = db();
+    db.execute_batch("CREATE TEMP TABLE person(x)").unwrap();
+    let before = dump(&db);
+    db.execute("ALTER TABLE person ADD COLUMN score REAL DEFAULT .5", &[])
+        .unwrap();
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT count(*) FROM pragma_table_info('person', 'temp')"
+        ),
+        [[Value::Integer(2)]]
+    );
+    assert_eq!(dump(&db), before);
+}
+
+#[test]
+fn an_index_name_of_the_form_that_humemdb_gives_is_not_written_by_a_statement() {
+    let db = db();
+    for q in [
+        "CREATE CONSTRAINT humemdb_person_email_unique IF NOT EXISTS FOR (p:person) REQUIRE p.email IS UNIQUE",
+        "CREATE CONSTRAINT Humemdb_x IF NOT EXISTS FOR (p:Undeclared) REQUIRE p.email IS UNIQUE",
+        "CREATE INDEX humemdb_person_name IF NOT EXISTS FOR (p:person) ON (p.name)",
+    ] {
+        let before = dump(&db);
+        let e = db.cypher(q, &[]).unwrap_err().to_string();
+        assert!(e.contains("start with humemdb_"), "{q}: {e}");
+        assert_eq!(dump(&db), before, "{q}");
+    }
+}
+
+/// A mapping given at open can name a table in a search index only.
+#[test]
+fn a_table_that_a_search_index_of_the_given_mapping_names_is_not_renamed() {
+    use humemdb::Mapping;
+    use humemdb_cypher::mapping::{SearchIndex, SearchKind};
+    let dir = std::env::temp_dir().join(format!("humemdb-1363-s-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("r.db");
+    Database::open(&path)
+        .unwrap()
+        .execute_batch(SCHEMA)
+        .unwrap();
+    let mut mapping = Mapping::default();
+    mapping.search.push(SearchIndex {
+        name: "names".into(),
+        kind: SearchKind::FullText,
+        table: "person".into(),
+        search_table: "names_fts".into(),
+        key_table: None,
+        columns: vec!["name".into()],
+        tokenizer: None,
+        quantization_bits: None,
+    });
+    let db = Database::open_with(&path, Options::with_mapping(mapping)).unwrap();
+    let e = db
+        .cypher("ALTER TABLE person RENAME TO human", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("mapping given when the database was opened"),
+        "{e}"
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}

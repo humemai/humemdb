@@ -447,7 +447,17 @@ fn lex_names(sql: &str) -> Option<Vec<T>> {
 
 /// Whether a [`TableChange`] names the schema of its table, which can only be `main`.
 pub fn names_main(sql: &str) -> bool {
-    lex(sql).is_ok_and(|toks| toks.iter().any(|t| matches!(t, T::Sym('.'))))
+    let Some(toks) = lex_names(sql) else {
+        return false;
+    };
+    let word = |i: usize, want: &str| matches!(toks.get(i), Some(T::Word(x)) if x.eq_ignore_ascii_case(want));
+    // after `ALTER TABLE` or `DROP TABLE [IF EXISTS]`
+    let at = if word(2, "if") && word(3, "exists") {
+        4
+    } else {
+        2
+    };
+    toks.get(at + 1) == Some(&T::Sym('.'))
 }
 
 struct P {
@@ -1545,6 +1555,16 @@ fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Er
         )
     ))];
     let names = if eq(&old, to) {
+        // a temp view that reads the table would be left on the temp table of the name
+        steps.push(check(format!(
+            "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message \
+             FROM temp.sqlite_schema WHERE name = {} COLLATE NOCASE",
+            lit(&format!(
+                "a change of case goes through the name {RENAMING}, which temp.{RENAMING} has: \
+                 drop it first"
+            )),
+            lit(RENAMING),
+        )));
         vec![(old.as_str(), RENAMING), (RENAMING, to)]
     } else {
         vec![(old.as_str(), to)]
@@ -1604,6 +1624,7 @@ fn names_table(m: &Mapping, table: &str) -> bool {
                 .iter()
                 .any(|t| eq(t, table))
         })
+        || m.search.iter().any(|s| eq(&s.table, table))
 }
 
 /// Where the statement of an FTS5 table names `table` as its content: the option itself, not the
@@ -1675,9 +1696,10 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
                     "INDEX"
                 };
                 steps.push(check(format!(
-                    "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message \
-                     FROM main.sqlite_schema WHERE name = {} COLLATE NOCASE \
-                     AND name <> {} COLLATE NOCASE",
+                    "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM \
+                     (SELECT name, {old_object} AS own FROM main.sqlite_schema \
+                      WHERE type <> 'trigger' UNION ALL SELECT name, {old_name} FROM {record}) \
+                     WHERE name = {} COLLATE NOCASE AND name <> own COLLATE NOCASE",
                     lit(&format!(
                         "the index of {} would be named {new} after the rename, and that name \
                          is taken, so nothing is changed: run DROP {drop} {} first, rename the \
@@ -1685,7 +1707,10 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
                         r.name, r.name
                     )),
                     lit(&new),
-                    lit(&r.object),
+                    old_object = lit(&r.object),
+                    // a search index has its name in the record only
+                    old_name = lit(&r.name),
+                    record = crate::mapping::RECORD_TABLE,
                 )));
                 steps.push(exec(format!(
                     "DROP INDEX IF EXISTS main.{}",
@@ -1705,7 +1730,7 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
             steps.push(exec(format!("DROP TABLE main.{search}")));
             after.push(exec(sql.clone()));
             after.push(exec(format!(
-                "INSERT INTO {search}({search}) VALUES ('rebuild')"
+                "INSERT INTO main.{search}({search}) VALUES ('rebuild')"
             )));
         }
     }
@@ -2190,6 +2215,7 @@ fn statement_text(q: &str) -> String {
 }
 
 fn constraint(q: &str, s: &Schema, w: &World) -> Result<Program, Error> {
+    schema::refuse_our_name(q, s)?;
     match &s.target {
         SchemaTarget::RelationshipType(t) => rel_constraint(q, s, w, &t.text),
         SchemaTarget::Label(l) => node_constraint(q, s, w, &l.text),

@@ -362,7 +362,23 @@ pub(crate) fn compile(
     ))
 }
 
+/// A name of an index or constraint that starts with `humemdb_` is one that HumemDB gives to an
+/// unnamed one, and a table rename changes it: a statement does not write one.
+pub(crate) fn refuse_our_name(query: &str, s: &Schema) -> Result<(), Error> {
+    match &s.name {
+        Some(n) if n.text.to_ascii_lowercase().starts_with("humemdb_") => Err(refuse(
+            query,
+            "schema.constraint.unique",
+            n.span,
+            "index and constraint names that start with humemdb_ are HumemDB's, which a table \
+             rename changes: write another name, or leave the name out",
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error> {
+    refuse_our_name(query, s)?;
     let row = match s.kind {
         SchemaKind::Unique => "schema.constraint.unique",
         _ => "schema.index.create",

@@ -48,6 +48,7 @@ def vector_columns(spec):
 
 def sqlite_db(spec, fixture):
     db = sqlite3.connect(":memory:")
+    db.execute("PRAGMA foreign_keys = ON")  # HumemDB enforces them
     # the two functions of HumemDB that the reference SQL calls (docs/cypher.md), for SQLite
     db.create_function(
         "vector_from_json", 1, lambda text: None if text is None else json.dumps(json.loads(text)), deterministic=True
@@ -66,10 +67,13 @@ def sqlite_db(spec, fixture):
     for r in spec["relationships"].values():
         cols = ", ".join(
             [
-                "src TEXT NOT NULL",
-                "dst TEXT NOT NULL",
+                *([] if common.join_table(r) else ["humemdb_id INTEGER PRIMARY KEY"]),
+                f'src TEXT NOT NULL REFERENCES "{spec["nodes"][r["from"]]["table"]}" (id)',
+                f'dst TEXT NOT NULL REFERENCES "{spec["nodes"][r["to"]]["table"]}" (id)',
                 *(f'"{c}" {SQL_AFFINITY[t]}' for c, t in r["columns"].items()),
-                "PRIMARY KEY (" + ", ".join(f'"{c}"' for c in common.relationship_key(r)) + ")",
+                ("PRIMARY KEY (" if common.join_table(r) else "UNIQUE (")
+                + ", ".join(f'"{c}"' for c in common.relationship_key(r))
+                + ")",
             ]
         )
         db.execute(f'CREATE TABLE "{r["table"]}" ({cols})')
@@ -77,7 +81,8 @@ def sqlite_db(spec, fixture):
         for row in fixture[table]:
             assert set(row) == set(columns), (table, row)
             values = [json.dumps(v) if isinstance(v, list) else v for v in (row[c] for c in columns)]
-            db.execute(f'INSERT INTO "{table}" VALUES ({",".join("?" * len(columns))})', values)
+            names = ",".join(f'"{c}"' for c in columns)
+            db.execute(f'INSERT INTO "{table}" ({names}) VALUES ({",".join("?" * len(columns))})', values)
     return db
 
 
@@ -133,8 +138,11 @@ def run_sql(spec, fixture, task, answer, reverse):
     if reverse:
         db.execute("PRAGMA reverse_unordered_selects = ON")
     rows = None
+    db.commit()
+    db.execute("BEGIN")  # a reply is one transaction, and a deferred foreign key is checked at its end
     for statement in answer["sql"]:
         rows = [list(r) for r in db.execute(statement).fetchall()]
+    db.commit()
     if task["op"] == "read":
         return {"rows": rows}
     return {"state": sqlite_state(spec, db)}

@@ -74,7 +74,7 @@ def render_schema(spec):
     out = [
         f"Schema: {spec['about']}",
         "",
-        "SQL tables (relationship tables hold the id of the source node in src and of the target node in dst):",
+        "SQL tables (relationship tables hold the id of the source node in src and of the target node in dst, as foreign keys):",
     ]
     for n in spec["nodes"].values():
         cols = ", ".join(f"{c} {SQL_TYPES[t]}" + (" PRIMARY KEY" if c == "id" else "") for c, t in n["columns"].items())
@@ -82,14 +82,19 @@ def render_schema(spec):
     for r in spec["relationships"].values():
         cols = ", ".join(
             [
+                *(
+                    []
+                    if common.join_table(r)
+                    else ["humemdb_id INTEGER PRIMARY KEY (the database fills it: leave it out of rows and inserts)"]
+                ),
                 "src TEXT",
                 "dst TEXT",
                 *(f"{c} {SQL_TYPES[t]}" for c, t in r["columns"].items()),
-                f"PRIMARY KEY ({', '.join(common.relationship_key(r))})",
+                f"{'PRIMARY KEY' if common.join_table(r) else 'UNIQUE'} ({', '.join(common.relationship_key(r))})",
             ]
         )
         out.append(f"- {r['table']}({cols})")
-    out += ["", "Property graph over the same rows:"]
+    out += ["", "Property graph over the same rows (each label and relationship type is one of the tables above):"]
     for label, n in spec["nodes"].items():
         out.append(f"- (:{label} {{{', '.join(n['columns'])}}}) is table {n['table']}")
     for kind, r in spec["relationships"].items():

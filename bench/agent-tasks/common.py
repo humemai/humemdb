@@ -74,6 +74,13 @@ def relationship_key(r):
     return ["id"] if "id" in r["columns"] else ["src", "dst", *r["columns"]]
 
 
+def join_table(r):
+    """Whether the relationship table is a plain SQL join table, keyed by its two foreign keys, from
+    which HumemDB infers the relationship type. One with properties is declared with CREATE REL TABLE,
+    which adds the column humemdb_id."""
+    return not r["columns"]
+
+
 def apply_delta(spec, fixture, delta):
     """The expected end state of a write task: the fixture with the delta applied."""
     state = {t: copy.deepcopy(fixture[t]) for t in tables(spec)}

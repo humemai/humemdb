@@ -1,7 +1,7 @@
 """Runs model-written statements through the installed HumemDB package and records the answers.
 
 Each task and run gets a new database file in a process of its own: the tables of the schema as
-prompt.py shows them, the data, the declared graph, and the search indexes. The statements of the
+prompt.py shows them (declared as a graph), the data, and the search indexes. The statements of the
 reply run in one transaction. This script reads schema.json, fixtures.json, tasks.jsonl, and the
 statements file. It never opens the answers, and it judges nothing: score.py does.
 
@@ -29,8 +29,9 @@ import score
 
 # Longest time for one reply, set-up included. A reply that takes longer is an error of the reply.
 TIMEOUT_SECONDS = 60
-COLUMN_TYPES = {"text": "TEXT", "integer": "INTEGER", "datetime": "TEXT", "vector4": "BLOB"}
-CAST_TYPES = {"datetime": "TIMESTAMP WITH TIME ZONE", "vector4": "JSON"}
+# the type of each column in CREATE NODE TABLE and CREATE REL TABLE: SQLite stores a datetime as TEXT and
+# a vector as a BLOB, and the vector index makes the BLOB a list in Cypher
+COLUMN_TYPES = {"text": "STRING", "integer": "INT64", "datetime": "TIMESTAMPTZ", "vector4": "BLOB"}
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
 
@@ -39,55 +40,26 @@ def load_inputs():
     return common.load_json("schema.json"), common.load_fixtures(), tasks
 
 
-def declared_graph(spec):
-    """The schema as the `CREATE PROPERTY GRAPH` statement that HumemDB takes: its node and
-    relationship tables, with the column types that SQL does not say (datetimes and lists)."""
-
-    def quote(name):
-        return '"' + name.replace('"', '""') + '"'
-
-    def properties(columns):
-        if not columns:
-            return "NO PROPERTIES"
-        items = [
-            f"CAST({quote(c)} AS {CAST_TYPES[t]}) AS {quote(c)}" if t in CAST_TYPES else quote(c)
-            for c, t in columns.items()
-        ]
-        return "PROPERTIES (" + ", ".join(items) + ")"
-
-    def end(label, column):
-        return f"KEY ({quote(column)}) REFERENCES {quote(spec['nodes'][label]['table'])} (id)"
-
-    nodes = [
-        f"{quote(n['table'])} KEY (id) LABEL {quote(label)} {properties(n['columns'])}"
-        for label, n in spec["nodes"].items()
-    ]
-    # a relationship table is keyed by its unique key, the same as its PRIMARY KEY
-    edges = [
-        f"{quote(r['table'])} KEY ({', '.join(quote(c) for c in common.relationship_key(r))}) "
-        f"SOURCE {end(r['from'], 'src')} DESTINATION {end(r['to'], 'dst')} "
-        f"LABEL {quote(kind)} {properties(r['columns'])}"
-        for kind, r in spec["relationships"].items()
-    ]
-    return "CREATE PROPERTY GRAPH g VERTEX TABLES (" + ", ".join(nodes) + ") EDGE TABLES (" + ", ".join(edges) + ")"
-
-
 def create_tables(conn, spec, fixture):
-    for n in spec["nodes"].values():
-        columns = ", ".join(
-            f"`{c}` {COLUMN_TYPES[t]}" + (" PRIMARY KEY" if c == "id" else "") for c, t in n["columns"].items()
-        )
-        conn.execute(f"CREATE TABLE `{n['table']}` ({columns})")
-    for r in spec["relationships"].values():
-        columns = ", ".join(
-            [
-                "`src` TEXT",
-                "`dst` TEXT",
-                *(f"`{c}` {COLUMN_TYPES[t]}" for c, t in r["columns"].items()),
-                "PRIMARY KEY (" + ", ".join(f"`{c}`" for c in common.relationship_key(r)) + ")",
-            ]
-        )
-        conn.execute(f"CREATE TABLE `{r['table']}` ({columns})")
+    """Makes the SQL tables of the schema as a graph and loads the data with SQL. Each node table is
+    declared with CREATE NODE TABLE, so a datetime column has its type. A relationship without properties
+    is a join table with two foreign keys, and one with properties is declared with CREATE REL TABLE. A
+    table has the name of its label or relationship type, which SQL reads in any case."""
+    for label, n in spec["nodes"].items():
+        columns = ", ".join(f"`{c}` {COLUMN_TYPES[t]}" for c, t in n["columns"].items())
+        conn.execute(f"CREATE NODE TABLE `{label}` ({columns}, PRIMARY KEY (`id`))")
+    for kind, r in spec["relationships"].items():
+        key = ", ".join(f"`{c}`" for c in common.relationship_key(r))
+        if common.join_table(r):
+            ends = ", ".join(
+                f"`{end}` TEXT NOT NULL REFERENCES `{label}` (`id`)"
+                for end, label in (("src", r["from"]), ("dst", r["to"]))
+            )
+            conn.execute(f"CREATE TABLE `{kind}` ({ends}, PRIMARY KEY ({key}))")
+        else:
+            columns = ", ".join(f"`{c}` {COLUMN_TYPES[t]}" for c, t in r["columns"].items())
+            conn.execute(f"CREATE REL TABLE `{kind}` (FROM `{r['from']}` TO `{r['to']}`, {columns})")
+            conn.execute(f"CREATE UNIQUE INDEX `{r['table']}_key` ON `{r['table']}` ({key})")
     vectors = vector_columns(spec)
     for table, columns in common.tables(spec).items():
         rows = [
@@ -145,7 +117,6 @@ def setup(path, spec, fixture):
     """A new database file for one task. Returns the connection and the refused indexes."""
     conn = humemdb.connect(path)
     create_tables(conn, spec, fixture)
-    conn.execute(declared_graph(spec))
     gaps = create_indexes(conn, spec)
     for label, n in spec["nodes"].items():
         for column, kind in n["columns"].items():

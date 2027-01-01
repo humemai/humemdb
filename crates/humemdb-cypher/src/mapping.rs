@@ -1071,10 +1071,12 @@ impl Mapping {
     /// key of its table with the same type (a column `x_id` beside a composite key to a table
     /// `x_id`); empty for every other source.
     pub(crate) fn shared_type_columns(&self, j: usize) -> &[String] {
-        let of = |r: &RelationshipSource| match &r.origin {
-            RelationshipOrigin::ForeignKey { table } => Some((r.rel_type.clone(), table.clone())),
-            RelationshipOrigin::Table { .. } => None,
-        };
+        fn of(r: &RelationshipSource) -> Option<(&str, &str)> {
+            match &r.origin {
+                RelationshipOrigin::ForeignKey { table } => Some((&r.rel_type, table)),
+                RelationshipOrigin::Table { .. } => None,
+            }
+        }
         let own = of(&self.relationships[j]);
         let shared = own.is_some()
             && self

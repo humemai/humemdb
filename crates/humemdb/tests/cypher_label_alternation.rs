@@ -82,7 +82,7 @@ fn a_node_pattern_reads_the_rows_of_every_named_table() {
              [Comment],3,c3,null; [Comment],4,c4,null",
         ),
         (
-            "MATCH (m:Post|Comment {id: 1}) RETURN coalesce(m.image, m.content) ORDER BY 1",
+            "MATCH (m:Post|Comment {id: 1}) RETURN coalesce(m.image, m.content) AS t ORDER BY t",
             "a.png; c1",
         ),
         (

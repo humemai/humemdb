@@ -73,7 +73,7 @@ Run `ANALYZE` through the same database handle after a large change or reusing t
 
 ## One of several labels
 
-`(n:A|B)` matches a node that has the label `A` or the label `B`, and reads the tables of both. A property that one table lacks is null on its nodes, and `labels(n)` tells them apart. It works wherever a `MATCH`, `OPTIONAL MATCH`, `EXISTS { }`, or pattern predicate names a node. Name the labels where the variable is first matched.
+`(n:A|B)` matches a node that has the label `A` or the label `B`, and reads the tables of both. A property that one table lacks is null on its nodes, and `labels(n)` tells them apart. Give a property the same type in both tables: where the types differ, a comparison reads the stored values, so `true` also equals `1` ([#1389](https://github.com/humemai/humemdb/issues/1389)). It works wherever a `MATCH`, `OPTIONAL MATCH`, `EXISTS { }`, or pattern predicate names a node. Name the labels where the variable is first matched.
 
 ```python
 import humemdb

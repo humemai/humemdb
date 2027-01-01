@@ -50,6 +50,8 @@ fn two_keys_with_one_type_are_two_relationships() {
         &[],
     )
     .unwrap();
+    // the one that is left points to the row of the table buyer_id
+    let query = "MATCH (:orders)-[:buyer_id]->(p) RETURN p.a, p.b, p.id";
     let found = db.cypher(query, &[]).unwrap().to_values();
-    assert_eq!(found, [[Value::Integer(1)]]);
+    assert_eq!(found, [[Value::Integer(2), Value::Integer(3), Value::Null]]);
 }

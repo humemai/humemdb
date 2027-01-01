@@ -258,10 +258,11 @@ Comparing a `DATE` or datetime property needs one step that [dates](dates.md#the
 |---|---|
 | a table with a primary key or a unique constraint | a node label with the table's name, and one node per row. Every column is a property. |
 | a foreign key of such a table | a relationship from the row to the row it references. Its type is the column name as you wrote it (a column `city_id` gives `[:city_id]`), or the referenced table's name for a key of several columns. |
-| a table whose key is exactly the columns of its two foreign keys | a relationship with the table's name as its type. The other columns are its properties. |
+| a table whose primary key, or a unique constraint or index, is exactly the columns of its two foreign keys, and that has no other key | a relationship with the table's name as its type. The other columns are its properties. |
+| a table with a primary key of its own (such as `id`; an `INTEGER PRIMARY KEY` or `NOT NULL`) whose two foreign keys are together unique and `NOT NULL` | the same. The key tells the relationships apart and is a property, as every other column. |
 | a table with no primary key and no unique constraint | not mapped |
 
-A table made with `CREATE TABLE` is mapped by these rules and by nothing else: a label is the table's name, and a link without `REFERENCES` is no relationship. Where you want something else, [declare the tables in graph terms](#declaring-a-graph-in-graph-terms). For a table that becomes a relationship, the foreign key that holds the first column of the key is the start. If another table references such a table, it stays a node. Names are used as you wrote them, so a table `person` gives the label `person`, not `Person`.
+A table made with `CREATE TABLE` is mapped by these rules and by nothing else: a label is the table's name, and a link without `REFERENCES` is no relationship. Where you want something else, [declare the tables in graph terms](#declaring-a-graph-in-graph-terms). For a table that becomes a relationship, the foreign key that holds the first column of the key is the start; where the table has a key of its own, the one that holds the first column of the unique pair. If another table references such a table, it stays a node. Names are used as you wrote them, so a table `person` gives the label `person`, not `Person`.
 
 ```python
 import humemdb
@@ -299,6 +300,38 @@ print(rows.data())
 ```text
 [{'a': 'Ada', 'city': 'Amsterdam', 'since': 2020, 'b': 'Grace'}]
 ```
+
+### Join tables of Django and Rails
+
+From 0.13.0. A `ManyToManyField` of Django is a table with an `id`, two `NOT NULL` references, and a unique pair, so it is a relationship:
+
+```python
+django = humemdb.connect(":memory:")
+django.executescript(
+    """
+    CREATE TABLE person(id INTEGER PRIMARY KEY);
+    CREATE TABLE city(id INTEGER PRIMARY KEY);
+    CREATE TABLE person_city(
+        id INTEGER PRIMARY KEY,
+        person_id INTEGER NOT NULL REFERENCES person(id),
+        city_id INTEGER NOT NULL REFERENCES city(id),
+        UNIQUE (person_id, city_id)
+    );
+    INSERT INTO person VALUES (1);
+    INSERT INTO city VALUES (10);
+    INSERT INTO person_city VALUES (7, 1, 10);
+    """
+)
+print(django.cypher("MATCH (:person)-[r:person_city]->(c:city) RETURN r.id AS id, c.id AS city").data())
+```
+
+```text
+[{'id': 7, 'city': 10}]
+```
+
+A unique index made by `CREATE UNIQUE INDEX` counts as the constraint does, unless it is partial or holds an expression. Creating or dropping such an index changes what the table is from the next statement on. `CREATE` and `MERGE` of the relationship leave an `INTEGER PRIMARY KEY` to SQLite; a key of another type has to be given.
+
+The `create_join_table` of Rails writes no references and no unique index by default, and HumemDB never guesses a reference from a column name. Add both: `create_join_table :assemblies, :parts, column_options: { foreign_key: true } do |t| t.index [:assembly_id, :part_id], unique: true end`.
 
 ## Indexes for traversals
 
@@ -343,7 +376,7 @@ Labels, relationship types, and property names are case-sensitive. When the mapp
 
 The notice for a relationship type that does not exist names the types that do, the first ten of them, or says that there are none.
 
-Two names are easy to mix up, because [the mapping rule](#the-inferred-mapping) decides by the table: a table with a key of its own is a node, even when it only links two other tables. A relationship type that is the label of a node table matches nothing, and the notice says so. A label that is the type of a relationship matches nothing either, and the notice says that it is a type.
+Two names are easy to mix up, because [the mapping rule](#the-inferred-mapping) decides by the table: a table with a key of its own is a node, even when it links two other tables, unless the two references are together unique and `NOT NULL`. A relationship type that is the label of a node table matches nothing, and the notice says so. A label that is the type of a relationship matches nothing either, and the notice says that it is a type.
 
 ```python
 other = humemdb.connect(":memory:")
@@ -355,7 +388,7 @@ print(other.cypher("MATCH (a:item)-[:link]->(b:item) RETURN b.id AS id").notices
 ```
 
 ```text
-the relationship type link is not in the mapping: link is the label of the node table link, not a relationship type. A table with a key of its own is a node: a relationship type is a table that CREATE REL TABLE declares, or one whose primary key is its two foreign keys
+the relationship type link is not in the mapping: link is the label of the node table link, not a relationship type. A table with a key of its own is a node: a relationship type is a table that CREATE REL TABLE declares, or one whose two foreign keys are its primary key, or are unique and NOT NULL beside a key of its own
 ```
 
 ## Value types

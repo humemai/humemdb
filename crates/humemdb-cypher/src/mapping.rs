@@ -23,6 +23,14 @@ pub struct Table {
     pub primary_key: Vec<String>,
     /// Unique constraints other than the primary key.
     pub unique: Vec<Vec<String>>,
+    /// Unique indexes made by `CREATE UNIQUE INDEX`, on whole columns and not partial. They key
+    /// no table; only a join table's pair of foreign keys counts them (#1328).
+    pub unique_indexes: Vec<Vec<String>>,
+    /// The columns declared `NOT NULL`.
+    pub not_null: Vec<String>,
+    /// Whether the primary key has an index of its own. A key of one `INTEGER` column without
+    /// one is the rowid, which SQLite fills (`INTEGER PRIMARY KEY DESC` has one).
+    pub indexed_primary_key: bool,
     pub foreign_keys: Vec<ForeignKey>,
 }
 
@@ -594,6 +602,43 @@ fn fk_type(fk: &ForeignKey) -> String {
     }
 }
 
+/// The unique columns, by a constraint or an index, that are the columns of the table's two
+/// foreign keys, in the order they are written.
+fn pair_of(t: &Table) -> Option<&Vec<String>> {
+    let [a, b] = t.foreign_keys.as_slice() else {
+        return None;
+    };
+    let ends: BTreeSet<&str> = a
+        .columns
+        .iter()
+        .chain(&b.columns)
+        .map(String::as_str)
+        .collect();
+    let read = |c: &String| t.columns.iter().any(|x| x.name == *c);
+    t.unique
+        .iter()
+        .chain(&t.unique_indexes)
+        // a generated column is not among the columns, and nothing may join over it
+        // two keys that share a column could not be written apart
+        .find(|u| {
+            ends.len() == a.columns.len() + b.columns.len()
+                && u.len() == ends.len()
+                && set(u) == ends
+                && u.iter().all(read)
+        })
+}
+
+/// Whether no row can hold a null in the primary key: SQLite fills an `INTEGER PRIMARY KEY`, and
+/// lets any other key column of a rowid table be null unless it says `NOT NULL`.
+fn never_null(t: &Table) -> bool {
+    let rowid = !t.indexed_primary_key
+        && matches!(t.primary_key.as_slice(), [k] if t
+        .columns
+        .iter()
+        .any(|c| c.name == *k && c.declared_type.eq_ignore_ascii_case("INTEGER")));
+    rowid || t.primary_key.iter().all(|k| t.not_null.contains(k))
+}
+
 pub(crate) fn key_of(t: &Table) -> Option<Vec<String>> {
     if !t.primary_key.is_empty() {
         Some(t.primary_key.clone())
@@ -863,9 +908,10 @@ impl Mapping {
     }
 
     /// Propose a mapping from a catalog, by the rules of the mapping note, in order: no key, not
-    /// mapped; a key of exactly the columns of two foreign keys, a relationship, unless another
-    /// table references it, then a node with a note; two foreign keys and a key of its own that
-    /// nothing references, a node with a note; else a node. Every foreign key of a node table
+    /// mapped; a key of exactly the columns of two foreign keys, or a key of its own beside two
+    /// foreign keys that are together unique and `NOT NULL`, a relationship, unless another
+    /// table references it, then a node with a note; two other foreign keys and a key of its own
+    /// that nothing references, a node with a note; else a node. Every foreign key of a node table
     /// then becomes a relationship type.
     pub fn infer(catalog: &Catalog) -> Result<Inference, MappingError> {
         let referenced: BTreeSet<&str> = catalog
@@ -881,7 +927,8 @@ impl Mapping {
             if t.name.starts_with("humemdb_") {
                 continue;
             }
-            let Some(key) = key_of(t) else {
+            let own = key_of(t);
+            let Some(mut key) = own.clone().or_else(|| pair_of(t).cloned()) else {
                 out.notes.push(Note::NoKey {
                     table: t.name.clone(),
                 });
@@ -900,12 +947,35 @@ impl Mapping {
                     .and_then(key_of)
                     .is_some()
             };
-            let ends_are_nodes = t
-                .foreign_keys
-                .iter()
-                .all(|f| f.table != t.name && has_key(&f.table));
-            let junction = t.foreign_keys.len() == 2 && set(&key) == fk_cols && ends_are_nodes;
-            if junction && referenced.contains(t.name.as_str()) {
+            let ends_are_nodes = t.foreign_keys.iter().all(|f| {
+                f.table != t.name && !f.table.starts_with("humemdb_") && has_key(&f.table)
+            });
+            // the columns that say which end is which: the key itself, or the unique pair beside
+            // a key of the table's own, which then tells the relationships apart (#1328)
+            let pair = if set(&key) == fk_cols {
+                Some(key.clone())
+            } else {
+                pair_of(t)
+                    .filter(|p| {
+                        // only a primary key: a unique column may be null in many rows
+                        !t.primary_key.is_empty()
+                            && never_null(t)
+                            && !key.iter().any(|c| fk_cols.contains(c.as_str()))
+                            && p.iter().all(|c| t.not_null.contains(c))
+                    })
+                    .cloned()
+            };
+            let junction = t.foreign_keys.len() == 2 && pair.is_some() && ends_are_nodes;
+            let referenced_junction =
+                junction && referenced.iter().any(|r| r.eq_ignore_ascii_case(&t.name));
+            // a unique index keys no table: one that is no relationship stays unmapped
+            if own.is_none() && (!junction || referenced_junction) {
+                out.notes.push(Note::NoKey {
+                    table: t.name.clone(),
+                });
+                continue;
+            }
+            if referenced_junction {
                 // a relationship cannot be the end of another one: keep it a node (decided
                 // 2026-11-30, docs/research/cypher-mapping.md, rule 2)
                 out.notes.push(Note::ReferencedJunction {
@@ -917,10 +987,11 @@ impl Mapping {
                         .map(|x| x.name.clone())
                         .collect(),
                 });
-            } else if junction {
-                // a junction table; the foreign key holding the first key column is the source
+            } else if let (true, Some(pair)) = (junction, &pair) {
+                // a junction table; the foreign key holding the first column of the pair is the
+                // source
                 let (a, b) = (&t.foreign_keys[0], &t.foreign_keys[1]);
-                let (from, to) = if a.columns.contains(&key[0]) {
+                let (from, to) = if a.columns.contains(&pair[0]) {
                     (a, b)
                 } else {
                     (b, a)
@@ -931,7 +1002,7 @@ impl Mapping {
                     rel_type: t.name.clone(),
                     origin: RelationshipOrigin::Table {
                         table: t.name.clone(),
-                        key: key.clone(),
+                        key: std::mem::take(&mut key),
                     },
                     from: End {
                         table: from.table.clone(),
@@ -1004,10 +1075,12 @@ impl Mapping {
     /// key of its table with the same type (a column `x_id` beside a composite key to a table
     /// `x_id`); empty for every other source.
     pub(crate) fn shared_type_columns(&self, j: usize) -> &[String] {
-        let of = |r: &RelationshipSource| match &r.origin {
-            RelationshipOrigin::ForeignKey { table } => Some((r.rel_type.clone(), table.clone())),
-            RelationshipOrigin::Table { .. } => None,
-        };
+        fn of(r: &RelationshipSource) -> Option<(&str, &str)> {
+            match &r.origin {
+                RelationshipOrigin::ForeignKey { table } => Some((&r.rel_type, table)),
+                RelationshipOrigin::Table { .. } => None,
+            }
+        }
         let own = of(&self.relationships[j]);
         let shared = own.is_some()
             && self

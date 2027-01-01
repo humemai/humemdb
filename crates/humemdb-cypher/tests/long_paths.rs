@@ -20,6 +20,9 @@ fn mapping() -> Mapping {
         columns: vec![column("id", "INTEGER"), column("name", "TEXT")],
         primary_key: vec!["id".into()],
         unique: vec![],
+        unique_indexes: Vec::new(),
+        indexed_primary_key: false,
+        not_null: Vec::new(),
         foreign_keys: vec![],
     };
     let reference = |c: &str| ForeignKey {
@@ -37,6 +40,9 @@ fn mapping() -> Mapping {
         ],
         primary_key: vec!["id".into()],
         unique: vec![],
+        unique_indexes: Vec::new(),
+        indexed_primary_key: false,
+        not_null: Vec::new(),
         foreign_keys: vec![reference("a"), reference("b")],
     };
     let catalog = Catalog {
@@ -207,6 +213,9 @@ fn items() -> Mapping {
         columns,
         primary_key: vec!["id".into()],
         unique: vec![],
+        unique_indexes: Vec::new(),
+        indexed_primary_key: false,
+        not_null: Vec::new(),
         foreign_keys: fks,
     };
     let r = |c: &str, t: &str| ForeignKey {
@@ -403,6 +412,9 @@ fn nested_coalesce_with_a_column_of_json_grows_linearly() {
         columns: vec![column("id", "INTEGER"), column("meta", "JSON")],
         primary_key: vec!["id".into()],
         unique: vec![],
+        unique_indexes: Vec::new(),
+        indexed_primary_key: false,
+        not_null: Vec::new(),
         foreign_keys: vec![],
     };
     let m = Mapping::infer(&Catalog { tables: vec![doc] })

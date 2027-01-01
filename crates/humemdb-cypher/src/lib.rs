@@ -131,6 +131,13 @@ pub enum Step {
     CreateVectorIndex(Box<NewVectorIndex>),
     /// Remove a vector index with `humemdb_vector::drop_index`.
     DropVectorIndex { index: String },
+    /// Say with `humemdb_vector::table_renamed` that the table of a vector index is called `to`
+    /// now, after the `ALTER TABLE ... RENAME TO` of the steps before.
+    RenameVectorIndex { index: String, to: String },
+    /// Stop with `code` and `message`, as a row of a [`Step::Check`] does, when `PRAGMA
+    /// legacy_alter_table` of the connection is on. It is read as the pragma itself: a table
+    /// named `pragma_legacy_alter_table` would take the place of the table-valued form.
+    CheckLegacyAlter { code: String, message: String },
     /// Run `sql`, with one value per placeholder, before the steps after it. When it returns a
     /// row, the runner stops, rolls back, and raises the error of that row, its first column the
     /// Neo4j code and its second the message; a code that starts with [`REFUSAL_PREFIX`] is a

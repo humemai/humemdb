@@ -23,7 +23,9 @@
 //! | `TIMESTAMPTZ` | `TEXT` | datetime |
 
 use crate::element::{self, Element, EndRef, PropertyDef};
-use crate::mapping::{Catalog, Mapping, Recorded, Table, ValueType};
+use crate::mapping::{
+    Catalog, Mapping, Recorded, RelationshipOrigin, Table, ValueType, parse_json_strings,
+};
 use crate::render::quote;
 use crate::schema;
 use crate::syntax::ast::{Schema, SchemaKind, SchemaTarget};
@@ -54,6 +56,8 @@ pub struct World<'a> {
     pub mapping: &'a Mapping,
     pub catalog: &'a Catalog,
     pub declared: &'a [Declared],
+    /// The mapping given when the database was opened, whose table names no statement changes.
+    pub given: Option<&'a Mapping>,
 }
 
 // ---- tokens ----------------------------------------------------------------------------------
@@ -277,6 +281,10 @@ pub enum Command {
         from: String,
         to: String,
     },
+    RenameTable {
+        table: String,
+        to: String,
+    },
     DropTable {
         name: String,
         if_exists: bool,
@@ -441,7 +449,17 @@ fn lex_names(sql: &str) -> Option<Vec<T>> {
 
 /// Whether a [`TableChange`] names the schema of its table, which can only be `main`.
 pub fn names_main(sql: &str) -> bool {
-    lex(sql).is_ok_and(|toks| toks.iter().any(|t| matches!(t, T::Sym('.'))))
+    let Some(toks) = lex_names(sql) else {
+        return false;
+    };
+    let word = |i: usize, want: &str| matches!(toks.get(i), Some(T::Word(x)) if x.eq_ignore_ascii_case(want));
+    // after `ALTER TABLE` or `DROP TABLE [IF EXISTS]`
+    let at = if word(2, "if") && word(3, "exists") {
+        4
+    } else {
+        2
+    };
+    toks.get(at + 1) == Some(&T::Sym('.'))
 }
 
 struct P {
@@ -538,6 +556,21 @@ impl P {
         false
     }
 
+    /// LadybugDB's `ADD | DROP FROM <label> TO <label>`, which changes the pairs of a
+    /// relationship table. A column that is named from has no TO after the next word.
+    fn no_pair_change(&self, table: &str) -> Parsed<()> {
+        let to =
+            matches!(self.toks.get(self.at + 2), Some(T::Word(x)) if x.eq_ignore_ascii_case("to"));
+        if self.is_kw("from") && to {
+            return Err(format!(
+                "a relationship type has one FROM ... TO pair, so a pair is not added to {table} \
+                 or dropped from it: declare another relationship type for the other pair, with \
+                 CREATE REL TABLE <type>(FROM <label> TO <label>)"
+            ));
+        }
+        Ok(())
+    }
+
     fn names(&mut self, form: &str) -> Parsed<Vec<String>> {
         if !self.sym('(') {
             return self.fail("`(`", form);
@@ -621,7 +654,8 @@ impl P {
 
 const NODE_FORM: &str = "CREATE NODE TABLE person(id INT64, name STRING, PRIMARY KEY (id))";
 const REL_FORM: &str = "CREATE REL TABLE knows(FROM person TO person, since DATE)";
-const ALTER_FORM: &str = "ALTER TABLE person ADD age INT64 | DROP age | RENAME age TO years";
+const ALTER_FORM: &str =
+    "ALTER TABLE person ADD age INT64 | DROP age | RENAME age TO years | RENAME TO human";
 
 /// Parse a statement of [`route`] other than a constraint. The error names what is wrong and the
 /// fix.
@@ -743,6 +777,7 @@ pub fn parse(sql: &str) -> Parsed<Command> {
         let cmd = if p.kw("add") {
             p.kw("column");
             let if_not_exists = p.if_not_exists();
+            p.no_pair_change(&table)?;
             let n = p.name("a column name", ALTER_FORM)?;
             let (col, primary) = p.column(n, ALTER_FORM)?;
             if primary {
@@ -760,28 +795,34 @@ pub fn parse(sql: &str) -> Parsed<Command> {
         } else if p.kw("drop") {
             p.kw("column");
             let if_exists = p.if_exists();
+            p.no_pair_change(&table)?;
             Command::DropColumn {
                 table,
                 column: p.name("a column name", ALTER_FORM)?,
                 if_exists,
             }
         } else if p.kw("rename") {
-            if p.kw("to") {
-                return Err(
-                    "renaming a table is not built: declare the new table, copy the rows, and \
-                     DROP TABLE the old one"
-                        .into(),
-                );
-            }
-            p.kw("column");
-            let from = p.name("a column name", ALTER_FORM)?;
-            if !p.kw("to") {
-                return p.fail("`TO`", ALTER_FORM);
-            }
-            Command::RenameColumn {
-                table,
-                from,
-                to: p.name("a column name", ALTER_FORM)?,
+            // `RENAME TO new` is the table; `RENAME to TO new` is a column that is named to
+            let word = |i: usize, want: &str| matches!(p.toks.get(i), Some(T::Word(x)) if x.eq_ignore_ascii_case(want));
+            let column_to = word(p.at + 1, "to")
+                && matches!(p.toks.get(p.at + 2), Some(T::Word(_) | T::Quoted(_)));
+            if word(p.at, "to") && !column_to {
+                p.at += 1;
+                Command::RenameTable {
+                    table,
+                    to: p.name("the new table name", ALTER_FORM)?,
+                }
+            } else {
+                p.kw("column");
+                let from = p.name("a column name", ALTER_FORM)?;
+                if !p.kw("to") {
+                    return p.fail("`TO`", ALTER_FORM);
+                }
+                Command::RenameColumn {
+                    table,
+                    from,
+                    to: p.name("a column name", ALTER_FORM)?,
+                }
             }
         } else {
             return p.fail("ADD, DROP or RENAME", ALTER_FORM);
@@ -1398,6 +1439,7 @@ fn command(q: &str, cmd: &Command, w: &World) -> Result<Program, Error> {
             }
             Ok(())
         }),
+        Command::RenameTable { table, to } => rename_table(q, w, table, to),
         Command::DropTable { name, if_exists } => drop_table(q, w, name, *if_exists),
     }
 }
@@ -1440,27 +1482,315 @@ fn guard_column(m: &Model, column: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The declared table that an `ALTER TABLE` changes.
+fn altered<'a>(q: &str, w: &'a World, table: &str) -> Result<&'a Declared, Error> {
+    declared_of(w, table).ok_or_else(|| {
+        fail(
+            q,
+            format!(
+                "{table} is not a table that CREATE NODE TABLE or CREATE REL TABLE declared: \
+                 ALTER TABLE of any other table is SQL, so run it with conn.execute"
+            ),
+        )
+    })
+}
+
+/// The name that a table has while a change of the case of its name is made: SQLite takes the two
+/// names as one.
+const RENAMING: &str = "humemdb_renaming";
+
+/// `ALTER TABLE ... RENAME TO`: SQLite renames the table, with the foreign keys, triggers, views,
+/// and indexes that name it. What is left is what holds the name as text: the record, the
+/// elements of the relationship tables that end at a node table, the names that HumemDB made from
+/// the table name for its indexes, and what a search index keeps of its table.
+fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Error> {
+    let d = altered(q, w, table)?;
+    let old = model_of(q, w, d)?.name;
+    if old == to {
+        return Err(fail(q, format!("the table is named {to} already")));
+    }
+    if !eq(&old, to) {
+        check_names(q, "table", &[to])?;
+        // such a table is read in place of the pragma of the name, which HumemDB reads the
+        // schema with
+        if to.to_ascii_lowercase().starts_with("pragma_") {
+            return Err(fail(
+                q,
+                format!(
+                    "the table name {to} is not allowed: a table that starts with pragma_ hides \
+                     the SQLite pragma of that name: use another name"
+                ),
+            ));
+        }
+        let label = w
+            .mapping
+            .nodes
+            .iter()
+            .any(|n| n.labels.iter().any(|l| eq(l, to)));
+        let rel_type = w.mapping.relationships.iter().any(|r| eq(&r.rel_type, to));
+        if table_of(w, to).is_some() || declared_of(w, to).is_some() || label || rel_type {
+            return Err(fail(
+                q,
+                format!(
+                    "a table, a label, or a relationship type named {to} exists already: use \
+                     another name"
+                ),
+            ));
+        }
+    }
+    if w.given.is_some_and(|m| names_table(m, &old)) {
+        return Err(fail(
+            q,
+            format!(
+                "the mapping given when the database was opened names the table {old}, and HumemDB \
+                 cannot change it: open the database with a mapping that does not name {old} (or \
+                 with none), rename the table, and then give a mapping with the new name"
+            ),
+        ));
+    }
+    let rows = recorded(w, &old);
+    if let Some(r) = rows.iter().find(|r| w.mapping.broken.contains_key(&r.name)) {
+        return Err(fail(
+            q,
+            format!(
+                "the search index {} on {old} is broken: run DROP INDEX {} first, and create it \
+                 again after the rename",
+                r.name, r.name
+            ),
+        ));
+    }
+    let mut steps = vec![Step::CheckLegacyAlter {
+        code: format!("HumemDB.Unsupported.{FEATURE}"),
+        message: "with PRAGMA legacy_alter_table on, SQLite leaves foreign keys and triggers on \
+                  the old name: run PRAGMA legacy_alter_table = OFF first"
+            .to_owned(),
+    }];
+    let names = if eq(&old, to) {
+        // a temp view that reads the table would be left on the temp table of the name
+        steps.push(check(format!(
+            "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message \
+             FROM temp.sqlite_schema WHERE name = {} COLLATE NOCASE",
+            lit(&format!(
+                "a change of case goes through the name {RENAMING}, which temp.{RENAMING} has: \
+                 drop it first"
+            )),
+            lit(RENAMING),
+        )));
+        vec![(old.as_str(), RENAMING), (RENAMING, to)]
+    } else {
+        // queries read the table without `main.`, and so do the temp views and triggers that
+        // SQLite rewrites: a temp table of the new name would take their place
+        steps.push(check(format!(
+            "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM temp.sqlite_schema \
+             WHERE type IN ('table', 'view') AND name = {} COLLATE NOCASE",
+            lit(&format!(
+                "temp.{to} exists, and would be read in place of the renamed table: drop it \
+                 first, or use another name"
+            )),
+            lit(to),
+        )));
+        vec![(old.as_str(), to)]
+    };
+    for (from, into) in names {
+        steps.push(exec(format!(
+            "ALTER TABLE {} RENAME TO {}",
+            main_table(from),
+            quote(into)
+        )));
+    }
+    for other in w.declared {
+        let mut e = element::parse(&other.text).map_err(|e| {
+            fail(
+                q,
+                format!("the record of {} does not parse ({e})", other.table),
+            )
+        })?;
+        let renamed = eq(&other.table, &old);
+        let mut changed = renamed;
+        if renamed {
+            e.table = to.to_owned();
+        }
+        for end in [&mut e.source, &mut e.destination].into_iter().flatten() {
+            if eq(&end.table, &old) {
+                end.table = to.to_owned();
+                changed = true;
+            }
+        }
+        if !changed {
+            continue;
+        }
+        let name = if renamed { to } else { &other.table };
+        steps.push(exec(format!(
+            "UPDATE {} SET name = {}, tbl = {}, object = {}, sql = {} WHERE kind = {} AND tbl = {}",
+            crate::mapping::RECORD_TABLE,
+            lit(name),
+            lit(name),
+            lit(&format!("{KIND} {name}")),
+            lit(&e.text()),
+            lit(KIND),
+            lit(&other.table),
+        )));
+    }
+    for r in &rows {
+        rename_index(&mut steps, r, &old, to);
+    }
+    Ok(program(steps))
+}
+
+fn names_table(m: &Mapping, table: &str) -> bool {
+    m.nodes.iter().any(|n| eq(&n.table, table))
+        || m.relationships.iter().any(|r| {
+            let (RelationshipOrigin::Table { table: holder, .. }
+            | RelationshipOrigin::ForeignKey { table: holder }) = &r.origin;
+            [holder, &r.from.table, &r.to.table]
+                .iter()
+                .any(|t| eq(t, table))
+        })
+        || m.search.iter().any(|s| eq(&s.table, table))
+}
+
+/// Where the statement of an FTS5 table names `table` as its content: the option itself, not the
+/// same text inside the quotes of a column name.
+fn content_option(sql: &str, option: &str) -> Option<usize> {
+    let mut quoted = None;
+    for (i, c) in sql.char_indices() {
+        match quoted {
+            // a doubled quote closes and opens again
+            Some(q) => {
+                if c == q {
+                    quoted = None;
+                }
+            }
+            None if c == '"' || c == '\'' => quoted = Some(c),
+            None if sql[i..].starts_with(option) => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
+/// The steps that make the record of an index, and the index, follow its table from `old` to
+/// `to`. The index of a constraint or a lookup that the user named, and a search index, keep
+/// their names, which statements use. An index that HumemDB named after the table is made again
+/// under the new name: a new table of the old name would otherwise find the name taken.
+fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
+    let entity = if eq(&r.entity, old) { to } else { &r.entity };
+    let on = |sql: &str| {
+        sql.replacen(
+            &format!(" ON {} (", quote(&r.table)),
+            &format!(" ON {} (", quote(to)),
+            1,
+        )
+    };
+    let (mut name, mut object, mut sql) = (r.name.clone(), r.object.clone(), r.sql.clone());
+    let mut after = Vec::new();
+    if r.object_type == "index" {
+        let columns = parse_json_strings(&r.columns).unwrap_or_default();
+        let default = format!("humemdb_{}_{}", r.table, columns.join("_"));
+        let made = if r.kind == crate::traversal::RECORD_KIND {
+            let t = Traversal {
+                table: to.to_owned(),
+                columns,
+                rel_types: vec![entity.to_owned()],
+            };
+            Some((t.name(), t.create_sql()))
+        } else {
+            let suffix = match r.name.strip_prefix(&default) {
+                Some(s @ ("" | "_unique")) => Some(s),
+                _ => None,
+            };
+            suffix.map(|s| {
+                let new = format!("humemdb_{to}_{}{s}", columns.join("_"));
+                let sql = on(&r.sql).replacen(
+                    &format!("main.{}", quote(&r.object)),
+                    &format!("main.{}", quote(&new)),
+                    1,
+                );
+                (new, sql)
+            })
+        };
+        match made {
+            Some((new, create)) => {
+                // `IF NOT EXISTS` would skip a name that is taken, and the old index would be gone
+                let drop = if r.kind == "UNIQUENESS" {
+                    "CONSTRAINT"
+                } else {
+                    "INDEX"
+                };
+                steps.push(check(format!(
+                    "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM \
+                     (SELECT name, {old_object} AS own FROM main.sqlite_schema \
+                      WHERE type <> 'trigger' UNION ALL SELECT name, {old_name} FROM {record}) \
+                     WHERE name = {} COLLATE NOCASE AND name <> own COLLATE NOCASE",
+                    lit(&format!(
+                        "the index of {} would be named {new} after the rename, and that name \
+                         is taken, so nothing is changed: run DROP {drop} {} first, rename the \
+                         table, and create it again with a name of your own",
+                        r.name, r.name
+                    )),
+                    lit(&new),
+                    old_object = lit(&r.object),
+                    // a search index has its name in the record only
+                    old_name = lit(&r.name),
+                    record = crate::mapping::RECORD_TABLE,
+                )));
+                steps.push(exec(format!(
+                    "DROP INDEX IF EXISTS main.{}",
+                    quote(&r.object)
+                )));
+                after.push(exec(create.clone()));
+                (name, object, sql) = (new.clone(), new, create);
+            }
+            None => sql = on(&r.sql),
+        }
+    } else if r.kind == "FULLTEXT" && r.object_type == "table" {
+        // an FTS5 table over the table itself names it, and SQLite leaves that text alone
+        let content = format!("content={}", lit(&r.table));
+        if let Some(at) = content_option(&r.sql, &content) {
+            sql.replace_range(at..at + content.len(), &format!("content={}", lit(to)));
+            let search = quote(&r.object);
+            steps.push(exec(format!("DROP TABLE main.{search}")));
+            after.push(exec(sql.clone()));
+            after.push(exec(format!(
+                "INSERT INTO main.{search}({search}) VALUES ('rebuild')"
+            )));
+        }
+    }
+    steps.push(exec(format!(
+        "UPDATE {} SET name = {}, object = {}, tbl = {}, entity = {}, sql = {} \
+         WHERE name = {} AND object = {}",
+        crate::mapping::RECORD_TABLE,
+        lit(&name),
+        lit(&object),
+        lit(to),
+        lit(entity),
+        lit(&sql),
+        lit(&r.name),
+        lit(&r.object),
+    )));
+    steps.append(&mut after);
+    let index = crate::schema::vector_index_name(&r.name);
+    if r.kind == "VECTOR" && r.object == format!("{}{index}_meta", crate::schema::VECTOR_PREFIX) {
+        steps.push(Step::RenameVectorIndex {
+            index,
+            to: to.to_owned(),
+        });
+    }
+}
+
 fn alter(
     q: &str,
     w: &World,
     table: &str,
     f: impl FnOnce(&mut Model) -> Result<(), String>,
 ) -> Result<Program, Error> {
-    let Some(d) = declared_of(w, table) else {
-        return Err(fail(
-            q,
-            format!(
-                "{table} is not a table that CREATE NODE TABLE or CREATE REL TABLE declared: \
-                 ALTER TABLE of any other table is SQL, so run it with conn.execute"
-            ),
-        ));
-    };
+    let d = altered(q, w, table)?;
     let mut m = model_of(q, w, d)?;
     f(&mut m).map_err(|e| fail(q, e))?;
     // a column that an index of the record covers (a search index too: its virtual table names
     // the column) is not dropped or renamed in place
     for r in recorded(w, &m.name) {
-        for c in serde_columns(&r.columns) {
+        for c in parse_json_strings(&r.columns).unwrap_or_default() {
             if !m.cols.iter().any(|x| x.name == c) {
                 let fix = if r.object_type == "index" {
                     format!(
@@ -1478,31 +1808,6 @@ fn alter(
         }
     }
     Ok(program(finish(q, w, m)?))
-}
-
-/// The strings of a JSON array of strings, as the record writes `columns`.
-fn serde_columns(json: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut inside = false;
-    let mut chars = json.chars();
-    while let Some(c) = chars.next() {
-        match (inside, c) {
-            (false, '"') => inside = true,
-            (true, '\\') => {
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                }
-            }
-            (true, '"') => {
-                inside = false;
-                out.push(std::mem::take(&mut cur));
-            }
-            (true, c) => cur.push(c),
-            _ => {}
-        }
-    }
-    out
 }
 
 fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program, Error> {
@@ -1907,6 +2212,7 @@ fn statement_text(q: &str) -> String {
 }
 
 fn constraint(q: &str, s: &Schema, w: &World) -> Result<Program, Error> {
+    schema::refuse_our_name(q, s)?;
     match &s.target {
         SchemaTarget::RelationshipType(t) => rel_constraint(q, s, w, &t.text),
         SchemaTarget::Label(l) => node_constraint(q, s, w, &l.text),
@@ -2328,10 +2634,5 @@ mod tests {
         );
         assert_eq!(route("CREATE TABLE p(x)"), None);
         assert_eq!(route("MATCH (n) RETURN n"), None);
-    }
-
-    #[test]
-    fn the_columns_of_a_record_read_back() {
-        assert_eq!(serde_columns(r#"["a","b\"c"]"#), ["a", "b\"c"]);
     }
 }

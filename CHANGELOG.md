@@ -1,3 +1,9 @@
+# Changes in 0.13.0
+
+- Cypher and SQL: `ALTER TABLE <name> RENAME TO <new>` renames a label or a relationship type that `CREATE NODE TABLE` or `CREATE REL TABLE` declared, without copying rows. It was refused, and `conn.execute` of it on a declared table with a search index left a database whose graph no longer loaded. `ALTER TABLE ... ADD | DROP FROM ... TO ...` is refused with what to do instead; it was refused as an unknown type ([renaming](docs/mapping.md#renaming-a-label-or-a-relationship-type), [#1363](https://github.com/humemai/humemdb/issues/1363)).
+- SQL: a temporary table now takes an `ALTER TABLE` or `DROP TABLE` that does not say `main.` when a table of the same name was declared by `CREATE NODE TABLE` or `CREATE REL TABLE`, as in SQLite. The statement changed or dropped the declared table ([#1363](https://github.com/humemai/humemdb/issues/1363)).
+- Cypher: `CREATE INDEX` and `CREATE CONSTRAINT` refuse a name that starts with `humemdb_`. HumemDB gives such names to unnamed indexes and constraints, and changes them when their table is renamed: leave the name out, or write another one ([#1363](https://github.com/humemai/humemdb/issues/1363)).
+
 # Changes in 0.12.0
 
 - Vector search: `quantization_bits` (`vector.quantization.bits` in Cypher) also takes 32, for an index that holds and walks the float32 vectors themselves and no codes, over `vector` and `halfvec` columns. It takes `4 * N` bytes of memory a vector for `N` dimensions, and its links. The default stays 8. 0.11.0 and older cannot read such an index, and refuse writes to its table: drop it before you go back ([index codes](docs/cypher.md#vector-storage-and-index-codes), [#1371](https://github.com/humemai/humemdb/issues/1371)).

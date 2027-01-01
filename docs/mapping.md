@@ -41,6 +41,7 @@ print(rows.data())
 | `CREATE NODE TABLE person(id INT64, name STRING, PRIMARY KEY (id))` | the table `person`, a node label of the same name, and every column a property. The key may also be written on its column (`id INT64 PRIMARY KEY`, or `id SERIAL PRIMARY KEY` for a number HumemDB counts), or on several columns. A node table needs a key, as in LadybugDB. |
 | `CREATE REL TABLE lives_in(FROM person TO city, since INT64)` | the table `lives_in` with the columns `src` and `dst` (`src_<column>` for a composite key), foreign keys to the keys of the two node tables (tables that `CREATE NODE TABLE` declared, or that constraints made: a label of any other table is refused, naming the fix), an edge identity of its own (`humemdb_id`, so parallel edges are allowed as in Cypher), and an index on each end, recorded in `humemdb_objects` with the kind `TRAVERSAL` as [indexes for traversals](#indexes-for-traversals) says. A relationship type has one `FROM ... TO` pair: declare one type for each pair. |
 | `ALTER TABLE person ADD age INT64 DEFAULT 40`, `DROP age`, `RENAME age TO years` | the same change of the column and of the mapping. The key and the two ends of a relationship cannot be dropped or renamed, and a type is not changed in place: add a new property, copy the values with `SET`, drop the old one. |
+| `ALTER TABLE lives_in RENAME TO RESIDES_IN` | another name for a label or a relationship type, with the rows as they are ([renaming](#renaming-a-label-or-a-relationship-type)). |
 | `DROP TABLE person` | the table, its indexes, and its place in the mapping. A node table that a relationship type ends at is refused, naming the types to drop first. |
 
 All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carries the graph. Nothing declares a name for you: a write that uses a name that no table declares is [refused](cypher.md#names-nobody-declared). A table of your own that inference maps is not touched.
@@ -55,6 +56,27 @@ All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carri
 | `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` | `TEXT` in the [standard form](dates.md) | date, local datetime, datetime |
 
 The other types of LadybugDB (`UUID`, `INTERVAL`, lists, structs, maps, `DECIMAL`, the unsigned integers) are refused, and so is a multiplicity such as `MANY_ONE`, which nothing would enforce. Each refusal names the type to write instead (`STRING` for a UUID, a `STRING` of JSON for a list).
+
+### Renaming a label or a relationship type
+
+`ALTER TABLE <name> RENAME TO <new>` renames a table that `CREATE NODE TABLE`, `CREATE REL TABLE`, or a constraint on an undeclared label made. No row is copied. Continuing the example above:
+
+```python
+db.cypher("ALTER TABLE lives_in RENAME TO RESIDES_IN")
+db.cypher("ALTER TABLE person RENAME TO Person")
+rows = db.cypher("MATCH (p:Person)-[r:RESIDES_IN]->(c:city) RETURN p.name AS person, r.since AS since")
+print(rows.data())
+```
+
+```text
+[{'person': 'Ada', 'since': 2020}]
+```
+
+Queries that use the old name have to change. The table keeps its properties, foreign keys, constraints, indexes, and your triggers and views, which SQLite rewrites to the new name. An index or constraint that you named keeps its name (a name that starts with `humemdb_` is HumemDB's, and `CREATE INDEX` and `CREATE CONSTRAINT` refuse it; one that you gave with 0.12.0 or older, in the form HumemDB uses, counts as HumemDB's and changes with the table), and so does a search index, since queries call it by that name. Where HumemDB gave that search index its name, an unnamed `CREATE ... INDEX` for a new table of the old name would give the same one, and is refused: write a name. An index that HumemDB named after the table is made again under the new name, which reads the whole table once. A full-text index on a node table whose key is one integer column is also filled again. The statement is part of the transaction it runs in, so a rollback takes it back.
+
+A change of case only (`person` to `Person`) works. As in SQLite, a temporary table of the same name takes an `ALTER TABLE` or `DROP TABLE` of `conn.execute` that does not say `main.`. A table that a `Mapping` given at open names (Rust) is not renamed. The new name is refused when a table, view, label, or relationship type has it already, or when an index that has to be made again would get a name that is taken, and so is a table that no graph statement declared: rename that one in SQL. Also refused are a new name that starts with `pragma_`, which would hide a SQLite pragma, and a name that a temporary table or view has, which queries would read in place of the renamed table. A relationship that is a foreign-key column of a SQL table takes its name from the column.
+
+A relationship type has one `FROM ... TO` pair, so `ALTER TABLE ... ADD FROM ... TO ...` and `DROP FROM ... TO ...` are refused: declare another type.
 
 ### Constraints of Neo4j
 

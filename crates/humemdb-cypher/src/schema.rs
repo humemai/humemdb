@@ -223,6 +223,20 @@ fn index_name(
     }
 }
 
+/// An unnamed search index keeps its name when its table is renamed, so an unnamed index of a
+/// new table of the old name can make the same name, which is no success then: the fix to say.
+fn name_of_another(mapping: &Mapping, name: &str, table: &str) -> Option<String> {
+    let other = mapping
+        .record
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(name) && !r.table.eq_ignore_ascii_case(table))?;
+    Some(format!(
+        "the name {name}, which HumemDB gives to this unnamed index, is taken by an index on \
+         {}: give this index a name",
+        other.table
+    ))
+}
+
 /// What the record says about one Cypher index or constraint.
 struct Entry<'a> {
     name: &'a str,
@@ -362,7 +376,23 @@ pub(crate) fn compile(
     ))
 }
 
+/// A name of an index or constraint that starts with `humemdb_` is one that HumemDB gives to an
+/// unnamed one, and a table rename changes it: a statement does not write one.
+pub(crate) fn refuse_our_name(query: &str, s: &Schema) -> Result<(), Error> {
+    match &s.name {
+        Some(n) if n.text.to_ascii_lowercase().starts_with("humemdb_") => Err(refuse(
+            query,
+            "schema.constraint.unique",
+            n.span,
+            "index and constraint names that start with humemdb_ are HumemDB's, which a table \
+             rename changes: write another name, or leave the name out",
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error> {
+    refuse_our_name(query, s)?;
     let row = match s.kind {
         SchemaKind::Unique => "schema.constraint.unique",
         _ => "schema.index.create",
@@ -419,6 +449,11 @@ fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error>
     steps.push(exec(RECORD_DDL.to_owned()));
     for (table, columns) in &tables {
         let name = index_name(s.name.as_ref(), s.kind, table, columns, several);
+        if s.name.is_none()
+            && let Some(fix) = name_of_another(mapping, &name, table)
+        {
+            return Err(syntax::refuse_with(query, row, target.span, fix).into());
+        }
         // an index of Cypher compares as Cypher does, whatever the column declares (#235)
         let cols: Vec<String> = columns
             .iter()
@@ -768,6 +803,11 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
              differs by more than case",
             other.name
         );
+        return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
+    }
+    if s.name.is_none()
+        && let Some(fix) = name_of_another(mapping, &name, n.table)
+    {
         return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
     }
     // `IF NOT EXISTS` is no success for an index that does not fit its table (#817): it is

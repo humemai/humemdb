@@ -3724,7 +3724,7 @@ const PRAGMAS_WITH_ARGUMENT: [&str; 13] = [
 ];
 
 /// The PRAGMAs that a restricted database takes without an argument, which only reads them.
-const PRAGMAS_TO_READ: [&str; 18] = [
+const PRAGMAS_TO_READ: [&str; 19] = [
     "application_id",
     "busy_timeout",
     "cache_size",
@@ -3734,6 +3734,8 @@ const PRAGMAS_TO_READ: [&str; 18] = [
     "foreign_keys",
     "freelist_count",
     "journal_mode",
+    // `ALTER TABLE ... RENAME TO` of a declared table reads it, and is refused when it is on
+    "legacy_alter_table",
     // the vector index reads it on the connection that searches or writes
     "locking_mode",
     "max_page_count",
@@ -4228,6 +4230,12 @@ impl Connection {
         match humemdb_cypher::graph_schema::route(sql) {
             Some(Route::Create) => true,
             Some(Route::OnTable(table)) => {
+                // SQLite takes a temp table of the name, unless the statement says `main`
+                if !humemdb_cypher::graph_schema::names_main(sql)
+                    && self.shadowed_by_temp(&table).unwrap_or(false)
+                {
+                    return false;
+                }
                 catalog::read_declared(&self.conn)
                     .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(&table)))
                     || self.indexed_table_change(sql).is_some()
@@ -4279,8 +4287,8 @@ impl Connection {
 
     /// `DROP TABLE` or `ALTER TABLE ... RENAME` of a table that has a search index (#817): the
     /// change, and the names of its indexes. An index belongs to its table, so the statement takes
-    /// the index with it, or lets it follow. A column of a table that `CREATE NODE TABLE` declared
-    /// is not renamed here: that statement refuses a column that an index covers.
+    /// the index with it, or lets it follow. A rename of a table that `CREATE NODE TABLE` or `CREATE
+    /// REL TABLE` declared, or of its column, is not made here but by the graph schema.
     fn indexed_table_change(
         &self,
         sql: &str,
@@ -4288,9 +4296,13 @@ impl Connection {
         use humemdb_cypher::graph_schema::TableChange;
         let change = humemdb_cypher::graph_schema::table_change(sql)?;
         let table = change.table();
-        if matches!(change, TableChange::RenameColumn { .. })
-            && catalog::read_declared(&self.conn)
-                .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(table)))
+        // a rename in a table that `CREATE NODE TABLE` or `CREATE REL TABLE` declared is the graph
+        // schema's statement, which takes the indexes with it
+        if matches!(
+            change,
+            TableChange::Rename { .. } | TableChange::RenameColumn { .. }
+        ) && catalog::read_declared(&self.conn)
+            .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(table)))
         {
             return None;
         }
@@ -5810,6 +5822,7 @@ impl Connection {
                 mapping: &mapping,
                 catalog: &catalog::read_catalog(&self.conn)?,
                 declared: &catalog::read_declared(&self.conn)?,
+                given: sh.declared.as_ref(),
             };
             if let Some(program) = humemdb_cypher::graph_schema::compile(query, &world)? {
                 return Ok(program);
@@ -5982,6 +5995,17 @@ impl Connection {
                 }
                 Step::CreateVectorIndex(new) => {
                     make_vector_index(&self.conn, new)?;
+                }
+                Step::CheckLegacyAlter { code, message } => {
+                    if self
+                        .conn
+                        .pragma_query_value(None, "legacy_alter_table", |r| r.get::<_, bool>(0))?
+                    {
+                        return Err(stopped(code.clone(), message.clone()));
+                    }
+                }
+                Step::RenameVectorIndex { index, to } => {
+                    humemdb_vector::table_renamed(&self.conn, index, to)?;
                 }
                 Step::DropVectorIndex { index } => {
                     // an index that lost its tables is still in the record, which this statement

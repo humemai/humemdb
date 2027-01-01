@@ -14,6 +14,7 @@ mod declare;
 pub mod dijkstra;
 pub mod element;
 pub mod functions;
+pub mod graph;
 pub mod graph_schema;
 pub mod mapping;
 pub mod plan;

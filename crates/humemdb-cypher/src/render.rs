@@ -530,6 +530,19 @@ impl Renderer {
                     format!("{l} JOIN {t}")
                 }
             }
+            Plan::Graph {
+                input,
+                tables,
+                alias,
+            } => {
+                let l = self.from(input, wheres);
+                let t = self.graph(tables, alias);
+                if l.is_empty() {
+                    t
+                } else {
+                    format!("{l} JOIN {t}")
+                }
+            }
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
                 let unions = crate::plan::union_aliases(input);
@@ -601,6 +614,60 @@ impl Renderer {
             crate::dijkstra::FUNCTION,
             neighbours.replace('\'', "''"),
             states.join(", "),
+            quote(alias)
+        )
+    }
+
+    /// The computation of `CALL page_rank`: the table function of [`crate::graph`], with the
+    /// statement that gives the state of each node, in the order of tables and keys, and the one
+    /// that gives the states of both ends of each relationship.
+    fn graph(&self, g: &crate::plan::Tables, alias: &str) -> String {
+        let state = |table: usize, columns: &[String]| {
+            let keys: Vec<String> = (0..g.width)
+                .map(|j| {
+                    columns
+                        .get(j)
+                        .map_or_else(|| "NULL".to_owned(), |c| quote(c))
+                })
+                .collect();
+            format!("{}({table}, {})", crate::dijkstra::STATE, keys.join(", "))
+        };
+        let nodes: Vec<String> = g
+            .nodes
+            .iter()
+            .map(|(label, table, key)| {
+                let mut columns = vec![state(*label, key), label.to_string()];
+                columns.extend(
+                    (0..g.width)
+                        .map(|j| key.get(j).map_or_else(|| "NULL".to_owned(), |c| quote(c))),
+                );
+                format!("SELECT {} FROM {}", columns.join(", "), quote(table))
+            })
+            .collect();
+        let order: Vec<String> = (2..g.width + 3).map(|i| i.to_string()).collect();
+        let edges: Vec<String> = g
+            .edges
+            .iter()
+            .map(|e| {
+                format!(
+                    "SELECT {}, {} FROM {}",
+                    state(e.from_label, &e.from),
+                    state(e.to_label, &e.to),
+                    quote(&e.table)
+                )
+            })
+            .collect();
+        let text = |sql: String| format!("'{}'", sql.replace('\'', "''"));
+        format!(
+            "{}('{}', {}, {}) AS {}",
+            crate::graph::FUNCTION,
+            g.algorithm.name(),
+            text(format!(
+                "{} ORDER BY {}",
+                nodes.join(" UNION ALL "),
+                order.join(", ")
+            )),
+            text(edges.join(" UNION ALL ")),
             quote(alias)
         )
     }
@@ -1180,6 +1247,7 @@ impl Renderer {
             SqlFn::Abs => named("abs"),
             SqlFn::Coalesce => named("coalesce"),
             SqlFn::Length => named("length"),
+            SqlFn::State => named(crate::dijkstra::STATE),
             SqlFn::CastText => named(functions::TEXT),
             SqlFn::CastInteger => format!("CAST({} AS INTEGER)", a(0)),
             SqlFn::CastReal => format!("CAST({} AS REAL)", a(0)),

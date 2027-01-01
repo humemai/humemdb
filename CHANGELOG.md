@@ -1,3 +1,7 @@
+# Changes in 0.14.0
+
+- Cypher: `CALL page_rank('knows') YIELD node, rank` and `CALL weakly_connected_components('knows') YIELD node, group_id` rank nodes and group connected ones over one or more relationship types, by LadybugDB's names, computed from the tables with nothing stored ([PageRank and connected components](docs/cypher.md#pagerank-and-connected-components), [#1369](https://github.com/humemai/humemdb/issues/1369)).
+
 # Changes in 0.13.0
 
 - **Breaking**: Cypher: a table with a primary key of its own, such as `id`, and two foreign keys that are together unique and `NOT NULL` (the `ManyToManyField` of Django) is a relationship with the table's name as its type; it was a node. A unique index on the two foreign keys, made by `CREATE UNIQUE INDEX`, now counts as the constraint does; a table with such an index and no key was not mapped. Write `-[r:person_city]->` where a query had `(x:person_city)` ([join tables](docs/mapping.md#join-tables-of-django-and-rails), [#1328](https://github.com/humemai/humemdb/issues/1328)).

@@ -2726,6 +2726,7 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
     })?;
     fts::register(conn)?;
     humemdb_cypher::dijkstra::register(conn)?;
+    humemdb_cypher::graph::register(conn)?;
     Ok(())
 }
 

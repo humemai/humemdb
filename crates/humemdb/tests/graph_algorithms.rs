@@ -1,0 +1,247 @@
+//! `CALL page_rank('T') YIELD node, rank` and `CALL weakly_connected_components('T') YIELD node,
+//! group_id` (#1369). The expected values of the large case are networkx's
+//! (`graph_reference/make.py`).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use humemdb::{Database, Limits, Options, Progress, Value};
+
+const EDGES: &str = include_str!("graph_reference/edges.csv");
+const EXPECTED: &str = include_str!("graph_reference/expected.csv");
+
+const SCHEMA: &str = "CREATE NODE TABLE person(id INT64, PRIMARY KEY (id));
+    CREATE NODE TABLE post(id INT64, PRIMARY KEY (id));
+    CREATE NODE TABLE tag(id INT64, PRIMARY KEY (id));
+    CREATE REL TABLE link(FROM person TO person, FROM person TO post, FROM post TO person);
+    CREATE REL TABLE tagged(FROM post TO tag);";
+
+const RANK: &str = "CALL page_rank('link') YIELD node, rank \
+     RETURN labels(node)[0] AS label, node.id AS id, rank";
+const GROUPS: &str = "CALL weakly_connected_components('link') YIELD node, group_id \
+     RETURN labels(node)[0] AS label, node.id AS id, group_id";
+
+fn values(db: &Database, q: &str) -> Vec<Vec<Value>> {
+    db.cypher(q, &[])
+        .unwrap_or_else(|e| panic!("{q}: {e}"))
+        .to_values()
+}
+
+fn fixture(db: &Database) {
+    db.execute_batch(SCHEMA).unwrap();
+    let mut data = String::new();
+    for (table, count) in [("person", 60), ("post", 30), ("tag", 2)] {
+        for i in 0..count {
+            data.push_str(&format!("INSERT INTO {table} VALUES ({i});"));
+        }
+    }
+    for line in EDGES.lines() {
+        let [a, i, b, j] = line.split(',').collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        data.push_str(&format!(
+            "INSERT INTO link_{a}_{b}(src, dst) VALUES ({i}, {j});"
+        ));
+    }
+    db.execute_batch(&data).unwrap();
+}
+
+#[test]
+fn both_give_what_networkx_gives_over_several_pairs_of_labels() {
+    let db = Database::open_in_memory().unwrap();
+    fixture(&db);
+    let (ranks, groups) = (values(&db, RANK), values(&db, GROUPS));
+    // `tag` is at no end of `link`: its nodes are not in the graph
+    assert_eq!((ranks.len(), groups.len()), (90, 90));
+    let text = |v: &Value| match v {
+        Value::Text(t) => t.to_string(),
+        other => panic!("{other:?}"),
+    };
+    for line in EXPECTED.lines() {
+        let [label, id, rank, group] = line.split(',').collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        let id = Value::Integer(id.parse().unwrap());
+        let of = |rows: &[Vec<Value>]| {
+            rows.iter()
+                .find(|r| text(&r[0]) == label && r[1] == id)
+                .unwrap_or_else(|| panic!("no row for {line}"))[2]
+                .clone()
+        };
+        let Value::Real(found) = of(&ranks) else {
+            panic!("{line}");
+        };
+        let want: f64 = rank.parse().unwrap();
+        assert!((found - want).abs() < 1e-8, "{line}: {found}");
+        assert_eq!(
+            of(&groups),
+            Value::Integer(group.parse().unwrap()),
+            "{line}"
+        );
+    }
+    let sum: f64 = ranks
+        .iter()
+        .map(|r| match r[2] {
+            Value::Real(x) => x,
+            _ => panic!("{r:?}"),
+        })
+        .sum();
+    assert!((sum - 1.0).abs() < 1e-9, "{sum}");
+    // the same rows, bit for bit, in the same order
+    assert_eq!(values(&db, RANK), ranks);
+    assert_eq!(values(&db, GROUPS), groups);
+}
+
+#[test]
+fn the_rows_compose_with_the_statement_and_can_be_stored() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE person(id INT64, score DOUBLE, PRIMARY KEY (id));
+         CREATE REL TABLE knows(FROM person TO person);
+         INSERT INTO person(id) VALUES (1), (2), (3), (4);
+         INSERT INTO knows(src, dst) VALUES (1, 2), (3, 2);",
+    )
+    .unwrap();
+    let int = Value::Integer;
+    let q = "CALL page_rank('knows') YIELD node, rank \
+             RETURN node.id ORDER BY rank DESC, node.id LIMIT 2";
+    assert_eq!(values(&db, q), [[int(2)], [int(1)]]);
+    let q = "CALL weakly_connected_components('knows') YIELD group_id AS g, node AS n \
+             WHERE g = 0 MATCH (n)-[:knows]->(m) RETURN n.id, m.id ORDER BY n.id";
+    assert_eq!(values(&db, q), [[int(1), int(2)], [int(3), int(2)]]);
+    let q = "CALL weakly_connected_components('knows') YIELD group_id \
+             RETURN group_id, count(*) ORDER BY group_id";
+    assert_eq!(values(&db, q), [[int(0), int(3)], [int(1), int(1)]]);
+    // after a MATCH, each of its rows with each node
+    let q = "MATCH (a:person) CALL page_rank('knows') YIELD node \
+             RETURN count(*)";
+    assert_eq!(values(&db, q), [[int(16)]]);
+    db.cypher(
+        "CALL page_rank('knows') YIELD node, rank SET node.score = rank",
+        &[],
+    )
+    .unwrap();
+    let q = "MATCH (p:person) WHERE p.score > 0.3 RETURN p.id";
+    assert_eq!(values(&db, q), [[int(2)]]);
+    // a relationship whose end does not exist is not in the graph
+    db.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO knows(src, dst) VALUES (4, 99), (99, 1);
+         PRAGMA foreign_keys = ON",
+    )
+    .unwrap();
+    let q = "CALL weakly_connected_components('knows') YIELD node, group_id \
+             WHERE node.id = 4 RETURN group_id";
+    assert_eq!(values(&db, q), [[int(1)]]);
+}
+
+#[test]
+fn it_reads_the_open_transaction_and_a_restricted_database_and_an_empty_one() {
+    let mut options = Options::default();
+    options.restricted = true;
+    let db = Database::open_in_memory_with(options).unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE city(country STRING, name STRING, PRIMARY KEY (country, name));
+         CREATE REL TABLE road(FROM city TO city);",
+    )
+    .unwrap();
+    let q = "CALL page_rank('road') YIELD node, rank RETURN node.name, rank ORDER BY node.name";
+    assert!(values(&db, q).is_empty());
+    db.transaction(|t| {
+        t.execute("INSERT INTO city VALUES ('nl', 'a'), ('be', 'b')", &[])?;
+        t.execute(
+            "INSERT INTO road(src_country, src_name, dst_country, dst_name) \
+             VALUES ('nl', 'a', 'be', 'b')",
+            &[],
+        )?;
+        let rows = t.cypher(q, &[])?.to_values();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            matches!((&rows[0][1], &rows[1][1]), (Value::Real(a), Value::Real(b)) if b > a),
+            "{rows:?}"
+        );
+        Ok::<_, humemdb::Error>(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_time_limit_and_the_callers_check_stop_it() {
+    // large enough that the rounds take far longer than the limit
+    let data = "CREATE NODE TABLE n(id INT64, PRIMARY KEY (id));
+        CREATE REL TABLE e(FROM n TO n);
+        INSERT INTO n WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < 30000) SELECT i FROM c;
+        INSERT INTO e(src, dst) SELECT id, id % 30000 + 1 FROM n;
+        INSERT INTO e(src, dst) SELECT id, id * 7 % 30000 + 1 FROM n;";
+    let q = "CALL page_rank('e') YIELD node, rank RETURN max(rank)";
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = stop.clone();
+    let mut options = Options::default();
+    options.progress = Some(Progress {
+        every: 1_000,
+        check: Arc::new(move || seen.load(Ordering::Relaxed)),
+    });
+    let db = Database::open_in_memory_with(options).unwrap();
+    db.execute_batch(data).unwrap();
+    assert_eq!(values(&db, q).len(), 1);
+    let mut limits = Limits::default();
+    limits.time = Some(Duration::from_millis(1));
+    let e = limits.run(|| db.cypher(q, &[])).unwrap_err();
+    assert_eq!(e.code(), "timeout", "{e}");
+    stop.store(true, Ordering::Relaxed);
+    let e = db.cypher(q, &[]).unwrap_err();
+    assert_eq!(e.code(), "interrupted", "{e}");
+}
+
+#[test]
+fn what_is_refused_says_what_to_write() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    for (q, want) in [
+        (
+            "CALL page_rank('link', 0.9) YIELD node RETURN node",
+            "no options",
+        ),
+        (
+            "CALL page_rank() YIELD node RETURN node",
+            "the relationship types alone",
+        ),
+        (
+            "CALL page_rank($t) YIELD node RETURN node",
+            "string literal",
+        ),
+        (
+            "CALL page_rank('link>') YIELD node RETURN node",
+            "directions are not taken",
+        ),
+        (
+            "CALL page_rank('link|') YIELD node RETURN node",
+            "string literal",
+        ),
+        (
+            "CALL weakly_connected_components('likes') YIELD node RETURN node",
+            "no relationship type likes: name one of link, tagged",
+        ),
+        (
+            "CALL page_rank('link') YIELD node, score RETURN node",
+            "Unknown procedure output",
+        ),
+        (
+            "CALL weakly_connected_components('link') YIELD rank RETURN rank",
+            "Unknown procedure output",
+        ),
+        (
+            "MATCH (node:person) CALL page_rank('link') YIELD node RETURN node",
+            "already declared",
+        ),
+        (
+            "CALL gds.pageRank.stream('link') YIELD nodeId RETURN nodeId",
+            "page_rank('KNOWS')",
+        ),
+    ] {
+        let e = db.cypher(q, &[]).expect_err(q);
+        let text = format!("{e} {}", e.fix().unwrap_or_default());
+        assert!(text.contains(want), "{q}: {text}");
+    }
+}

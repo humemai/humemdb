@@ -60,8 +60,8 @@ With the archive and `SHA256SUMS` in one folder (on macOS, `shasum -a 256` in pl
 
 ```console
 $ sha256sum --check --ignore-missing SHA256SUMS
-$ tar -xzf humemdb-0.12.0-x86_64-unknown-linux-gnu.tar.gz
-$ ./humemdb-0.12.0-x86_64-unknown-linux-gnu/humemdb serve memory.db
+$ tar -xzf humemdb-0.13.0-x86_64-unknown-linux-gnu.tar.gz
+$ ./humemdb-0.13.0-x86_64-unknown-linux-gnu/humemdb serve memory.db
 ```
 
 ## Connect
@@ -317,7 +317,7 @@ In the agent's environment, set `HUMEMDB_TOKEN` to the **contents of the read to
 | What the client supports | How to connect |
 |---|---|
 | Streamable HTTP | Use `http://127.0.0.1:8080/mcp` with `Authorization: Bearer <token>`. See [Codex](#codex), [Claude Code](#claude-code), and [Cursor](#cursor). |
-| Standard input and output (stdio) | Run `humemdb mcp` from the Python package or `uvx humemdb@0.12.0 mcp`. Pass `HUMEMDB_TOKEN` to that process. |
+| Standard input and output (stdio) | Run `humemdb mcp` from the Python package or `uvx humemdb@0.13.0 mcp`. Pass `HUMEMDB_TOKEN` to that process. |
 
 Ask the agent to call `schema`, then use `read` with `SELECT 1`. With a read token, only these two [tools](#tools) appear.
 

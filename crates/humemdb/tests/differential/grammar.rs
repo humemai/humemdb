@@ -1627,7 +1627,13 @@ fn same(a: &Value, b: &Value) -> bool {
 
 pub fn check(db: &Database, q: &Query) -> Outcome {
     let (sql, params) = q.text();
-    let want = db.query_on(&sql, &params, Engine::Sqlite);
+    // a generated statement can ask SQLite for hours of work (a join of CTEs that are joins): the soak skips it
+    let mut limits = humemdb::Limits::default();
+    limits.time = Some(std::time::Duration::from_secs(20));
+    let want = limits.run(|| db.query_on(&sql, &params, Engine::Sqlite));
+    if matches!(want, Err(humemdb::Error::Timeout(_))) {
+        return Outcome::Refused;
+    }
     let got = db.query_on(&sql, &params, Engine::DuckDb);
     match (want, got) {
         (Err(_), Err(_)) => Outcome::Refused,

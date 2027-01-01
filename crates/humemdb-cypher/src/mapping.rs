@@ -962,8 +962,13 @@ impl Mapping {
         }
         for t in node_tables {
             let key = key_of(t).unwrap_or_default();
-            let types: Vec<String> = t.foreign_keys.iter().map(fk_type).collect();
-            for (fk, short) in t.foreign_keys.iter().zip(&types) {
+            // the foreign keys that become relationships
+            let mapped: Vec<&ForeignKey> = t
+                .foreign_keys
+                .iter()
+                .filter(|fk| out.mapping.nodes.iter().any(|n| n.table == fk.table))
+                .collect();
+            for fk in &t.foreign_keys {
                 let Some(target) = out.mapping.nodes.iter().find(|n| n.table == fk.table) else {
                     out.notes.push(Note::TargetNotANode {
                         table: t.name.clone(),
@@ -972,14 +977,22 @@ impl Mapping {
                     });
                     continue;
                 };
-                // `buyer` and `buyer_id` are two facts: the `_id` stays where dropping it would
-                // give both one type (#1327)
+                // `buyer` and `buyer_id` are two facts: the `_id` stays where the name without it
+                // is that of another of these keys (#1327)
+                let short = fk_type(fk);
+                let taken = mapped.iter().any(|other| {
+                    other.columns != fk.columns
+                        && match other.columns.as_slice() {
+                            [one] => *one == short,
+                            _ => other.table == short,
+                        }
+                });
                 let rel_type = match fk.columns.as_slice() {
-                    [one] if types.iter().filter(|x| *x == short).count() > 1 => one,
+                    [one] if taken => one.clone(),
                     _ => short,
                 };
                 out.mapping.relationships.push(RelationshipSource {
-                    rel_type: rel_type.clone(),
+                    rel_type,
                     origin: RelationshipOrigin::ForeignKey {
                         table: t.name.clone(),
                     },

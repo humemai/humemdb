@@ -1616,6 +1616,8 @@ pub enum Outcome {
     /// Both refuse it.
     Refused,
     Differs(String),
+    /// SQLite did not finish in the time given: nothing to compare with.
+    TimedOut,
 }
 
 fn same(a: &Value, b: &Value) -> bool {
@@ -1627,7 +1629,13 @@ fn same(a: &Value, b: &Value) -> bool {
 
 pub fn check(db: &Database, q: &Query) -> Outcome {
     let (sql, params) = q.text();
-    let want = db.query_on(&sql, &params, Engine::Sqlite);
+    // a generated statement can ask SQLite for hours of work (a join of CTEs that are joins): the soak skips it
+    let mut limits = humemdb::Limits::default();
+    limits.time = Some(std::time::Duration::from_secs(20));
+    let want = limits.run(|| db.query_on(&sql, &params, Engine::Sqlite));
+    if matches!(want, Err(humemdb::Error::Timeout(_))) {
+        return Outcome::TimedOut;
+    }
     let got = db.query_on(&sql, &params, Engine::DuckDb);
     match (want, got) {
         (Err(_), Err(_)) => Outcome::Refused,
@@ -2077,6 +2085,8 @@ pub struct Stats {
     pub kept: usize,
     pub copy_errors: usize,
     pub refused: usize,
+    /// Statements skipped because SQLite did not finish them in time.
+    pub timed_out: usize,
     pub mismatches: usize,
     /// Routed statements that hold a `FILTER`.
     pub filtered: usize,
@@ -2134,6 +2144,13 @@ pub fn batch(
                     st.copy_errors += usize::from(error);
                 }
                 Outcome::Refused => st.refused += 1,
+                Outcome::TimedOut => {
+                    st.timed_out += 1;
+                    println!(
+                        "SKIPPED seed={seed} statement={} too slow for SQLite",
+                        at + n
+                    );
+                }
                 Outcome::Differs(why) => {
                     st.mismatches += 1;
                     report(&db, &schema, q, why, seed, at + n, st, found);

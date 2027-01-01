@@ -1880,9 +1880,24 @@ fn statements_by_grammar_answer_as_sqlite_does() {
         });
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // the default seeds hold no statement too slow for SQLite, so one that is would go unchecked for good;
+    // a run over other or more seeds (the scheduled soak) only reports what it skipped
+    if ["HUMEMDB_DIFF_SEEDS", "HUMEMDB_DIFF_STATEMENTS"]
+        .iter()
+        .all(|name| std::env::var_os(name).is_none())
+    {
+        assert_eq!(st.timed_out, 0, "statements skipped as too slow for SQLite");
+    }
     println!(
-        "grammar: {} statements, {} routed, {} kept ({} after the copy raised), {} refused by both; routed with WITH {}, compound {}",
-        st.cases, st.routed, st.kept, st.copy_errors, st.refused, st.with, st.compound
+        "grammar: {} statements, {} routed, {} kept ({} after the copy raised), {} refused by both, {} skipped as too slow; routed with WITH {}, compound {}",
+        st.cases,
+        st.routed,
+        st.kept,
+        st.copy_errors,
+        st.refused,
+        st.timed_out,
+        st.with,
+        st.compound
     );
     // the newer forms are among what reaches the copy
     assert!(
@@ -1893,10 +1908,10 @@ fn statements_by_grammar_answer_as_sqlite_does() {
     );
     // a generator that is mostly refused proves little; it reaches the copy with about a third, give or take a percent by seed
     assert!(
-        st.routed * 4 >= st.cases,
+        st.routed > 0 && st.routed * 4 >= st.cases - st.timed_out,
         "the copy ran {} of {} statements",
         st.routed,
-        st.cases
+        st.cases - st.timed_out
     );
 }
 
@@ -2930,6 +2945,8 @@ struct Soak {
     mismatches: usize,
     routed: usize,
     kept: usize,
+    /// Statements counted in `cases` but compared with nothing: SQLite did not finish them.
+    timed_out: usize,
     distinct: std::collections::BTreeSet<String>,
 }
 
@@ -3048,12 +3065,13 @@ fn grammar_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mu
         );
     });
     println!(
-        "GRAMMAR seed={seed} routed_with_filter={} routed_with_with={} routed_compound={}",
-        g.filtered, g.with, g.compound
+        "GRAMMAR seed={seed} routed_with_filter={} routed_with_with={} routed_compound={} skipped_as_too_slow={}",
+        g.filtered, g.with, g.compound, g.timed_out
     );
     st.cases += g.cases;
     st.routed += g.routed;
     st.kept += g.kept;
+    st.timed_out += g.timed_out;
     st.mismatches += g.mismatches;
     st.distinct = g.distinct;
 }
@@ -3133,8 +3151,9 @@ fn soak() {
         seed += 1;
     }
     println!(
-        "FINAL cases={} routed={} batches={} seeds={first}..{seed} mismatches={} distinct_mismatches={} seconds={}",
+        "FINAL cases={} skipped_as_too_slow={} routed={} batches={} seeds={first}..{seed} mismatches={} distinct_mismatches={} seconds={}",
         st.cases,
+        st.timed_out,
         st.routed,
         st.batches,
         st.mismatches,

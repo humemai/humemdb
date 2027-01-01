@@ -100,6 +100,106 @@ Limits:
 - "Allowed if only this rule were lifted" counts the checks of `meaning_kept` alone. It assumes nothing about what the later gates or DuckDB would do, and a rule that is lifted in real code needs its own rewrite or type information.
 - Counting every failed rule needs [`all-reasons.patch`](experiments/route-coverage/all-reasons.patch), which is applied for the count only; its output is [`results/rules.jsonl`](experiments/route-coverage/results/rules.jsonl). Reproduce the rest with `uv run --no-project --with duckdb==2.0.1 python measure.py measure`, then `... measure.py tables`, in `experiments/route-coverage/`.
 
+## Coverage with the typed check (2027-01-01)
+
+Measured on `origin/main` at `1b36f188` with the scripts of [`bench/route-coverage`](../../bench/route-coverage/README.md), engine forced to DuckDB, small tables. Speed was not measured.
+
+### The 1,200 statements again
+
+710 of 877 heavy statements (81.0%) may use DuckDB, up from 236 (26.9%) with the closed list at `2216c049` and 305 (34.8%) at `34cef4c5`. All 710 give SQLite's values and types: 672 identically, and 38 (`UNION ALL` without `ORDER BY`) with the rows in another order. Of the 167 refused, plain DuckDB gives SQLite's answer on 127, another answer on 15, and raises on 25.
+
+| why SQL is refused | statements | freed by this change alone |
+|---|---:|---:|
+| `group_concat` (also `ORDER BY` inside it) | 40 | 40 |
+| date functions (`julianday`, `date`, `strftime` with `unixepoch`) | 35 | 33 |
+| `SUM` of a condition or `CASE` of 0/1 | 30 | 30 |
+| moving window frame (`2 PRECEDING`) | 20 | 20 |
+| INTEGER compared with REAL | 20 | 20 |
+| `%` operator | 14 | 14 |
+| `CASE`/`coalesce` mixing INTEGER and REAL | 7 | 7 |
+| `WITH RECURSIVE` | 1 | 0 |
+
+The three changes that free most are `group_concat`, the date functions, and `SUM` of a condition: together 103 statements, to 813 of 877 (92.7%). "Freed" is an estimate: the construct was replaced with an allowed stand-in and the router asked again, so it shows that nothing else blocks the statement, not that a safe rule exists.
+
+### Cypher and documents
+
+| reads MMDBBench has for HumemDB | reads | on DuckDB | why not |
+|---|---:|---:|---|
+| SNB interactive complex, Cypher | 13 | 0 | all start from one node given by `id` |
+| SNB BI, Cypher | 13 | 0 | 7 read a datetime property (the read gets a check step), 6 match several tables or an undirected relationship |
+| graph lane G01 to G09 | 9 | 3 | 5 start from one node, 1 (G08) casts to `BLOB` |
+| SNB statements sent as SQL | 6 | 1 | `CAST` to INTEGER, `WITH RECURSIVE`, `substr` of a non-column, `json_each` |
+
+All datetime reads of BI also match several tables, so fixing only one of the two frees none of them. Small reads confirm three causes: `(m:Post|Comment)`, `-[:K]-` between one label, and any `TIMESTAMPTZ` property (even `RETURN d.at, count(d)` with no filter) stay on SQLite, while a directed type with two label pairs and a named target may use DuckDB. BI15, BI19, and BI20 are writes and path procedures and are not counted. The SNB graph is declared with `CREATE NODE TABLE` and `CREATE REL TABLE`, with `:Message`, `:Place`, and `:Organisation` written as label alternations.
+
+| statements over JSON | count | on DuckDB |
+|---|---:|---:|
+| the analytic SQL set above that reads JSON | 0 of 877 | n/a |
+| MMDBBench document reads that aggregate | 6 | 0 |
+| all MMDBBench document reads | 13 | 1 (D01, by primary key) |
+
+Every aggregating document read is refused for `json_extract` or `json_each` (D18 as `substr` of one), as [limits](../limits.md) says.
+
+### Generated statements on hard data
+
+3,827 generated statements found one difference among those the router allowed: `min`/`max` of a `REAL` could give the other signed zero on DuckDB (all 8 SQL and 10 Cypher differences), fixed since in [#1407](https://github.com/humemai/humemdb/issues/1407). SQL: 2,946 ran, 602 used DuckDB, 2,344 were refused. Each refused one also ran on plain DuckDB 2.0.1, as written and in a rewrite written by hand. "Same rows" ignores order. A full score on this data is evidence for a rule, not a proof.
+
+Rule candidates that the model-written set needs, by how often it is refused there:
+
+| refused | model set (of 167) | generated | plain DuckDB, same rows | rewrite, identical | safe if |
+|---|---:|---:|---:|---:|---|
+| `group_concat` | 40 | 590 | 557 | 557/590 | the text is `string_agg` with a total `ORDER BY` inside it (the subquery's order does not carry over by itself), and the column is TEXT or INTEGER: every mismatch was a REAL, which DuckDB prints another way. A `group_concat` with no order matched here too, on small data, which says nothing about large data |
+| `date`, `julianday` difference, `strftime` of an epoch | 35 | 176 | 24 | 172/172 | every stored text is a valid date or NULL (check at run time, give up otherwise, as `strftime` does now); the epoch is in range. Rewrites use `substr`, `date_diff`, `make_timestamp` |
+| `SUM` of a condition, `SUM(CASE ... THEN 1)` | 30 | 420 | 420 | 420/420 | it is written as `count(*) FILTER (WHERE c)`. It was tested only inside `coalesce(..., 0)`: a bare `SUM` is NULL where `count` is 0, so the rule has to keep that. No overflow is possible |
+| moving frame: `count`, `min`, `max` | 20 | 107 | 32 | 85/107 | the order is total (or the tie check runs); `min`/`max` of REAL wait for the signed-zero fix |
+| moving frame: `sum`, `avg` of INTEGER | (in the row above) | 61 | 16 | 43/43 | the exact aggregates of `exact_sum.rs` work over a frame, or the sum is shown not to overflow |
+| moving frame: `sum`, `avg` of REAL | (in the row above) | 32 | 0 | 0/23 | an aggregate that repeats SQLite's add-and-remove arithmetic exists. Without it the last digits differ: keep refused |
+| INTEGER compared with REAL | 20 | 136 | 136 | 136/136 | no integer in the comparison is past 2^53 (`9007199254740993 > 9007199254740992.0` is true in SQLite, false in DuckDB), known from column statistics or checked at run time. The generated data did not catch this; a direct probe did |
+| `%` with INTEGER left side and a written non-zero integer | 14 | 68 | 68 | 68/68 | exactly that shape (`-2^63 % -1` still to be checked); `NULLS FIRST` as usual |
+| `CASE`/`coalesce` mixing types | 7 | 23 | 2 | 2/23 | only INTEGER 0 beside a REAL sum, written as `0.0` where `round` or arithmetic takes it. TEXT mixed with numbers: keep refused |
+| `WITH RECURSIVE` | 1 | 27 | 27 | 27/27 | a number series from integer literals with a bounded step. Walks over edges are another question and were not generated |
+
+Candidates the model-written set did not need (SQL functions and windows):
+
+| refused | model set (of 167) | generated | plain DuckDB, same rows | rewrite, identical | safe if |
+|---|---:|---:|---:|---:|---|
+| `length`, `trim`, `ltrim`, `replace`, `instr`, `nullif`, `sign`, `iif`, `min`/`max` of several | 0 | 47 | 34 | 47/47 | arguments of one known type; `instr` as `strpos`, `min(a, b)` with its NULL rule; `length` of a text with a NUL still to be checked |
+| `ntile`, `percent_rank`, `cume_dist`, `first_value`, `last_value`, `nth_value`, unique order | 0 | 50 | 37 | 50/50 | the order ends in a unique column; `NULLS FIRST`/`LAST` written out |
+| the same and `row_number`, `lag`, `lead`, with ties possible | 0 | 50 | 5 | 22/50 | the tie check that exists gives up (`percent_rank` and `cume_dist` need none) |
+| `sum`/`avg` of `DISTINCT`, `total` | 0 | 48 | 21 | 21/24 | `DISTINCT` goes through the exact aggregates; `total` is `sum` with 0.0 for none |
+| `GLOB`, `LIKE ... ESCAPE` | 0 | 24 | 19 | 23/24 | `GLOB` on a TEXT column (all matched); `ESCAPE` needs the ASCII-only case folding that `LIKE` has now |
+| `%` by zero, by a column, or of a REAL | 0 | 82 | 4 | 4/82 | SQLite turns both sides into integers first; a function of our own, or keep refused |
+| `upper`, `lower`, `hex`, `unicode`, `printf`, `CAST` to or from TEXT/BLOB | 0 | 35 | 3 | 3/35 | a function of our own that repeats SQLite. DuckDB's give other answers: keep refused |
+| `substr`, `LIKE` on an expression | 0 | 22 | 8 | 14/22 | the inner expression is allowed TEXT by itself |
+| `abs`, bit operators, `IS` value, TEXT compared with numbers, `i * big`, `r / i`, `HAVING` beside an integer sum | 0 | 77 | 40 | 44/77 | mostly keep refused: DuckDB raises, overflows, or compares otherwise |
+
+JSON:
+
+| refused | model set (of 167) | generated | plain DuckDB, same rows | rewrite, identical | safe if |
+|---|---:|---:|---:|---:|---|
+| `json_extract` or `->>` compared with a written text | 20 lookups | 6 | 3 | 6/6 | the rewrite also checks `json_type` is a string |
+| `json_array_length` | 0 | 48 | 48 | 48/48 | every document is valid JSON (SQLite raises otherwise) |
+| `json_extract` grouped, summed, or counted | 0 | 192 | 12 | 24/192 | a reader of our own, or a typed copy column: one field holds integers, REALs, texts, and booleans, and DuckDB returns text or JSON |
+| `json_each`, `json_type` | 20 lookups (`json_each`) | 23 | 0 | 0/23 | a reader of our own: both gave other rows |
+
+Cypher: 881 generated reads, 113 used DuckDB, 768 refused. Plain DuckDB cannot run Cypher, so only the first refusal reason is counted. The mix was chosen for the test, so the counts rank causes within this set, not real traffic.
+
+| refused for | reads | would need |
+|---|---:|---|
+| a `DATE` or datetime property used by the read | 259 | the check that the values have the standard form runs before the copy is asked, and the read still routes |
+| a target that may be one of several labels | 106 | the planner's `Union` counts for the copy (`may_scan`), and the union of the tables is checked like any compound read |
+| a `BOOL` or list property | 102 | the copy holds the column with SQLite's type, or the rule reads the other one |
+| a variable-length path | 66 | a DuckDB form of the walk with the same rows |
+| an undirected relationship between one label | 57 | the same, with the self-loop counted once as SQLite's plan does |
+| a start from one node by `id` | 54 | nothing for a lookup; a multi-hop aggregate from one node could be priced instead of excluded |
+| `%` (the compiler writes `humemdb_mod`) | 37 | the router has a rule for `humemdb_mod` |
+| a whole node returned | 26 | low value: rows come from SQLite |
+| `STARTS WITH` | 21 | a rule for its compiled `substr` |
+| `collect()` | 20 | an ordered list aggregate that gives the same JSON text |
+| `toLower` (`humemdb_lower`) | 20 | the copy registers `humemdb_lower` |
+
+The hard data: `NULL`s, ties, integers past 2^53, `-0.0`, unicode, number-like and empty text, leap days, two datetime spellings, and JSON fields that change type from row to row. Not in it: BLOBs, infinities, NUL characters, invalid dates, invalid JSON, and columns that mix storage types, so a rule built from this list needs those added to `tests/differential.rs`.
+
 ## Test
 
 A table of example statements with the expected engine and expected error, run in CI: every row of the decision table, plus each differing case above asserting that SQLite's answer comes back whichever engine `query` chose.

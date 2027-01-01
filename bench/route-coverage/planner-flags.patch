@@ -1,0 +1,17 @@
+diff --git a/crates/humemdb-cypher/src/lib.rs b/crates/humemdb-cypher/src/lib.rs
+index 0a9b5001..75777b9a 100644
+--- a/crates/humemdb-cypher/src/lib.rs
++++ b/crates/humemdb-cypher/src/lib.rs
+@@ -609,6 +609,12 @@ pub fn compile_with_types(
+     program.searches = searches(&bound, mapping);
+     check_procedure_parameters(&mut program, &bound);
+     program.scan = scan && matches!(program.steps.as_slice(), [Step::Query { .. }]);
++    if std::env::var_os("COPYDIAG").is_some() {
++        let c = plan::plan_for_copy(query, &bound, mapping);
++        eprintln!("DIAG key_seeded={} walked={} may_scan={} copy={}", planned.key_seeded, planned.walked, plan::may_scan(&planned.plan),
++            match &c { Err(e) => format!("err {e}"), Ok(c) if !c.checks.is_empty() => "checks".into(), Ok(c) if c.entities.iter().any(Option::is_some) => "entity".into(), _ => "ok".into() }.replace('\n', " "));
++        eprintln!("PLAN {}", format!("{:?}", planned.plan).split(|ch: char| !ch.is_alphanumeric()).filter(|w| matches!(*w, "Union"|"Unwind"|"Search"|"Reach"|"Cheapest"|"Walk"|"Aggregate"|"Expand"|"Join")).collect::<Vec<_>>().join(" "));
++    }
+     if program.scan {
+         // a plan of its own: read as the copy holds the columns; left out when it asks for a check
+         // or has other columns than the SQLite plan

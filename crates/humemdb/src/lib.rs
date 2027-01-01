@@ -1119,9 +1119,7 @@ impl Database {
         // (not with a time limit, which the wait for a connection looks at)
         if plain_read
             && !limits::timed()
-            // `pragma_optimize` writes when it is stepped, which a reader refuses
-            && (self.reads_on_writer()
-                || (sql.to_ascii_lowercase().contains("pragma_optimize") && self.solo()))
+            && self.reads_on_writer()
             && let Some(conn) = self.shared.writer.try_get()
         {
             conn.take_settings(&self.shared)?;
@@ -1134,11 +1132,16 @@ impl Database {
             }
             return self.finish_on_writer(conn, |c| c.query_with(&self.shared, sql, kind, params));
         }
-        if plain_read
-            && let Some(reader) = self.reader()?
-            && let Some(found) = reader.read_checked(sql, kind, params)?
-        {
-            return Ok(found);
+        if plain_read && let Some(reader) = self.reader()? {
+            match reader.read_checked(sql, kind, params) {
+                Ok(Some(found)) => return Ok(found),
+                Ok(None) => {}
+                // a statement that writes while it is stepped, as `pragma_optimize` does, also behind a view: a reader
+                // refuses it, and the writer runs it
+                Err(Error::Sqlite(rusqlite::Error::SqliteFailure(f, _)))
+                    if f.code == rusqlite::ErrorCode::ReadOnly => {}
+                Err(e) => return Err(e),
+            }
         }
         self.on_writer(|c| c.query_with(&self.shared, sql, kind, params))
     }
@@ -1454,8 +1457,9 @@ impl Database {
     /// a read that left the writer would wait for the whole of the work: such a read stays.
     fn reads_on_writer(&self) -> bool {
         let solo = self.solo();
+        // (the state of the work is behind a lock, which the reads of several threads need not take)
         #[cfg(feature = "analytics")]
-        if self.shared.readers.max > 1 && self.copy_building_or_queued() {
+        if solo && self.shared.readers.max > 1 && self.copy_building_or_queued() {
             return false;
         }
         solo

@@ -217,6 +217,28 @@ fn optimizing_through_a_pragma_table_refreshes_the_cached_program() {
     assert!(db.cache_stats().misses > before);
 }
 
+// a second thread, so that the read runs on a reader, which refuses the `ANALYZE`
+#[test]
+fn a_view_over_the_optimize_pragma_runs_where_a_reader_refuses_it() {
+    let db = graph("CREATE INDEX class_name ON class(name)");
+    db.execute_batch("ANALYZE; CREATE VIEW refresh AS SELECT * FROM pragma_optimize")
+        .unwrap();
+    check(&db, 4, true);
+    db.execute_batch(
+        "UPDATE class SET name='c5';
+         WITH RECURSIVE n(i) AS (VALUES(401) UNION ALL SELECT i+1 FROM n WHERE i<30000)
+         INSERT INTO class SELECT i, 'c5' FROM n;",
+    )
+    .unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            db.query("SELECT count(*) FROM class WHERE name='c5'", &[])
+                .unwrap();
+            db.query("SELECT * FROM refresh", &[]).unwrap();
+        });
+    });
+}
+
 #[test]
 fn a_broad_name_or_an_unusable_index_does_not_restrict_the_match() {
     for index in [

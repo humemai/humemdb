@@ -2,7 +2,7 @@
 
 A HumemDB database is one SQLite file, and SQLite runs every write; from 0.6 a read can also run on a DuckDB copy kept beside the file ([limits](limits.md#duckdb-in-the-python-package)). Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph). Another SQLite program can read the same tables; the vector functions and Cypher need HumemDB. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
 
-Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.11.0` has that `0.10.0` lacked.
+Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.12.0` has that `0.11.0` lacked.
 
 | Model | What to create | Language | The one rule |
 |---|---|---|---|
@@ -714,11 +714,11 @@ source.close()
 
 ## What the released version does
 
-| | `0.11.0` (on PyPI) | added since `0.10.0` |
+| | `0.12.0` (on PyPI) | added since `0.11.0` |
 |---|---|---|
-| Table, document, key-value, time series | everything above, [file and Arrow imports over HTTP](server.md#import-a-file) | [write transactions over a server connection](server.md#transactions-that-write) |
+| Table, document, key-value, time series | everything above, [file and Arrow imports over HTTP](server.md#import-a-file), [write transactions over a server connection](server.md#transactions-that-write) | no change |
 | Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher, `fts_text`, [combined text and vector search in LangChain](langchain.md) | no change |
-| Vector | `vector_from_json`, `vector_to_json`, Cypher `CREATE VECTOR INDEX`, filtered search, `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, pgvector operators in SQL, an index of its own, a DiskANN graph that every write keeps current and that a search with a filter or over a join uses too, including float16 vectors, [LangChain vector store](langchain.md) and [CrewAI memory storage](crewai.md) | [`vector(N)` and `halfvec(N)` columns, and index codes of 1, 2, 4, or 8 bits, or the float32 vectors themselves](cypher.md#vector-storage-and-index-codes) |
-| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()`, `import_file` for nodes and relationships, date maths, `UNION`, list comprehensions, statements that go on after a write, and heavy reads on the DuckDB copy, [imports of nodes and relationships over HTTP](server.md#import-a-file) | whole paths as results, the APOC [functions](cypher.md#four-functions-of-apoc), [`apoc.algo.dijkstra`](cypher.md#minimum-total-cost), and [`apoc.meta.data`](cypher.md#the-schema-with-apocmetadata) |
+| Vector | `vector_from_json`, `vector_to_json`, Cypher `CREATE VECTOR INDEX`, filtered search, `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, pgvector operators in SQL, an index of its own, a DiskANN graph that every write keeps current and that a search with a filter or over a join uses too, including float16 vectors, [LangChain vector store](langchain.md) and [CrewAI memory storage](crewai.md), [`vector(N)` and `halfvec(N)` columns, and index codes of 1, 2, 4, or 8 bits, or the float32 vectors themselves](cypher.md#vector-storage-and-index-codes) | settings for [the search list](cypher.md#search-list) and [rescoring](cypher.md#rescoring), [indexes of 32-bit floats](cypher.md#vector-storage-and-index-codes), and [graph settings](cypher.md#graph-settings) |
+| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()`, `import_file` for nodes and relationships, date maths, `UNION`, list comprehensions, statements that go on after a write, and heavy reads on the DuckDB copy, [imports of nodes and relationships over HTTP](server.md#import-a-file), whole paths as results, the APOC [functions](cypher.md#four-functions-of-apoc), [`apoc.algo.dijkstra`](cypher.md#minimum-total-cost), and [`apoc.meta.data`](cypher.md#the-schema-with-apocmetadata) | [fields of a JSON column](cypher.md#fields-of-a-json-column), and a write that names something nobody declared gets [the statements to run](cypher.md#names-nobody-declared). The open graph and `CREATE PROPERTY GRAPH` are removed |
 
 The storage decisions behind it are in [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md), and the evidence for each is in [how others store each model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-prior-art.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md).

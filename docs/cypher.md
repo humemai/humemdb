@@ -399,7 +399,7 @@ print(result.data())
 
 ## Minimum total cost
 
-The fewest hops and the lowest total cost can be different routes. `CALL apoc.algo.dijkstra(a, b, types, property) YIELD weight` gives the lowest sum of a weight property along any path from `a` to `b`, by Neo4j's name for the procedure in APOC. It is the one APOC procedure that HumemDB accepts. It is on the development branch.
+The fewest hops and the lowest total cost can be different routes. `CALL apoc.algo.dijkstra(a, b, types, property) YIELD weight` gives the lowest sum of a weight property along any path from `a` to `b`, by Neo4j's name for the procedure in APOC. It is one of the two APOC procedures that HumemDB accepts. It is there from 0.11.0.
 
 ```python
 roads = humemdb.connect(":memory:")
@@ -773,7 +773,7 @@ Two writers cannot both make one relationship, for the reason that they cannot b
 
 ## The schema, with apoc.meta.data
 
-LlamaIndex reads the schema of a graph with `CALL apoc.meta.data`, by the name APOC gives the procedure. HumemDB answers it from the [mapping](mapping.md) and the column types, so it reads no rows of your tables. It is on the development branch.
+LlamaIndex reads the schema of a graph with `CALL apoc.meta.data`, by the name APOC gives the procedure. HumemDB answers it from the [mapping](mapping.md) and the column types, so it reads no rows of your tables. It is there from 0.11.0.
 
 ```python
 library = humemdb.connect(":memory:")

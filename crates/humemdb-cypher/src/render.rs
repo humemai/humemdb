@@ -110,7 +110,13 @@ impl Renderer {
                     Plan::Sort { input, keys } => (input.as_ref(), keys.as_slice()),
                     other => (other, &[][..]),
                 };
-                self.block(core, keys, skip.as_ref(), limit.as_ref())
+                match (core, limit) {
+                    // a compound SELECT takes its LIMIT at its end
+                    (Plan::Union { distinct: None, .. }, Some(limit)) => {
+                        format!("{} LIMIT {}", self.select(core), self.expr(limit))
+                    }
+                    _ => self.block(core, keys, skip.as_ref(), limit.as_ref()),
+                }
             }
             Plan::Sort { input, keys } => self.block(input, keys, None, None),
             Plan::Project { .. } | Plan::Aggregate { .. } => self.block(p, &[], None, None),

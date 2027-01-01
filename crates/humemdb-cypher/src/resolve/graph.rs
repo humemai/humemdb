@@ -164,7 +164,9 @@ impl Resolver<'_> {
         }
         let node = match node {
             Some(n) => n,
-            None => self.push(" node", kind, true),
+            // not hidden: a hidden node that nothing reads counts against the product of the
+            // patterns, and the values are joined to this one
+            None => self.push(" node", kind, false),
         };
         let value = match value {
             Some(v) => v,

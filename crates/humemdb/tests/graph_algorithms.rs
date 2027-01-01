@@ -314,3 +314,50 @@ fn a_key_with_a_vector_index_is_refused() {
         e.fix()
     );
 }
+
+#[test]
+fn several_node_tables_are_computed_once() {
+    let db = Database::open_in_memory().unwrap();
+    fixture(&db);
+    for q in [
+        "CALL page_rank('link') YIELD node, rank RETURN node.id, rank",
+        "MATCH (t:tag) CALL page_rank('link') YIELD rank RETURN t.id, rank",
+    ] {
+        // a union of the node tables that SQLite flattens into the statement would show the
+        // table function once for each of them
+        let sql = db
+            .explain(q, &[])
+            .unwrap()
+            .steps
+            .pop()
+            .unwrap()
+            .sql
+            .unwrap();
+        let plan = db.query(&format!("EXPLAIN QUERY PLAN {sql}"), &[]).unwrap();
+        let scans = format!("{:?}", plan.to_values())
+            .matches("VIRTUAL TABLE")
+            .count();
+        assert_eq!(scans, 1, "{q}: {sql}");
+        assert!(!db.cypher(q, &[]).unwrap().is_empty(), "{q}");
+    }
+}
+
+#[test]
+fn a_call_on_its_own_and_one_that_yields_no_node() {
+    let db = Database::open_in_memory().unwrap();
+    fixture(&db);
+    for (call, value) in [
+        ("page_rank", "rank"),
+        ("weakly_connected_components", "group_id"),
+    ] {
+        let full = values(
+            &db,
+            &format!("CALL {call}('link') YIELD node, {value} RETURN node, {value}"),
+        );
+        assert_eq!(values(&db, &format!("CALL {call}('link')")), full);
+        assert_eq!(values(&db, &format!("CALL {call}('link') YIELD *")), full);
+    }
+    // a MATCH without a variable before it: the node of the call is not one more of its kind
+    let q = "MATCH (:person) MATCH (:post) CALL page_rank('link') YIELD rank RETURN rank LIMIT 1";
+    assert_eq!(values(&db, q).len(), 1);
+}

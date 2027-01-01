@@ -401,7 +401,12 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
             if call.yields.is_empty() && call.procedure.text != "apoc.meta.data" {
                 // `YIELD *` or no `YIELD`: every field, in the procedure's order
                 // (`apoc.meta.data` has fields that are not built: it asks for a `YIELD`)
-                call.yields = ["node", "score"]
+                let value = match call.procedure.text.as_str() {
+                    "page_rank" => "rank",
+                    "weakly_connected_components" => "group_id",
+                    _ => "score",
+                };
+                call.yields = ["node", value]
                     .map(|f| {
                         let n = Name {
                             text: f.into(),

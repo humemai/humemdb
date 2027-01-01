@@ -706,11 +706,14 @@ pub fn load(path: &str, setup: &str) -> R<()> {
         db.execute_batch(line).map_err(|e| format!("{e}: {line}"))?;
     }
     db.execute_batch("ANALYZE")?;
-    build_copy(&db)
+    let started = Instant::now();
+    ask_copy(&db)?;
+    println!("copy_ready_ns {}", started.elapsed().as_nanos());
+    Ok(())
 }
 
-fn build_copy(db: &Database) -> R<()> {
-    let started = Instant::now();
+/// A read of the copy, which builds it where there is none: of the first of the fixture's own tables.
+fn ask_copy(db: &Database) -> R<()> {
     let tables = db.query_on(
         "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%humemdb%' LIMIT 1",
         &[],
@@ -726,9 +729,8 @@ fn build_copy(db: &Database) -> R<()> {
         Engine::DuckDb,
     )?;
     if copy.engine != Engine::DuckDb {
-        return Err(format!("the copy was not built: {}", copy.reason).into());
+        return Err(format!("the copy does not answer: {}", copy.reason).into());
     }
-    println!("copy_ready_ns {}", started.elapsed().as_nanos());
     Ok(())
 }
 
@@ -954,10 +956,7 @@ fn machine(path: &str, threads: u32) -> R<(f64, f64)> {
 
 fn open(path: &str, threads: u32) -> R<Database> {
     let db = Database::open(path)?;
-    let copy = db.query_on("SELECT count(*) FROM agents", &[], Engine::DuckDb)?;
-    if copy.engine != Engine::DuckDb {
-        return Err(format!("the copy does not answer: {}", copy.reason).into());
-    }
+    ask_copy(&db)?;
     db.analytical_internal(&format!("SET threads = {threads}"), &[])?;
     let set = db
         .analytical_internal("SELECT current_setting('threads')", &[])?

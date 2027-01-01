@@ -336,7 +336,8 @@ fn properties_and_drop_apply_to_every_pair() {
     );
     refused(
         db.cypher("DROP TABLE Post", &[]),
-        "is an end of HAS_CREATOR, IS_LOCATED_IN, LIKES, REPLY_OF",
+        "is an end of HAS_CREATOR_Post_Person, IS_LOCATED_IN_Post_City, LIKES_Person_Post, \
+         REPLY_OF_Comment_Post",
     );
     db.cypher(
         "CREATE REL TABLE IF NOT EXISTS LIKES(FROM Person TO Post, FROM Person TO Comment)",
@@ -499,4 +500,52 @@ fn a_property_index_covers_every_pair_and_the_schema_lists_the_type_once() {
             Value::List(vec![text("Comment"), text("Post")])
         ]]
     );
+}
+
+#[test]
+fn another_object_of_a_name_is_not_taken_for_a_type_or_a_pair() {
+    let db = db();
+    db.execute("CREATE VIEW LIKES AS SELECT 1 AS x", &[])
+        .unwrap();
+    refused(db.execute("DROP TABLE LIKES", &[]), "DROP VIEW");
+    assert_eq!(count(&db, "MATCH ()-[l:LIKES]->() RETURN count(l)"), 2);
+    db.execute("DROP VIEW LIKES", &[]).unwrap();
+    refused(
+        db.cypher("CREATE CONSTRAINT FOR (n:LIKES) REQUIRE n.x IS UNIQUE", &[]),
+        "LIKES already",
+    );
+    db.execute("CREATE TEMP TABLE R_Person_Post(x)", &[])
+        .unwrap();
+    refused(
+        db.cypher(
+            "CREATE REL TABLE R(FROM Person TO Comment, FROM Person TO Post)",
+            &[],
+        ),
+        "temp.R_Person_Post exists",
+    );
+    // an import of the type goes to the pair, also where SQL has made a table of its name
+    db.execute("CREATE TABLE LIKES(src INTEGER, dst INTEGER)", &[])
+        .unwrap();
+    let csv = std::env::temp_dir().join(format!("humemdb-multipair-{}.csv", std::process::id()));
+    let options = ImportOptions {
+        kind: ImportKind::Relationship {
+            name: "LIKES".into(),
+            source: Some("Person".into()),
+            target: Some("Post".into()),
+            source_key: "src".into(),
+            target_key: "dst".into(),
+        },
+        format: None,
+        on_conflict: OnConflict::Fail,
+    };
+    std::fs::write(&csv, "src,dst,stars\n1,1,5\n").unwrap();
+    refused(db.import_file(&csv, &options), "ALTER TABLE \"LIKES\" ADD");
+    std::fs::write(&csv, "src,dst\n1,1\n").unwrap();
+    db.import_file(&csv, &options).unwrap();
+    assert_eq!(
+        sql(&db, "SELECT count(*) FROM LIKES_Person_Post"),
+        [[int(2)]]
+    );
+    assert_eq!(sql(&db, "SELECT count(*) FROM main.LIKES"), [[int(0)]]);
+    std::fs::remove_file(csv).unwrap();
 }

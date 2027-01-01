@@ -1873,9 +1873,11 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
         )));
     }
     // a relationship type that joins several pairs has one table for each: the ends pick it
-    let pair;
+    let mut pair = None;
+    let relationship_type = name;
     let name = match &o.kind {
-        Kind::Relationship { source, target, .. } if find_table(h, name)?.is_none() => {
+        // before a table of the name: one made in SQL after the type does not take its rows
+        Kind::Relationship { source, target, .. } => {
             pair = pair_table(h, name, source.as_deref(), target.as_deref(), call)?;
             pair.as_deref().unwrap_or(name)
         }
@@ -2052,7 +2054,13 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             c.as_str()
         };
         if !table_cols.iter().any(|t| t.name == d) {
-            return Err(column_error(name, d, &shape.columns, input));
+            // the table of a pair is changed by the name of its type
+            let changed = if pair.is_some() {
+                relationship_type
+            } else {
+                name
+            };
+            return Err(column_error(changed, d, &shape.columns, input));
         }
         if dest.iter().any(|x| x == d) {
             return Err(Error::Misuse(
@@ -2529,7 +2537,7 @@ fn pair_table<H: Host>(
             _ => None,
         })
         .collect();
-    if !graph_schema::declares(&declared, name, false) {
+    if !graph_schema::joins_several(&declared, name) {
         return Ok(None);
     }
     match (source, target) {

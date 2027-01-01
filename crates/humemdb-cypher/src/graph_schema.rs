@@ -1853,15 +1853,18 @@ pub fn pair_table<'a>(
     })
 }
 
+/// Whether `name` is a relationship type that joins several pairs of labels.
+pub fn joins_several(declared: &[Declared], name: &str) -> bool {
+    declared
+        .iter()
+        .any(|d| !d.node && pair_type(d).is_some_and(|t| eq(&t, name)))
+}
+
 /// Whether `ALTER TABLE name` and `DROP TABLE name` are statements of the graph schema: `name`
 /// is a declared table, or (with no table of that name) a relationship type that joins several
 /// pairs.
 pub fn declares(declared: &[Declared], name: &str, table_exists: bool) -> bool {
-    declared.iter().any(|d| eq(&d.table, name))
-        || (!table_exists
-            && declared
-                .iter()
-                .any(|d| !d.node && pair_type(d).is_some_and(|t| eq(&t, name))))
+    declared.iter().any(|d| eq(&d.table, name)) || (!table_exists && joins_several(declared, name))
 }
 
 fn alter(
@@ -1935,15 +1938,20 @@ fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program
     let mut steps = Vec::new();
     for d in tables {
         if d.node {
+            let at_node = |r: &Declared| {
+                r.text
+                    .contains(&format!("REFERENCES {}", element::ident(&d.table)))
+            };
+            // a type is named where all its pairs end at the node table, and else the tables of
+            // the pairs that do, so that the other pairs stay
             let mut ends: Vec<String> = w
                 .declared
                 .iter()
-                .filter(|r| {
-                    !r.node
-                        && r.text
-                            .contains(&format!("REFERENCES {}", element::ident(&d.table)))
+                .filter(|r| !r.node && at_node(r))
+                .map(|r| match pair_type(r) {
+                    Some(t) if pairs_of(w, &t).into_iter().all(at_node) => t,
+                    _ => r.table.clone(),
                 })
-                .map(|r| pair_type(r).unwrap_or_else(|| r.table.clone()))
                 .collect();
             ends.sort_unstable();
             ends.dedup();
@@ -2319,6 +2327,18 @@ fn create_rel(
         tables.push(table);
     }
     let mut steps = Vec::new();
+    // queries read a table without `main.`, so a temp table of the name would take its place
+    for table in tables.iter().filter(|_| pairs.len() > 1) {
+        steps.push(check(format!(
+            "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM temp.sqlite_schema \
+             WHERE type IN ('table', 'view') AND name = {} COLLATE NOCASE",
+            lit(&format!(
+                "temp.{table} exists, and would be read in place of the table of a pair: drop \
+                 it first, or use another name for the type"
+            )),
+            lit(table),
+        )));
+    }
     for (&(a, b), table) in pairs.iter().zip(tables) {
         let mut m = Model {
             name: table.clone(),
@@ -2512,6 +2532,15 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
                     format!(
                         "a table named {label} exists and is not mapped to the label {label}: \
                          a label is a table's name as written, so use that, or a name that no table has"
+                    ),
+                ));
+            }
+            if !pairs_of(w, label).is_empty() {
+                return Err(fail(
+                    q,
+                    format!(
+                        "the mapping has a label or a relationship type {label} already: use \
+                         another name"
                     ),
                 ));
             }

@@ -4236,10 +4236,16 @@ impl Connection {
                 {
                     return false;
                 }
+                // a table or a view: SQLite answers for its own object of the name
                 let table_exists = self
                     .conn
-                    .table_exists(Some("main"), &*table)
-                    .unwrap_or(true);
+                    .query_row(
+                        "SELECT count(*) FROM main.sqlite_schema \
+                         WHERE type IN ('table', 'view') AND name = ?1 COLLATE NOCASE",
+                        [&table],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map_or(true, |n| n > 0);
                 catalog::read_declared(&self.conn)
                     .is_ok_and(|d| humemdb_cypher::graph_schema::declares(&d, &table, table_exists))
                     || self.indexed_table_change(sql).is_some()

@@ -728,10 +728,12 @@ pub(crate) fn standard(form: Form, c: &str) -> String {
     format!("typeof({c}) = 'text' AND {shape} AND {}", day_exists(c))
 }
 
-/// Whether the column holds a value in another form: the condition of its partial index.
+/// Whether the column holds a value in another form: the condition of its partial index. NULL is
+/// left out with `typeof`, not `IS NOT NULL`: `SQLite` reads that of a `NOT NULL` column as true
+/// in the `WHERE` of a query and not in that of an index, and then cannot use the index (#1391).
 fn other_form(form: Form, column: &str) -> String {
     let c = quote(column);
-    format!("{c} IS NOT NULL AND NOT ({})", standard(form, &c))
+    format!("typeof({c}) <> 'null' AND NOT ({})", standard(form, &c))
 }
 
 /// The name of the index that finds the values of `table.column` in another form.

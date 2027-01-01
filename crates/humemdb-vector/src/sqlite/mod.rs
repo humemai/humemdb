@@ -102,13 +102,17 @@ impl From<usize> for Vectors {
 /// there is one.
 pub const COMPARE_UP_TO: usize = 40_000;
 
-/// The numbers of a search. Only `compare_up_to` and `oversampling` are settings for users; the rest are for tests and measurements.
+/// The length of the search list where [`Tuning::search_list_size`] is `None`, but for a `k` above a third of it.
+pub const SEARCH_LIST_SIZE: usize = 200;
+
+/// The numbers of a search. Only `compare_up_to`, `search_list_size`, and `oversampling` are settings for users; the rest are for tests and measurements.
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
     /// as [`COMPARE_UP_TO`]
     pub compare_up_to: usize,
-    /// the length of the graph's search list
-    pub effort: usize,
+    /// the length of a search's list: the candidates that the walk of the graph holds and gives back. `None`: [`SEARCH_LIST_SIZE`],
+    /// or `3 * k` where that is more. `Some(n)`: `n`, or `k` where that is more. Both give way to the rows that `oversampling` rescores
+    pub search_list_size: Option<usize>,
     /// minimum consecutive candidates that leave the top k unchanged before rescoring may stop
     pub miss_floor: usize,
     /// `None`: rows are rescored in the order of their codes until `miss_floor` stops it. `Some(n)`: `n * k` rows are rescored,
@@ -123,7 +127,7 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             compare_up_to: COMPARE_UP_TO,
-            effort: 200,
+            search_list_size: None,
             miss_floor: 20,
             oversampling: None,
             build_threads: 0,

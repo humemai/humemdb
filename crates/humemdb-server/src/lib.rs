@@ -80,7 +80,8 @@ async fn serve(config: cli::Config) -> Result<bool, String> {
     let alone = Arc::new(Alone::take(&config.file)?);
     let db = Database::open_with(
         &config.file,
-        engine::options(config.durability, force.clone()),
+        engine::options(config.durability, force.clone())
+            .with_search_list_size(config.search_list_size),
     )
     .map_err(|e| e.to_string())?;
     // A slow HTTP client or a background task may still hold the database after serve returns.

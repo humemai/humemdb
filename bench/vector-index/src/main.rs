@@ -43,7 +43,7 @@ fn open_on(path: &Path, effort: usize, build_threads: usize) -> Res<Connection> 
     register_tuned(
         &c,
         Tuning {
-            effort,
+            search_list_size: Some(effort),
             build_threads,
             ..Tuning::default()
         },

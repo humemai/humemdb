@@ -157,6 +157,10 @@ pub const SQLITE_FLOOR: i32 = 3_051_003;
 /// while one transaction block holds it before it fails with [`Error::Busy`].
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The largest [`Options::search_list_size`]. A walk takes memory for about 46 rows for each place
+/// of its list, up to the rows of the index, before it starts.
+pub const MAX_SEARCH_LIST_SIZE: u32 = 10_000;
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What a call that the caller's [`Progress`] check stopped fails with: SQLite's `SQLITE_INTERRUPT`.
@@ -269,6 +273,14 @@ pub struct Options {
     /// row, as one does where `n * k` is a quarter of the rows or more, is exact.
     /// Added in 0.12.0.
     pub search_oversampling: Option<u32>,
+    /// The length of the list of a vector search: how many candidates the walk of the index holds
+    /// and gives back, as `ef_search` of HNSW and the search list of DiskANN. A shorter list reads
+    /// less and can find fewer of the right rows. `None` (the default): 200, or `3 * k` where that
+    /// is more. `Some(n)`: `n`, and never fewer than `k`, nor than the rows that
+    /// [`Options::search_oversampling`] rescores. It applies to this handle only and changes
+    /// nothing in the file. `Some(0)` and a length above
+    /// [`MAX_SEARCH_LIST_SIZE`] are refused. Added in 0.12.0.
+    pub search_list_size: Option<u32>,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
     /// (#343). `false` creates a file without them. A file that exists is opened as it is: see
@@ -344,6 +356,7 @@ impl Default for Options {
             progress: None,
             search_scan_up_to: humemdb_vector::COMPARE_UP_TO as i64,
             search_oversampling: None,
+            search_list_size: None,
             checksums: true,
             durability: Durability::Relaxed,
             duckdb: true,
@@ -370,14 +383,38 @@ impl Options {
         self
     }
 
-    /// `search_scan_up_to` and `search_oversampling` as the vector index takes them.
+    /// These options, with another length of the list of a vector search
+    /// ([`Options::search_list_size`]).
+    #[must_use]
+    pub fn with_search_list_size(mut self, length: Option<u32>) -> Options {
+        self.search_list_size = length;
+        self
+    }
+
+    /// `search_scan_up_to`, `search_list_size`, and `search_oversampling` as the vector index
+    /// takes them.
     fn tuning(&self) -> Tuning {
         Tuning {
             compare_up_to: usize::try_from(self.search_scan_up_to.max(0)).unwrap_or(usize::MAX),
             oversampling: self
                 .search_oversampling
                 .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+            search_list_size: self
+                .search_list_size
+                .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
             ..Tuning::default()
+        }
+    }
+
+    fn check_search_list_size(&self) -> Result<()> {
+        match self.search_list_size {
+            Some(n) if !(1..=MAX_SEARCH_LIST_SIZE).contains(&n) => {
+                Err(Error::Misuse(Message::with_fix(
+                    format!("search_list_size is {n}: "),
+                    "leave it out for the default (200, or 3 * k where that is more), or give a number from 1 to 10000",
+                )))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -724,6 +761,7 @@ impl Database {
 
     pub fn open_with(path: impl AsRef<Path>, options: Options) -> Result<Database> {
         check_floor()?;
+        options.check_search_list_size()?;
         if options.duckdb_memory == Some(0) {
             return Err(Error::Misuse(Message::with_fix(
                 "duckdb_memory is 0 bytes: ",
@@ -812,6 +850,7 @@ impl Database {
 
     pub fn open_in_memory_with(options: Options) -> Result<Database> {
         check_floor()?;
+        options.check_search_list_size()?;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // a memdb database whose name starts with '/' is shared by the connections of this
         // process that open the same name, with SQLite's ordinary locking

@@ -1144,6 +1144,41 @@ The index has a separate setting for the MinMax codes used during search. It def
 
 These width settings are HumemDB extensions. Unsupported quantization options now raise an error, including Neo4j's `vector.quantization.type`. A 1-bit MinMax code uses each vector's own range.
 
+### Search list
+
+From 0.12.0. A vector search walks the graph of the index and keeps a list of the nearest candidates that it has met, by their codes. `search_list_size`, a setting of the handle, is the length of that list: what `ef_search` is to HNSW, and the search list to DiskANN. A shorter list reads less of the index and of the table, and can miss more of the rows that belong in the answer.
+
+| `search_list_size` | Length of the list |
+|---|---|
+| unset (default) | 200, or `3 * k` if that is more |
+| `N` | `N`, or `k` if that is more |
+
+`N` is from 1 to 10,000: a walk takes memory for about 46 rows for each place of the list, up to the rows of the index, before it starts, so `0` and longer lists are refused. Set, it also applies below `3 * k`, so `search_list_size=200` with `k = 100` is a shorter list than the default of 300. Rescoring can lengthen the list and never shortens it: with `search_oversampling=R` the list is at least `R * k` ([rescoring](#rescoring)).
+
+- Where a filter leaves no more rows than the list is long (or than `4 * R * k`, if that is more), their vectors are compared and the hits are exact, so a shorter list also lowers that number. Above it, the list is the number of candidates whose vectors can be read: taken by comparing the codes of all the allowed rows while those are few ([`search_scan_up_to`](#a-filter-inside-a-vector-search)), and by walking the graph otherwise. A walk with a filter that selects a small share of the rows is longer than the list, in proportion to it.
+- A search that compares every row is not affected: in a small index that has no graph yet, and in a database in memory. Nor is the build of the index.
+- It applies to this handle only, changes nothing in the file, and the index is not rebuilt. Two handles of one file can have different lengths in a Rust program. In Python the connections of one process to a file share its settings: a second `connect()` with another value is refused.
+
+```python
+import os
+import tempfile
+
+folder = tempfile.TemporaryDirectory()
+handle = humemdb.connect(os.path.join(folder.name, "notes.db"), search_list_size=40)
+handle.execute("CREATE TABLE note(id INTEGER PRIMARY KEY, embedding VECTOR(3))")
+handle.execute("CREATE VECTOR INDEX note_v ON note(embedding)")
+handle.execute("INSERT INTO note VALUES (1, vector_from_json('[0.1, 0.9, 0.0]'))")
+print(handle.execute("SELECT id FROM note ORDER BY embedding <=> '[0, 1, 0]' LIMIT 1").fetchall())
+handle.close()
+folder.cleanup()
+```
+
+```text
+[(1,)]
+```
+
+In Rust the setting is `Options::default().with_search_list_size(Some(40))`, and the server takes `--search-list-size 40` ([server](server.md#start)).
+
 ### Rescoring
 
 From 0.12.0. A vector search takes candidates from the index, ranked by their codes, and ranks them again by the stored vectors. By default it decides itself when to stop reading candidates. `search_oversampling`, a setting of the handle, fixes that:
@@ -1181,7 +1216,7 @@ None [(1,)]
 
 In Rust the setting is `Options::default().with_search_oversampling(Some(4))`.
 
-A search collects 200 candidates, or `3 * k` if that is more. Where `N * k` is more than both, it collects `N * k`, so a larger `N` costs more work in the index as well as more rows read. Where `N * k` is a quarter of the rows or more, every row is compared instead. A selective filter can leave the index with fewer than `N * k` candidates to give. A search that compares every row is exact whatever the setting: in a small index that has no graph yet, and where a filter leaves very few rows. Rows written in a transaction that is still open, or not yet in the graph, are always compared by their vectors. With `0` the codes choose the rows, and they are returned nearest first by their distances.
+A search collects as many candidates as its [list](#search-list) is long: by default 200, or `3 * k` if that is more. Where `N * k` is more than that, it collects `N * k`, so a larger `N` costs more work in the index as well as more rows read. Where `N * k` is a quarter of the rows or more, every row is compared instead. A selective filter can leave the index with fewer than `N * k` candidates to give. A search that compares every row is exact whatever the setting: in a small index that has no graph yet, and where a filter leaves very few rows. Rows written in a transaction that is still open, or not yet in the graph, are always compared by their vectors. With `0` the codes choose the rows, and they are returned nearest first by their distances.
 
 ### Half-size vectors: float16
 
@@ -1304,7 +1339,7 @@ The form is `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector [WHERE f
 - The `MATCH` is one node pattern with one label and no properties, for the table that the index covers. A `SEARCH` after `OPTIONAL MATCH` or a longer pattern, `SKIP` inside it, a name that is not a literal, and the `FULLTEXT INDEX` form are refused with their fix.
 - The filter reads the searched node, parameters, and literals. Neo4j takes equality, ranges, and `IN` joined by `AND` on the properties that the index declares with `WITH [...]`; here any condition on a property of the node passes, since SQL selects the rows, and no declaration is needed.
 - When fewer than `k` rows pass the filter, you get those rows.
-- The filter selects the rows first, and the search ranks only those. Up to 200 rows, their vectors are compared, so the hits are exact. Up to 40,000 (in an index of more than a million rows, more: 126,000 of 10 million), the search compares the in-memory codes (8 bits by default) and reads the vectors of the best, which finds nearly every hit. With more, it walks the graph of the index and passes over the rows that the filter does not select, for longer the smaller the share that it selects, which can miss more of them ([exact or approximate](#exact-or-approximate)). The 40,000 is `search_scan_up_to` of the options of the database (`Options::with_search_scan_up_to` in Rust; Python has no setting for it). An equality or a range on a column with an index (`CREATE INDEX`) selects the rows through it, as in `MATCH ... WHERE`; without one, the filter reads the table, which then takes most of the time. As in `MATCH ... WHERE`, a term of the filter that can raise, such as `10 / m.w > 1`, is not evaluated for the rows an index rules out, so whether it raises can depend on the indexes.
+- The filter selects the rows first, and the search ranks only those. Up to 200 rows (the length of the [search list](#search-list)), their vectors are compared, so the hits are exact. Up to 40,000 (in an index of more than a million rows, more: 126,000 of 10 million), the search compares the in-memory codes (8 bits by default) and reads the vectors of the best, which finds nearly every hit. With more, it walks the graph of the index and passes over the rows that the filter does not select, for longer the smaller the share that it selects, which can miss more of them ([exact or approximate](#exact-or-approximate)). The 40,000 is `search_scan_up_to` of the options of the database (`Options::with_search_scan_up_to` in Rust; Python has no setting for it). An equality or a range on a column with an index (`CREATE INDEX`) selects the rows through it, as in `MATCH ... WHERE`; without one, the filter reads the table, which then takes most of the time. As in `MATCH ... WHERE`, a term of the filter that can raise, such as `10 / m.w > 1`, is not evaluated for the rows an index rules out, so whether it raises can depend on the indexes.
 
 How search differs from Neo4j:
 
@@ -1318,7 +1353,7 @@ How search differs from Neo4j:
 
 After you reopen a file, the first search that uses the graph loads its codes and links into memory. For a large index this can take much longer than the next search. When integer IDs line up with graph slots, HumemDB can look them up directly and save memory. Other IDs work without any changes to the table or index.
 
-A vector search walks a graph that links each vector to near ones (DiskANN, as [Microsoft's `diskann` crates](https://github.com/microsoft/DiskANN) build it), reads a small part of the rows, and can miss a row that belongs in the answer. The distances and scores that it returns are exact, since they are computed from the vectors of the table. The search compares every row instead, and its answer is exact, until the column first holds 256 different vectors, where a filter selects 200 rows or fewer, and in a database in memory.
+A vector search walks a graph that links each vector to near ones (DiskANN, as [Microsoft's `diskann` crates](https://github.com/microsoft/DiskANN) build it), reads a small part of the rows, and can miss a row that belongs in the answer. The distances and scores that it returns are exact, since they are computed from the vectors of the table. The search compares every row instead, and its answer is exact, until the column first holds 256 different vectors, where a filter selects 200 rows or fewer (the length of the [search list](#search-list)), and in a database in memory.
 
 - The graph is made when the column holds 256 vectors that are clearly different, and each transaction after that brings it up to date as it commits. The rows of one transaction go into the graph together, on up to eight threads, so 1,000 rows in one transaction take much less time than 1,000 transactions. A search sees the rows of its own transaction: it compares the rows that are not in the graph yet one by one.
 - The commit does that work, so Ctrl-C, a check that stops statements, or a full disk can make the `COMMIT` fail, and then nothing of the transaction is kept.

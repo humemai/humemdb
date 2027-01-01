@@ -19,6 +19,9 @@ one stops that write too, which is then rolled back.
   --token-file PATH       read the token from a file (else HUMEMDB_TOKEN, else a new one is printed)
   --read-token-file PATH  read the read-only token from a file (else HUMEMDB_READ_TOKEN, else none)
   --durability MODE       relaxed (default) or strict
+  --search-list-size N    the candidates a vector search takes from its index; fewer reads less and
+                          can find fewer of the right rows; at most 10000 (default 200, or 3 * k if
+                          that is more)
   --time-limit SECONDS    the longest one request may run (default 30)
   --row-limit ROWS        the most rows of an answer (default 10000)
   --request-limit BYTES   the largest request (default 10485760)
@@ -40,6 +43,7 @@ pub struct Config {
     pub token_file: Option<PathBuf>,
     pub read_token_file: Option<PathBuf>,
     pub durability: Durability,
+    pub search_list_size: Option<u32>,
     pub limits: Limits,
     pub request_limit: usize,
     pub write_wait: Duration,
@@ -63,6 +67,7 @@ pub fn parse(args: Vec<String>) -> Result<Option<Config>, String> {
         token_file: None,
         read_token_file: None,
         durability: Durability::default(),
+        search_list_size: None,
         limits: Limits::default(),
         request_limit: 10 << 20,
         write_wait: Duration::from_secs(5),
@@ -109,6 +114,14 @@ pub fn parse(args: Vec<String>) -> Result<Option<Config>, String> {
                         return Err(format!("--durability {other}: write relaxed or strict"));
                     }
                 }
+            }
+            "--search-list-size" => {
+                let n = number(value()?)?;
+                if n > humemdb::MAX_SEARCH_LIST_SIZE {
+                    let max = humemdb::MAX_SEARCH_LIST_SIZE;
+                    return Err(format!("{name} {n}: write at most {max}"));
+                }
+                c.search_list_size = Some(n);
             }
             "--time-limit" => c.limits.time = Duration::from_secs(number(value()?)?.into()),
             "--row-limit" => c.limits.rows = number(value()?)? as usize,

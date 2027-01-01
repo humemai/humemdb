@@ -39,7 +39,7 @@ print(rows.data())
 | Statement | What HumemDB makes |
 |---|---|
 | `CREATE NODE TABLE person(id INT64, name STRING, PRIMARY KEY (id))` | the table `person`, a node label of the same name, and every column a property. The key may also be written on its column (`id INT64 PRIMARY KEY`, or `id SERIAL PRIMARY KEY` for a number HumemDB counts), or on several columns. A node table needs a key, as in LadybugDB. |
-| `CREATE REL TABLE lives_in(FROM person TO city, since INT64)` | the table `lives_in` with the columns `src` and `dst` (`src_<column>` for a composite key), foreign keys to the keys of the two node tables (tables that `CREATE NODE TABLE` declared, or that constraints made: a label of any other table is refused, naming the fix), an edge identity of its own (`humemdb_id`, so parallel edges are allowed as in Cypher), and an index on each end, recorded in `humemdb_objects` with the kind `TRAVERSAL` as [indexes for traversals](#indexes-for-traversals) says. A type that joins [several pairs of labels](#a-relationship-type-that-joins-several-pairs-of-labels) names them all, and gets one table for each. |
+| `CREATE REL TABLE lives_in(FROM person TO city, since INT64)` | the table `lives_in` with the columns `src` and `dst` (`src_<column>` for a composite key), foreign keys to the keys of the two node tables (tables that `CREATE NODE TABLE` declared, or that constraints made: a label of any other table is refused, naming the fix), an edge identity of its own (`humemdb_id`, so parallel edges are allowed as in Cypher), and an index on each end, recorded in `humemdb_objects` with the kind `TRAVERSAL` as [indexes for traversals](#indexes-for-traversals) says. A type that joins [several pairs of labels](#a-relationship-type-that-joins-several-pairs-of-labels) names them all, and gets one table for each. `MANY_ONE`, `ONE_MANY`, or `ONE_ONE` after the ends and properties [limits how often a node may appear](#only-one-many_one-one_many-one_one). |
 | `ALTER TABLE person ADD age INT64 DEFAULT 40`, `DROP age`, `RENAME age TO years` | the same change of the column and of the mapping. The key and the two ends of a relationship cannot be dropped or renamed, and a type is not changed in place: add a new property, copy the values with `SET`, drop the old one. |
 | `ALTER TABLE lives_in RENAME TO RESIDES_IN` | another name for a label or a relationship type, with the rows as they are ([renaming](#renaming-a-label-or-a-relationship-type)). |
 | `DROP TABLE person` | the table, its indexes, and its place in the mapping. A node table that a relationship type ends at is refused, naming the types to drop first. |
@@ -56,7 +56,7 @@ All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carri
 | `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` | `TEXT` in the [standard form](dates.md) | date, local datetime, datetime |
 | `STRING[]`, `INT64[]`, `DOUBLE[]`, `BOOL[]` | `JSON` | a [list](#list-properties) of one type |
 
-The other types of LadybugDB (`UUID`, `INTERVAL`, lists of other types, nested and fixed-size lists, structs, maps, `DECIMAL`, the unsigned integers) are refused, and so is a multiplicity such as `MANY_ONE`, which nothing would enforce. Each refusal names the type to write instead (`STRING` for a UUID, a `STRING` of JSON for a map).
+The other types of LadybugDB (`UUID`, `INTERVAL`, lists of other types, nested and fixed-size lists, structs, maps, `DECIMAL`, the unsigned integers) are refused. Each refusal names the type to write instead (`STRING` for a UUID, a `STRING` of JSON for a map).
 
 ### A property that holds the creation time
 
@@ -155,6 +155,47 @@ Each pair is an ordinary table named `<type>_<from>_<to>`, with the columns `src
 | Refused | adding a pair to a type that is declared (declare the type with every pair it joins), `ALTER TABLE ... RENAME TO` of the type or of a pair's table, a search index on the type, and a type name for which `<type>_<from>_<to>` is taken. |
 
 Renaming a node table keeps the pairs, and the tables of the pairs keep their names.
+
+### Only one: `MANY_ONE`, `ONE_MANY`, `ONE_ONE`
+
+From 0.13.0. As in LadybugDB, a relationship type can say that a node has at most one such relationship. Write the word in the list of `CREATE REL TABLE`:
+
+```python
+homes = humemdb.connect(":memory:")
+homes.executescript(
+    """
+    CREATE NODE TABLE person(id INT64 PRIMARY KEY);
+    CREATE NODE TABLE city(id INT64 PRIMARY KEY);
+    CREATE REL TABLE lives_in(FROM person TO city, MANY_ONE);
+    """
+)
+homes.cypher("CREATE (:person {id: 1}), (:city {id: 1}), (:city {id: 2})")
+move = "MATCH (p:person {id: 1}), (c:city {id: 2}) CREATE (p)-[:lives_in]->(c)"
+homes.cypher("MATCH (p:person {id: 1}), (c:city {id: 1}) CREATE (p)-[:lives_in]->(c)")
+try:
+    homes.cypher(move)
+except humemdb.Error as error:
+    print(error)
+homes.cypher("MATCH (:person {id: 1})-[old:lives_in]->() DELETE old")
+homes.cypher(move)
+print(homes.cypher("MATCH (:person {id: 1})-[:lives_in]->(c) RETURN c.id AS city").data())
+```
+
+```text
+Neo.ClientError.Schema.ConstraintValidationFailed: 1:54: CREATE -[:lives_in]->: UNIQUE constraint failed: index 'humemdb_lives_in_MANY_ONE_src'
+[{'city': 2}]
+```
+
+| Word | What is refused |
+|---|---|
+| `MANY_ONE` | a second relationship of the type from one node |
+| `ONE_MANY` | a second relationship of the type to one node |
+| `ONE_ONE` | both |
+| `MANY_MANY` | nothing: it is the same as no word |
+
+The rule is a unique index in the file, so it holds for Cypher, for SQL, and for any other program that writes the file with SQLite. The error names the index, and the name says the table, the rule, and the end (`src` or `dst`). As for any unique index, SQL's `INSERT OR REPLACE` replaces the relationship that is there, `INSERT OR IGNORE` skips the new one, and so does an import with `on_conflict="ignore"`, which counts it in `skipped`. `DROP CONSTRAINT humemdb_lives_in_MANY_ONE_src` removes the rule. It cannot be added to a type that is declared already.
+
+For a type that joins [several pairs of labels](#a-relationship-type-that-joins-several-pairs-of-labels), each pair is a table of its own, and a unique index covers one table. So the rule is accepted only where no two pairs share the label at the limited end: `MANY_ONE` needs different `FROM` labels, `ONE_MANY` different `TO` labels, and `ONE_ONE` both. Any other combination is refused.
 
 ### Renaming a label or a relationship type
 

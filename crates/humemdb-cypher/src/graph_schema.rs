@@ -40,6 +40,8 @@ pub const KIND: &str = "GRAPH TABLE";
 /// identity of an edge). Names that start with `humemdb_` are HumemDB's.
 pub const MADE_KEY: &str = "humemdb_id";
 const FEATURE: &str = "schema.graph.table";
+/// The kind of the record of a unique index that enforces a multiplicity (#1365).
+const RULE_KIND: &str = "MULTIPLICITY";
 
 /// A table that a graph schema statement declared, as the runner reads it from the record.
 #[derive(Debug, Clone, PartialEq)]
@@ -278,6 +280,8 @@ pub enum Command {
         from: Vec<String>,
         to: Vec<String>,
         cols: Vec<Col>,
+        /// `MANY_ONE`, `ONE_MANY`, or `ONE_ONE`; `MANY_MANY` restricts nothing.
+        multiplicity: Option<&'static str>,
     },
     AddColumn {
         table: String,
@@ -752,6 +756,7 @@ pub fn parse(sql: &str) -> Parsed<Command> {
         }
         let mut cols: Vec<Col> = Vec::new();
         let (mut key, mut pairs): (Vec<String>, Vec<(String, String)>) = (Vec::new(), Vec::new());
+        let mut multiplicity: Option<&str> = None;
         loop {
             if p.kw("primary") {
                 if rel {
@@ -779,16 +784,18 @@ pub fn parse(sql: &str) -> Parsed<Command> {
                     ));
                 }
                 pairs.push((a, p.name("a node label", form)?));
-            } else if rel
-                && ["one_one", "one_many", "many_one", "many_many"]
-                    .iter()
-                    .any(|m| p.is_kw(m))
+            } else if let Some(m) = ["ONE_ONE", "ONE_MANY", "MANY_ONE", "MANY_MANY"]
+                .into_iter()
+                .find(|m| rel && p.is_kw(m))
             {
-                return Err(
-                    "a multiplicity (ONE_ONE, ONE_MANY, MANY_ONE, MANY_MANY) is not enforced, so \
-                     it is not accepted: leave it out"
-                        .into(),
-                );
+                p.kw(m);
+                if multiplicity.replace(m).is_some() {
+                    return Err(
+                        "a relationship table has one multiplicity: write one of ONE_ONE, \
+                         ONE_MANY, MANY_ONE, and MANY_MANY"
+                            .into(),
+                    );
+                }
             } else {
                 let n = p.name("a column name", form)?;
                 let (col, primary) = p.column(n, form)?;
@@ -832,6 +839,7 @@ pub fn parse(sql: &str) -> Parsed<Command> {
             from,
             to,
             cols,
+            multiplicity: multiplicity.filter(|m| *m != "MANY_MANY"),
         });
     }
     if p.kw("alter") {
@@ -1468,7 +1476,8 @@ fn command(q: &str, cmd: &Command, w: &World) -> Result<Program, Error> {
             from,
             to,
             cols,
-        } => create_rel(q, w, name, *if_not_exists, from, to, cols),
+            multiplicity,
+        } => create_rel(q, w, name, *if_not_exists, from, to, cols, *multiplicity),
         Command::AddColumn {
             table,
             col,
@@ -1802,12 +1811,20 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
             };
             Some((t.name(), t.create_sql()))
         } else {
-            let suffix = match r.name.strip_prefix(&default) {
-                Some(s @ ("" | "_unique")) => Some(s),
-                _ => None,
+            let stem = if r.kind == RULE_KIND {
+                // the name of a multiplicity's index goes on with the rule and the end
+                r.name
+                    .strip_prefix(&format!("humemdb_{}", r.table))
+                    .map(|s| format!("humemdb_{to}{s}"))
+            } else {
+                match r.name.strip_prefix(&default) {
+                    Some(s @ ("" | "_unique")) => {
+                        Some(format!("humemdb_{to}_{}{s}", columns.join("_")))
+                    }
+                    _ => None,
+                }
             };
-            suffix.map(|s| {
-                let new = format!("humemdb_{to}_{}{s}", columns.join("_"));
+            stem.map(|new| {
                 let sql = on(&r.sql).replacen(
                     &format!("main.{}", quote(&r.object)),
                     &format!("main.{}", quote(&new)),
@@ -2286,6 +2303,7 @@ fn retype_from(m: &mut Model, column: &str, have: ValueType, ty: Ty) -> Result<(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_rel(
     q: &str,
     w: &World,
@@ -2294,6 +2312,7 @@ fn create_rel(
     from: &[String],
     to: &[String],
     cols: &[Col],
+    multiplicity: Option<&str>,
 ) -> Result<Program, Error> {
     if name_free(q, w, name, false, if_not_exists)? {
         return Ok(program(Vec::new()));
@@ -2357,6 +2376,33 @@ fn create_rel(
             return Err(fail(q, format!("FROM {from} TO {to} is written twice")));
         }
         pairs.push((a, b));
+    }
+    // the ends that may appear only once: the columns, and the place in a pair
+    let once: Vec<(&str, usize)> = match multiplicity {
+        Some("MANY_ONE") => vec![("src", 0)],
+        Some("ONE_MANY") => vec![("dst", 1)],
+        Some(_) => vec![("src", 0), ("dst", 1)],
+        None => Vec::new(),
+    };
+    // a unique index is on one table, so no two pairs may share a label at such an end
+    for &(_, end) in &once {
+        let mut seen: Vec<&str> = Vec::new();
+        for &(a, b) in &pairs {
+            let table = if end == 0 { &a.table } else { &b.table };
+            if seen.iter().any(|t| eq(t, table)) {
+                let rule = multiplicity.unwrap_or_default();
+                return Err(fail(
+                    q,
+                    format!(
+                        "{rule} is not built for {name}, whose pairs share the label {table} \
+                         {}: each pair is a table of its own, and no unique index covers two \
+                         tables, so declare a relationship type for each pair, or leave {rule} out",
+                        if end == 0 { "after FROM" } else { "after TO" }
+                    ),
+                ));
+            }
+            seen.push(table);
+        }
     }
     for (i, c) in cols.iter().enumerate() {
         check_names(q, "column", &[&c.name])?;
@@ -2513,8 +2559,43 @@ fn create_rel(
             steps.push(exec(t.record_sql()));
             steps.push(exec(t.create_sql()));
         }
+        if let Some(rule) = multiplicity {
+            for &(end, at) in &once {
+                steps.extend(rule_index(name, &table, rule, end, &ends[at]));
+            }
+        }
     }
     Ok(program(steps))
+}
+
+/// The unique index that lets an end of a relationship table appear once, and its record. The
+/// `+` makes it an index on expressions, so that SQLite names the index, and with it the rule and
+/// the end, in the error of a write that breaks it. `DROP CONSTRAINT` drops it.
+fn rule_index(ty: &str, table: &str, rule: &str, end: &str, columns: &[String]) -> [Step; 2] {
+    let name = format!("humemdb_{table}_{rule}_{end}");
+    let on: Vec<String> = columns.iter().map(|c| format!("+{}", quote(c))).collect();
+    let sql = format!(
+        "CREATE UNIQUE INDEX main.{} ON {} ({})",
+        quote(&name),
+        quote(table),
+        on.join(", ")
+    );
+    [
+        exec(sql.clone()),
+        exec(format!(
+            "INSERT INTO {} (name, kind, entity, tbl, columns, similarity, dimensions, \
+             tokenizer, type, object, sql) VALUES ({}, {}, {}, {}, {}, NULL, NULL, NULL, \
+             'index', {}, {})",
+            crate::mapping::RECORD_TABLE,
+            lit(&name),
+            lit(RULE_KIND),
+            lit(ty),
+            lit(table),
+            lit(&crate::mapping::json_strings(columns)),
+            lit(&name),
+            lit(&sql),
+        )),
+    ]
 }
 
 // ---- constraints -----------------------------------------------------------------------------
@@ -2947,8 +3028,8 @@ mod tests {
             (from, to),
             (vec!["a".into(), "c".into()], vec!["b".into(), "d".into()])
         );
-        let e = parse("CREATE REL TABLE r(FROM a TO b, MANY_ONE)").unwrap_err();
-        assert!(e.contains("multiplicity"), "{e}");
+        let e = parse("CREATE REL TABLE r(FROM a TO b, MANY_ONE, ONE_ONE)").unwrap_err();
+        assert!(e.contains("one multiplicity"), "{e}");
         let e = parse("CREATE NODE TABLE p(id UUID, PRIMARY KEY (id))").unwrap_err();
         assert!(e.contains("INT64"), "{e}");
         let e = parse("CREATE NODE TABLE p(tags DATE[], id INT64, PRIMARY KEY (id))").unwrap_err();

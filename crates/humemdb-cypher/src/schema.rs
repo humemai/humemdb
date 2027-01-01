@@ -1271,7 +1271,7 @@ fn drop(s: &Schema, mapping: &Mapping, constraint: bool, if_exists: bool) -> Vec
         }
         return steps;
     };
-    let is_constraint = first.kind == "UNIQUENESS";
+    let is_constraint = matches!(first.kind.as_str(), "UNIQUENESS" | "MULTIPLICITY");
     if is_constraint != constraint {
         steps.push(if constraint {
             fail(

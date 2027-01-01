@@ -221,8 +221,8 @@ impl Coder {
             CodeBits::Two => self.compress::<2>(&moved()),
             CodeBits::Four => self.compress::<4>(&moved()),
             CodeBits::Eight => self.compress::<8>(&moved()),
-            // the code is the vector rounded to float16. No row holds a number beyond its range, which the write refuses; a
-            // query may, and is walked as the largest number there is
+            // the code is the vector rounded to float16. No row holds a number beyond its range, which the write refuses, and a
+            // query that does is not walked. The start point, which is moved off the rows by a little, is kept within it
             CodeBits::Half => {
                 let v: Vec<f32> = v
                     .iter()

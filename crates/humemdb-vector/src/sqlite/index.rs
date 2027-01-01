@@ -234,6 +234,14 @@ impl Meta {
         }
     }
 
+    /// Whether the codes cannot hold the numbers of `query`: a walk by a query that was clipped to their range can leave out the
+    /// nearest rows. Of the queries of cosine, which are of length 1, none is.
+    pub(super) fn beyond_codes(&self, query: &[f32]) -> bool {
+        self.bits == CodeBits::Half
+            && !self.cosine()
+            && query.iter().any(|x| x.abs() > graph::LARGEST_HALF)
+    }
+
     /// Refuses a row whose code cannot hold its numbers: 16-bit codes of an l2 index, which keeps the vectors at their length.
     fn codable(&self, v: &[f32]) -> Result<()> {
         if self.bits != CodeBits::Half || self.cosine() {

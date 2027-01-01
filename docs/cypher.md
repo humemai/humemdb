@@ -1150,7 +1150,7 @@ These width settings are HumemDB extensions. Unsupported quantization options no
 
 From 0.13.0. A 16-bit code is the vector rounded to IEEE float16, with nothing taken off it and no scaling (a cosine index rounds the vector of length 1). It keeps about 3 digits of each number.
 
-- **Range**, in an l2 index: float16 ends at 65,504. A write of a row with a number that rounds to more (65,520 and above) is refused, and so is `CREATE VECTOR INDEX` over such a row: scale the vectors, or use 8 or 32 bits. A query may hold any number. A cosine index takes vectors of any length.
+- **Range**, in an l2 index: float16 ends at 65,504. A write of a row with a number that rounds to more (65,520 and above) is refused, and so is `CREATE VECTOR INDEX` over such a row: scale the vectors, or use 8 or 32 bits. A query may hold any number; one beyond 65,504 compares every row, since no code can hold it. A cosine index takes vectors of any length.
 - **Small differences**, in an l2 index: vectors that are far from zero and close to each other, can round to the same code: near 1,000, float16 numbers are 0.5 apart. Numbers below about 0.00000003 round to zero. The search can then miss rows. 8 bits takes a common center off first and 32 bits keeps every digit.
 - A `halfvec` column can have a 16-bit index: in l2 its codes are the stored numbers.
 - 0.12.0 and older cannot read the index, as any index made by 0.13.0.

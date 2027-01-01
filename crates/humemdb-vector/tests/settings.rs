@@ -254,11 +254,40 @@ fn l2_codes_of_16_bits_refuse_numbers_that_no_float16_holds() {
         insert(&c, 9003, &with(-65504.0));
         assert_eq!(search(&c, &with(65519.0), 1).unwrap(), [(9002, 0.0)]);
 
-        // a query may hold any number: the distances are those of the vectors
+        // a query may hold any number, and one that no code holds compares every row
         let far = with(1e9);
+        let before = compared_all();
         let got: Vec<i64> = search(&c, &far, 1).unwrap().iter().map(|r| r.0).collect();
+        assert_eq!(compared_all(), before + 1, "{rows}");
         assert_eq!(got, nearest(&c, &far, 1, Metric::L2), "{rows}");
     }
+}
+
+#[test]
+fn a_query_beyond_the_16_bit_range_is_not_clipped_to_it() {
+    let dir = Dir::new("half-far-query");
+    let c = open_tuned(
+        &dir,
+        Tuning {
+            compare_up_to: 0,
+            build_threads: 1,
+            oversampling: Some(0),
+            ..Tuning::default()
+        },
+    );
+    let mut rng = Rng(5);
+    table(&c, 600, &mut rng);
+    let row = |x: f32, y: f32| {
+        let mut v = vec![0.0; DIM];
+        (v[0], v[1]) = (x, y);
+        v
+    };
+    // the second is nearer the query clipped to 65,504, and the first nearer the query itself
+    insert(&c, 7001, &row(65504.0, 1024.0));
+    insert(&c, 7002, &row(65472.0, 0.0));
+    index(&c, Metric::L2, VectorType::Float32, HALF);
+    let got = search(&c, &row(1e6, 0.0), 1).unwrap();
+    assert_eq!(got[0].0, 7001);
 }
 
 #[test]

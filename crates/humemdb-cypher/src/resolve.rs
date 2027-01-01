@@ -1294,6 +1294,7 @@ fn resolve_clauses(
         notices: Vec::new(),
         unknown: Vec::new(),
         emptied: BTreeMap::new(),
+        mistyped: BTreeSet::new(),
         in_aggregate: false,
         presence: false,
         mixed_vars: BTreeSet::new(),
@@ -1727,6 +1728,9 @@ struct Resolver<'a> {
     /// variable left with no table named (`None`: no label), and the relationship sources that
     /// the types of a relationship variable selected.
     emptied: BTreeMap<VarId, Option<BTreeSet<usize>>>,
+    /// Node variables written with a label that no table carries. The label is reported, so a
+    /// property of one is judged by all node tables and not reported behind it (#1334).
+    mistyped: BTreeSet<VarId>,
     in_aggregate: bool,
     /// The next expression is asked only whether it is null (see [`Resolver::choice`]).
     presence: bool,
@@ -3167,6 +3171,7 @@ impl Resolver<'_> {
                 Some(set) => {
                     if set.is_empty() {
                         let written = before.get(&v).cloned().flatten();
+                        let written = written.filter(|_| !self.mistyped.contains(&v));
                         self.emptied.insert(v, written);
                     }
                     self.vars[v].kind = VarKind::Node {
@@ -3337,6 +3342,13 @@ impl Resolver<'_> {
                 } else {
                     Some(self.label_sources(&np.labels))
                 };
+                if np
+                    .labels
+                    .iter()
+                    .any(|l| self.m.sources_of(&l.text).next().is_none())
+                {
+                    self.mistyped.insert(v);
+                }
                 labels.insert(v, set);
                 fresh.push((v, np.span));
                 v

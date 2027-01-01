@@ -58,6 +58,23 @@ pub(crate) fn collation_name(collation: &Collation) -> String {
     }
 }
 
+/// The test that the node a step of a path search arrives at exists, over the relationship row
+/// `e`. A row can refer to none, written while foreign keys were off or deferred, and no path
+/// crosses it (#1306).
+fn node_exists(e: &crate::plan::ReachEdge) -> String {
+    let (table, key) = &e.to_node;
+    let same: Vec<String> = key
+        .iter()
+        .zip(&e.to)
+        .map(|(k, c)| format!("\"v\".{} = \"e\".{}", quote(k), quote(c)))
+        .collect();
+    format!(
+        "EXISTS (SELECT 1 FROM {} AS \"v\" WHERE {})",
+        quote(table),
+        same.join(" AND ")
+    )
+}
+
 fn string(s: &str) -> String {
     let quoted = |s: &str| format!("'{}'", s.replace('\'', "''"));
     // SQLite ends a literal at a NUL character: the parts are joined around `char(0)`
@@ -556,9 +573,9 @@ impl Renderer {
                         .enumerate()
                         .map(|(j, c)| format!("{} = ?{}", quote(c), j + 2)),
                 );
-                tests.extend(e.to.iter().map(|c| format!("{} IS NOT NULL", quote(c))));
+                tests.push(node_exists(e));
                 format!(
-                    "SELECT {} FROM {} WHERE {}",
+                    "SELECT {} FROM {} AS \"e\" WHERE {}",
                     columns.join(", "),
                     quote(&e.table),
                     tests.join(" AND ")
@@ -687,10 +704,7 @@ impl Renderer {
                         .map_or("NULL".to_string(), |c| format!("{}.{}", q("e"), q(c)))
                 })
                 .collect();
-            let mut present: Vec<String> =
-                e.to.iter()
-                    .map(|c| format!("{}.{} IS NOT NULL", q("e"), q(c)))
-                    .collect();
+            let mut present = vec![node_exists(e)];
             if r.hi != Length::UNBOUNDED {
                 present.push(format!("{at} < {}", r.hi));
             }

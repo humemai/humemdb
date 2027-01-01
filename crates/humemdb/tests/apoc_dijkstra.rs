@@ -596,3 +596,56 @@ fn it_stays_on_sqlite_with_a_reason() {
         .to_values()
     );
 }
+
+/// A row that refers to a node that does not exist is there while foreign keys are off, stays
+/// after they are on again, and can be there in a transaction that defers them. No path crosses
+/// it (#1306).
+#[test]
+fn a_path_does_not_cross_a_node_that_does_not_exist() {
+    let searches = [
+        "MATCH p = shortestPath((a:person {id: 1})-[:knows*]->(b:person {id: 2})) RETURN length(p)",
+        "MATCH p = shortestPath((a:person {id: 2})<-[:knows*]-(b:person {id: 1})) RETURN length(p)",
+        "MATCH p = shortestPath((a:person {id: 1})-[:knows*]-(b:person {id: 2})) RETURN length(p)",
+        // from the other end, whose test is the narrower one
+        "MATCH p = shortestPath((a:person)-[:knows*]->(b:person {id: 2})) WHERE a.id < 2 \
+         RETURN length(p)",
+        "MATCH (a:person {id: 1}), (b:person {id: 2}) \
+         MATCH p = shortestPath((a)-[:knows*]->(b)) RETURN length(p)",
+        "MATCH p = (a:person {id: 1})-[:knows*]->(b:person {id: 2}) RETURN min(length(p)) AS n \
+         ORDER BY n LIMIT 1",
+    ];
+    let dangling = "INSERT INTO knows(src, dst, weight) VALUES (1, 99, 1), (99, 2, 1)";
+    let check = |run: &dyn Fn(&str) -> Vec<Vec<Value>>, context: &str| {
+        for q in searches {
+            let found = run(q);
+            assert!(
+                found.is_empty() || found == [[Value::Null]],
+                "{context}: {q}: {found:?}"
+            );
+        }
+        let cheapest = "MATCH (a:person {id: 1}), (b:person {id: 2}) \
+             CALL apoc.algo.dijkstra(a, b, 'knows>', 'weight') YIELD weight RETURN weight";
+        assert!(run(cheapest).is_empty(), "{context}");
+    };
+
+    let db = db("INSERT INTO person VALUES (1), (2)");
+    db.execute_batch(&format!(
+        "PRAGMA foreign_keys = OFF; {dangling}; PRAGMA foreign_keys = ON"
+    ))
+    .unwrap();
+    check(&|q| values(&db, q), "off");
+
+    let db = self::db("INSERT INTO person VALUES (1), (2)");
+    let out: humemdb::Result<()> = db.transaction(|tx| {
+        tx.execute("PRAGMA defer_foreign_keys = ON", &[])?;
+        tx.execute(dangling, &[])?;
+        check(&|q| tx.cypher(q, &[]).unwrap().to_values(), "deferred");
+        // once the node is there, the way through it is a path
+        tx.execute("INSERT INTO person VALUES (99)", &[])?;
+        for q in searches {
+            assert_eq!(tx.cypher(q, &[])?.to_values(), [[Value::Integer(2)]], "{q}");
+        }
+        Ok(())
+    });
+    out.unwrap();
+}

@@ -24,7 +24,8 @@
 
 use crate::element::{self, Element, EndRef, PropertyDef};
 use crate::mapping::{
-    Catalog, ListItem, Mapping, Recorded, RelationshipOrigin, Table, ValueType, parse_json_strings,
+    Catalog, Collation, ListItem, Mapping, Recorded, RelationshipOrigin, Table, ValueType,
+    parse_json_strings,
 };
 use crate::render::quote;
 use crate::schema;
@@ -1836,10 +1837,19 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
         match made {
             Some((new, create)) => {
                 // `IF NOT EXISTS` would skip a name that is taken, and the old index would be gone
-                let drop = if r.kind == "UNIQUENESS" {
-                    "CONSTRAINT"
+                let fix = if r.kind == RULE_KIND {
+                    "drop what has that name, or give the table another name".to_owned()
                 } else {
-                    "INDEX"
+                    let drop = if r.kind == "UNIQUENESS" {
+                        "CONSTRAINT"
+                    } else {
+                        "INDEX"
+                    };
+                    format!(
+                        "run DROP {drop} {} first, rename the table, and create it again with a \
+                         name of your own",
+                        r.name
+                    )
                 };
                 steps.push(check(format!(
                     "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM \
@@ -1848,9 +1858,8 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
                      WHERE name = {} COLLATE NOCASE AND name <> own COLLATE NOCASE",
                     lit(&format!(
                         "the index of {} would be named {new} after the rename, and that name \
-                         is taken, so nothing is changed: run DROP {drop} {} first, rename the \
-                         table, and create it again with a name of your own",
-                        r.name, r.name
+                         is taken, so nothing is changed: {fix}",
+                        r.name
                     )),
                     lit(&new),
                     old_object = lit(&r.object),
@@ -2561,7 +2570,22 @@ fn create_rel(
         }
         if let Some(rule) = multiplicity {
             for &(end, at) in &once {
-                steps.extend(rule_index(name, &table, rule, end, &ends[at]));
+                let node = if at == 0 { a } else { b };
+                // the foreign key compares as the key that it names does, and so must the index
+                let on: Vec<String> = ends[at]
+                    .iter()
+                    .zip(&node.key)
+                    .map(|(column, key)| {
+                        let collation = match w.mapping.collation(&node.table, key) {
+                            Collation::NoCase => " COLLATE NOCASE".to_owned(),
+                            Collation::RTrim => " COLLATE RTRIM".to_owned(),
+                            Collation::Other(other) => format!(" COLLATE {}", quote(&other)),
+                            Collation::Binary | Collation::Unknown => String::new(),
+                        };
+                        format!("+{}{collation}", quote(column))
+                    })
+                    .collect();
+                steps.extend(rule_index(name, &table, rule, end, &ends[at], &on));
             }
         }
     }
@@ -2571,9 +2595,15 @@ fn create_rel(
 /// The unique index that lets an end of a relationship table appear once, and its record. The
 /// `+` makes it an index on expressions, so that SQLite names the index, and with it the rule and
 /// the end, in the error of a write that breaks it. `DROP CONSTRAINT` drops it.
-fn rule_index(ty: &str, table: &str, rule: &str, end: &str, columns: &[String]) -> [Step; 2] {
+fn rule_index(
+    ty: &str,
+    table: &str,
+    rule: &str,
+    end: &str,
+    columns: &[String],
+    on: &[String],
+) -> [Step; 2] {
     let name = format!("humemdb_{table}_{rule}_{end}");
-    let on: Vec<String> = columns.iter().map(|c| format!("+{}", quote(c))).collect();
     let sql = format!(
         "CREATE UNIQUE INDEX main.{} ON {} ({})",
         quote(&name),

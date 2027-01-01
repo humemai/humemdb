@@ -111,7 +111,7 @@ fn an_update_is_held_and_a_deleted_edge_makes_room() {
 }
 
 #[test]
-fn the_rule_is_in_the_file_for_plain_sqlite() {
+fn the_rule_is_in_the_file_for_a_connection_that_has_none_of_humemdb() {
     let path = std::env::temp_dir().join(format!("humemdb-one-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     {
@@ -190,6 +190,25 @@ fn an_import_that_ignores_conflicts_skips_an_edge_that_breaks_the_rule() {
     assert_eq!((done.rows, done.skipped), (2, 1));
     std::fs::remove_file(&file).unwrap();
     assert_eq!(edges(&db), [pair(1, 1)]);
+}
+
+#[test]
+fn ends_are_compared_as_the_key_that_they_name_compares() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE tag (name TEXT COLLATE NOCASE PRIMARY KEY);
+         CREATE NODE TABLE person(id INT64 PRIMARY KEY);
+         CREATE REL TABLE likes(FROM tag TO person, MANY_ONE);
+         INSERT INTO tag VALUES ('ada');
+         INSERT INTO person VALUES (1), (2);
+         INSERT INTO likes (src, dst) VALUES ('ada', 1);",
+    )
+    .unwrap();
+    let e = db
+        .execute("INSERT INTO likes (src, dst) VALUES ('ADA', 2)", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("humemdb_likes_MANY_ONE_src"), "{e}");
 }
 
 #[test]

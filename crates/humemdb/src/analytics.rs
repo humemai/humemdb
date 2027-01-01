@@ -1311,6 +1311,13 @@ impl Database {
         lock(&self.shared.analytics.2).works_on_copy()
     }
 
+    /// Whether a background build or catch-up runs now, or a build waits for the tidying to end.
+    pub(crate) fn copy_building_or_queued(&self) -> bool {
+        let build = lock(&self.shared.analytics.2);
+        build.works_on_copy()
+            || matches!(&*build, Build::Tidying(After { next: Some(n), .. }) if n.work.builds())
+    }
+
     /// Why the last background build or catch-up failed at the schema of now, if it did.
     pub(crate) fn build_failure(&self, position: Option<i64>) -> Option<String> {
         self.failure_now()

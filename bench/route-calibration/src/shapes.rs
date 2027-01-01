@@ -757,6 +757,8 @@ struct Answer {
     reason: String,
     rows: Vec<String>,
     cols: usize,
+    /// The memory peak at the end of the call, before the harness makes text of the rows.
+    peak_kb: u64,
 }
 
 /// One call. `forced` names the engine; without it the router chooses.
@@ -778,12 +780,14 @@ fn call(db: &Database, shape: &Shape, forced: Option<Engine>) -> R<Answer> {
         }
     };
     let ns = started.elapsed().as_nanos() as f64;
+    let peak_kb = status_kb("VmHWM");
     let engine = rows.engine();
     let values = rows.to_values();
     Ok(Answer {
         ns,
         engine,
         reason,
+        peak_kb,
         cols: values.first().map_or(0, Vec::len),
         rows: values.iter().map(|r| format!("{r:?}")).collect(),
     })
@@ -879,7 +883,8 @@ fn arm(db: &Database, shape: &Shape, forced: Option<Engine>, want: &[String]) ->
         engine,
         same,
         rss_kb,
-        peak_kb: status_kb("VmHWM"),
+        // the first call's: later ones stand on the text that the harness made of the rows before them
+        peak_kb: first.peak_kb,
     })
 }
 

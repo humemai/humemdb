@@ -67,7 +67,7 @@ def load(hosts):
                 if not stat.exists():
                     sys.exit(f"no stats.json for {f}")
                 stats.setdefault((host, kind, data), json.loads(stat.read_text(encoding="utf-8")))
-                raw[host, kind, data, r["threads"], r["query"]].append(r)
+                raw[host, kind, data, r["threads"], r["family"] + "/" + r["query"]].append(r)
     return raw, stats, extra
 
 
@@ -95,7 +95,8 @@ def cells(raw, stats, keep, reps):
             if direct:
                 lite = statistics.median(r["sqlite_ns"] for r in good)
                 ns = statistics.median(d["ns"] for d in direct)
-                refused.append((host, kind, all(d["same"] for d in direct), lite, ns))
+                part = split.part(good[0]["family"], good[0]["text"], good[0]["rows"])
+                refused.append((host, kind, part, all(d["same"] for d in direct), lite, ns))
             continue
         first = good[0]
         if F.formula(first) is None:
@@ -139,7 +140,12 @@ def fit_catchup(records):
     import numpy as np
     from scipy.optimize import lsq_linear
 
-    pts = [r for r in records if r.get("kind") == "catchup"]
+    # where the rule finds a new copy cheaper (`worth.rs`), the read rebuilds: that time is not a catch-up
+    pts = [
+        r
+        for r in records
+        if r.get("kind") == "catchup" and wait(NOW["catch"], r["rows"], r["pending"]) <= 78e6 + 450 * r["rows"]
+    ]
     if len(pts) < 3:
         return None
     a = np.array([[1.0, r["rows"], r["pending"]] for r in pts])
@@ -182,7 +188,7 @@ def outcome(c, pred_lite, pred_duck, pending, measured_catch):
     if c["x"]["formula", "f_may_end_early"]:
         # as the router: a share of DuckDB's own time, not of the wait
         first = max(pred_duck * 0.25, 100_000.0)
-        if c["lite"] <= first:
+        if c["cold_lite"] <= first:
             return False, c["lite"], best
         return True, first + duck, best
     return True, duck, best
@@ -410,12 +416,12 @@ def spread(values):
     return f"{v[len(v) // 2]:,.0f} | {v[int(len(v) * 0.9)]:,.0f} | {v[-1]:,.0f}" if v else "- | - | -"
 
 
-def verdict(groups, chosen, rules, catch):
+def verdict(groups, chosen, rules, catch, complete):
     """The adoption rule of README.md, written before any result."""
     by_name = dict(rules)
     print("\n## Adoption\n")
     held = [(n, cs) for n, cs in groups if n in ("test", "held_scale", "held_tpch") and cs]
-    ok = chosen[1] <= MAX_KB and len(held) == 3
+    ok = chosen[1] <= MAX_KB
     for name, cs in held:
         refit_lost = sum(score(cs, by_name["formula refitted"](cs), p, catch)[1] for p in PENDING)
         # the policy that validation chose, fallback and all
@@ -423,7 +429,7 @@ def verdict(groups, chosen, rules, catch):
         model_lost = sum(score(cs, model(cs), p, catch)[1] for p in PENDING)
         now, new = by_name["formula today"](cs), model(cs)
         moved = sum(
-            outcome(c, *new[i], 0, catch)[0] and not outcome(c, *now[i], 0, catch)[0]
+            any(outcome(c, *new[i], p, catch)[0] and not outcome(c, *now[i], p, catch)[0] for p in PENDING)
             for i, c in enumerate(cs)
             if c["family"] == "lookup"
         )
@@ -433,7 +439,14 @@ def verdict(groups, chosen, rules, catch):
             f"{name}: time lost {refit_lost:,.1f} ms refitted, {model_lost:,.1f} ms model, "
             f"lookups newly sent to DuckDB {moved}: {'passes' if good else 'fails'}"
         )
-    print("passes, if its inference is also within the limit below" if ok else "do not adopt the model")
+    if not complete or len(held) != 3:
+        print("\nundecided: a size, a scale factor, or a run of some statement is missing")
+    elif ok:
+        print(
+            "\nthe model passes on lost time; adopt it only after its features and its walk are timed together in Rust"
+        )
+    else:
+        print("\ndo not adopt the model")
 
 
 def main(args):
@@ -523,7 +536,7 @@ def main(args):
     ]
     lost_by_cause(
         val,
-        [(h, same, lite, duck) for h, k, same, lite, duck in refused if h == main_host and k == "shapes"],
+        [(h, same, lite, duck) for h, k, p, same, lite, duck in refused if h == main_host and p == "val"],
         formula_now,
         catch,
     )
@@ -538,10 +551,25 @@ def main(args):
             groups.append((f"test on {host}", [c for c in cs if c["host"] == host and c["part"] == "test"]))
         table("Test and what was held out (read once)", groups, rules, catch)
         if measured and infer and not smoke:
-            verdict(groups, chosen, rules, catch)
+            # every size with as many statements as every other, both scale factors, nothing short of its runs
+            sizes = [
+                sum(c["kind"] == "shapes" and c["data"] == str(n) and c["threads"] == 4 for c in here)
+                for n in (10_000, 100_000, 1_000_000, 10_000_000)
+            ]
+            complete = (
+                min(sizes) > 0
+                and max(sizes) - min(sizes) <= 0.05 * max(sizes)
+                and {"sf0.1", "sf1"} <= {c["data"] for c in here if c["kind"] == "tpch"}
+                and not counts.get("fewer than 3 runs, left out")
+            )
+            verdict(groups, chosen, rules, catch, complete)
         else:
             print("\n## Adoption\n\nNo verdict: the catch-up and the inference must both be measured.")
 
+    same = sum(outcome(c, *today(c), 0, catch)[0] == (c["first_engine"] == "duckdb") for c in val)
+    print(
+        f"\nReplay check: on {same} of {len(val)} validation statements the replay of today's rule picks the engine of the router's first read."
+    )
     print("\n## The router as it is on a repeated statement (its memory of earlier times), no change waiting\n")
     print("| part | statements | time lost, ms |\n|---|---:|---:|")
     for p, part in [("train", train), ("validation", val)] + (

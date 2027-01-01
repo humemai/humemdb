@@ -32,7 +32,7 @@ The model replaces the refitted formula only if, on each of test, the 10,000,000
 * it loses at most half as much time as the refitted formula (summed over 0, 100, and 10,000 changes waiting), and
 * it sends no lookup to DuckDB that today's rule keeps on SQLite,
 
-and it is within 64 KB and 5 microseconds. Otherwise the refitted formula is the proposal, and only if it loses less than today's on test. The marks of #616 stand whatever is adopted: a small lookup at most 10% or 1 microsecond over SQLite, the choice under 1% of a large read. A repeated statement reuses the remembered decision and pays no inference.
+and it is within 64 KB and 5 microseconds. The 5 microseconds are judged first on the walk alone (`infer`); before a change of the router, the features and the walk are timed together in Rust, since this study does not time the collection of features beyond the plan and the estimate. Otherwise the refitted formula is the proposal, and only if it loses less than today's on test. The marks of #616 stand whatever is adopted: a small lookup at most 10% or 1 microsecond over SQLite, the choice under 1% of a large read. A repeated statement reuses the remembered decision and pays no inference.
 
 ## Running
 

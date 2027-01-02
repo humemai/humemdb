@@ -1442,8 +1442,10 @@ impl Renderer {
             }
             SqlFn::TypeOf => named("typeof"),
             SqlFn::Keys => format!(
-                "CASE WHEN {0} IS NULL THEN NULL ELSE (SELECT json_group_array(key) FROM (SELECT key FROM json_each({0}) ORDER BY key)) END",
-                a(0)
+                "CASE WHEN {0} IS NULL THEN NULL ELSE (SELECT json_group_array(key) FROM (SELECT key FROM json_each({0}) WHERE key NOT IN ('{1}', '{2}') ORDER BY key)) END",
+                a(0),
+                crate::LABELS_KEY,
+                crate::TYPE_KEY
             ),
         }
     }

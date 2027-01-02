@@ -11,7 +11,8 @@ use rusqlite::types::{Assign, ValueRef};
 /// A value: SQLite's five types, the booleans, lists, and maps that Cypher adds, and dates and
 /// datetimes. Lists and maps go to SQLite as JSON text; a Cypher result column of a list, a map,
 /// a node, or a relationship comes back parsed. A node is a map of its properties with
-/// `_labels`, a relationship one with `_type`. Unstable: nodes, relationships, and paths get
+/// `_labels`, a relationship one with `_type`, which replace a property of the same name (a
+/// query reads that property as any other). Unstable: nodes, relationships, and paths get
 /// their own variants with #42.
 ///
 /// [`Value::Date`] and [`Value::DateTime`] are parameter values: `query` and `execute` bind them

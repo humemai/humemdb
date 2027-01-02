@@ -5284,16 +5284,20 @@ impl Planner<'_> {
         )
     }
 
-    /// A node as `{"_labels": [label], properties...}`, a relationship as `{"_type": type,
-    /// properties...}`, without the properties that are null, as Neo4j stores none.
+    /// A node as `{LABELS_KEY: [label], properties...}`, a relationship as `{TYPE_KEY: type,
+    /// properties...}`, without the properties that are null, as Neo4j stores none. A property
+    /// of any name is read from it as it is.
     fn entity(&self, v: VarId, lay: &Layout, rel: bool) -> SExpr {
         let (key, tag) = if rel {
-            ("_type", lay.label.clone())
+            (crate::TYPE_KEY, lay.label.clone())
         } else {
-            ("_labels", SExpr::Call(SqlFn::Json, vec![lay.label.clone()]))
+            (
+                crate::LABELS_KEY,
+                SExpr::Call(SqlFn::Json, vec![lay.label.clone()]),
+            )
         };
-        // the tag is the last member of the object, which wins over a property of the same
-        // name, as `json_set` after it did; one pass over the text instead of two (#161)
+        // the tag is the last member of the object, so that it wins over a property of the name
+        // a result shows it under; one pass over the text instead of two (#161)
         null_if_absent(
             &lay.id,
             self.properties_json_with(v, lay, false, Some((key, tag))),
@@ -6163,12 +6167,12 @@ impl Planner<'_> {
     /// properties. Null when either is null.
     fn same_entity(&mut self, q: VarId, held: &SExpr) -> Result<SExpr, Error> {
         let lay = self.layout(q)?.clone();
-        let (tag, tag_path, keys) = match &self.b.vars[q].kind {
+        let (tag, tag_key, keys) = match &self.b.vars[q].kind {
             VarKind::Node { labels } if labels.len() == 1 => {
                 let n = &self.m.nodes[labels[0]];
                 (
                     SExpr::Call(SqlFn::Json, vec![lay.label.clone()]),
-                    "$._labels",
+                    crate::LABELS_KEY,
                     n.key
                         .iter()
                         .map(|k| {
@@ -6194,7 +6198,7 @@ impl Planner<'_> {
                         .collect::<Option<Vec<String>>>(),
                     RelationshipOrigin::ForeignKey { .. } => None,
                 };
-                (lay.label.clone(), "$._type", keys)
+                (lay.label.clone(), crate::TYPE_KEY, keys)
             }
             _ => {
                 return Err(self.refuse(
@@ -6210,12 +6214,12 @@ impl Planner<'_> {
             ));
         };
         let held_tag = SExpr::Call(
-            if tag_path == "$._labels" {
+            if tag_key == crate::LABELS_KEY {
                 SqlFn::JsonSub
             } else {
                 SqlFn::JsonGet
             },
-            vec![held.clone(), SExpr::Str(tag_path.into())],
+            vec![held.clone(), SExpr::Str(key_path(tag_key))],
         );
         let mut same = eq(held_tag, tag);
         for k in keys {

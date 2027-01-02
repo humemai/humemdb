@@ -401,7 +401,12 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
             if call.yields.is_empty() && call.procedure.text != "apoc.meta.data" {
                 // `YIELD *` or no `YIELD`: every field, in the procedure's order
                 // (`apoc.meta.data` has fields that are not built: it asks for a `YIELD`)
-                call.yields = ["node", "score"]
+                let value = match call.procedure.text.as_str() {
+                    "page_rank" => "rank",
+                    "weakly_connected_components" => "group_id",
+                    _ => "score",
+                };
+                call.yields = ["node", value]
                     .map(|f| {
                         let n = Name {
                             text: f.into(),
@@ -894,9 +899,12 @@ fn updating(u: &dq::UpdatingClause) -> Refusal {
     Refusal::Feature(id, sp(span), WRITE_FIX)
 }
 
-/// The procedures that are built, by Neo4j's names: the search procedures and two of APOC.
+/// The procedures that are built: the search procedures and two of APOC, by Neo4j's names, and
+/// two graph algorithms by LadybugDB's.
 /// Every other procedure is refused.
-const PROCEDURES: [&str; 6] = [
+const PROCEDURES: [&str; 8] = [
+    "page_rank",
+    "weakly_connected_components",
     "apoc.algo.dijkstra",
     "apoc.meta.data",
     "db.index.fulltext.queryNodes",
@@ -933,7 +941,7 @@ fn call(
             "read.call",
             span,
             Some(
-                "only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships, apoc.algo.dijkstra for a minimum total cost, and apoc.meta.data for the schema are built: no other APOC or GDS procedure is; read the SQLite catalog or run the procedure's work in SQL",
+                "only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships, apoc.algo.dijkstra for a minimum total cost, apoc.meta.data for the schema, and page_rank and weakly_connected_components (as in CALL page_rank('KNOWS') YIELD node, rank) are built: no other APOC or GDS procedure is; read the SQLite catalog or run the procedure's work in SQL",
             ),
         ));
     }

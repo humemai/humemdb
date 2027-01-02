@@ -30,6 +30,7 @@ pub(crate) fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
         } => (vec![on], vec![left.as_mut(), right.as_mut()]),
         Plan::Unwind { input, list, .. } => (vec![list], vec![input.as_mut()]),
         Plan::Cheapest { input, args, .. } => (args.iter_mut().collect(), vec![input.as_mut()]),
+        Plan::Graph { input, .. } => (Vec::new(), vec![input.as_mut()]),
         Plan::Filter { input, predicate } => (vec![predicate], vec![input.as_mut()]),
         Plan::Project { input, items, .. } => (
             items.iter_mut().map(|(e, _)| e).collect(),
@@ -96,6 +97,32 @@ pub(crate) fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
             },
             Vec::new(),
         ),
+    }
+}
+
+/// Keep SQLite from flattening a `UNION ALL` of a statement that has a [`Plan::Graph`] into the
+/// statement, be it the node tables of the call or the labels of another pattern: each of its
+/// parts would then have the table function to itself, and compute the whole graph again. A
+/// `LIMIT` inside a join is what it does not flatten.
+pub(crate) fn compute_graphs_once(plan: &mut Plan) {
+    fn has_graph(p: &mut Plan) -> bool {
+        matches!(p, Plan::Graph { .. }) || parts(p).1.into_iter().any(has_graph)
+    }
+    fn limit_unions(p: &mut Plan) {
+        if let Plan::Derived { input, .. } = p
+            && matches!(**input, Plan::Union { distinct: None, .. })
+        {
+            let union = std::mem::replace(input.as_mut(), Plan::Unit);
+            **input = Plan::Limit {
+                input: Box::new(union),
+                skip: None,
+                limit: Some(SExpr::Int(-1)),
+            };
+        }
+        parts(p).1.into_iter().for_each(limit_unions);
+    }
+    if has_graph(plan) {
+        limit_unions(plan);
     }
 }
 
@@ -229,7 +256,8 @@ pub(crate) fn widest_join(plan: &mut Plan) -> usize {
             Plan::Scan { .. } => 1,
             Plan::Expand { input, .. }
             | Plan::Unwind { input, .. }
-            | Plan::Cheapest { input, .. } => width(input) + 1,
+            | Plan::Cheapest { input, .. }
+            | Plan::Graph { input, .. } => width(input) + 1,
             // a right side with conditions of its own is rendered as one derived table
             Plan::Join { left, right, .. } => {
                 width(left)

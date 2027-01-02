@@ -121,6 +121,7 @@ pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
         std::cmp::Ordering::Equal
     })?;
     humemdb_cypher::dijkstra::register(conn)?;
+    humemdb_cypher::graph::register(conn)?;
     Ok(())
 }
 

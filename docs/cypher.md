@@ -14,6 +14,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
 | Weighted paths | the lowest total cost between two matched nodes, `CALL apoc.algo.dijkstra(a, b, 'T>', 'weight') YIELD weight` ([how](#minimum-total-cost)) |
+| Graph algorithms | `CALL page_rank('T') YIELD node, rank` and `CALL weakly_connected_components('T') YIELD node, group_id` ([how](#pagerank-and-connected-components)) |
 | Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
 | Schema | labels, relationship types, and properties from the mapping, `CALL apoc.meta.data() YIELD ...` ([how](#the-schema-with-apocmetadata)) |
 | Values | a column of numbers that holds text gives Neo4j's answer for orderings, `ORDER BY`, `min`, `max`, `sum`, and `avg` ([the table](mapping.md#a-column-of-numbers-that-holds-text)); a list or a datetime passed as text is refused with the form to write instead ([a list column](mapping.md#a-list-column), [dates](dates.md)) |
@@ -510,6 +511,54 @@ print(result.data())
 - **Indexes.** Each step looks up the relationships by the column that refers to the node it leaves, so give that column an index (both columns for `'road'`); the key of `road` above serves `'road>'`. The check of the weights reads each listed table once for each statement, or three index lookups with an index on the weight.
 
 The relationships are those that `shortestPath()` can follow: the whole key of both node tables under a reference the database enforces.
+
+## PageRank and connected components
+
+From 0.14.0. `CALL page_rank(types) YIELD node, rank` scores each node by the relationships that point to it, and `CALL weakly_connected_components(types) YIELD node, group_id` numbers the groups of nodes that relationships connect. The names and the columns are LadybugDB's. Where LadybugDB takes the name of a projected graph, HumemDB takes the relationship types, and reads the tables each time, so there is nothing to project and nothing stored.
+
+```python
+notes = humemdb.connect(":memory:")
+notes.cypher("CREATE NODE TABLE note(title STRING, PRIMARY KEY (title))")
+notes.cypher("CREATE REL TABLE cites(FROM note TO note)")
+notes.cypher("UNWIND ['apples', 'bread', 'cider', 'dough', 'eggs'] AS t CREATE (:note {title: t})")
+notes.cypher(
+    """
+    UNWIND [['bread', 'apples'], ['cider', 'apples'], ['dough', 'bread']] AS pair
+    MATCH (a:note {title: pair[0]}), (b:note {title: pair[1]})
+    CREATE (a)-[:cites]->(b)
+    """
+)
+top = notes.cypher(
+    """
+    CALL page_rank('cites') YIELD node, rank
+    RETURN node.title AS title, rank
+    ORDER BY rank DESC, title LIMIT 3
+    """
+)
+print([(row["title"], round(row["rank"], 3)) for row in top.data()])
+groups = notes.cypher(
+    """
+    CALL weakly_connected_components('cites') YIELD node, group_id
+    RETURN group_id, collect(node.title) AS titles
+    ORDER BY group_id
+    """
+)
+print(groups.data())
+```
+
+```text
+[('apples', 0.414), ('bread', 0.224), ('cider', 0.121)]
+[{'group_id': 0, 'titles': ['apples', 'bread', 'cider', 'dough']}, {'group_id': 1, 'titles': ['eggs']}]
+```
+
+- **Arguments.** One string literal with the relationship types, several joined by `|`, as in `'cites|mentions'`. Each relationship counts from its start to its end; `weakly_connected_components` ignores which way it points. A type that does not exist, a direction (`'cites>'`), and any option such as `dampingFactor` are refused.
+- **Nodes.** Every node of every label at an end of a listed type, also one with no relationship. A relationship type that joins several pairs of labels brings them all.
+- **`rank`.** PageRank with a damping factor of 0.85, until the scores change by less than 1e-10 in total. The scores add up to 1, a node that points nowhere gives its score to every node in equal parts, and each of several relationships between two nodes counts. These are the values of networkx's `pagerank`. Neo4j's and LadybugDB's stop after 20 rounds by default, and Neo4j's scores do not add up to 1, so expect other numbers there.
+- **`group_id`.** An integer from 0, numbered in the order of the first node of each group, by label and then key. It can change when nodes or relationships change.
+- **With the rest of the statement.** A call on its own needs no `YIELD`: it gives `node` and `rank` or `group_id`. `node` is a node like any other: `WHERE` after `YIELD`, a later `MATCH`, and `SET node.score = rank` work. A `WHERE` filters the rows and not the graph that is scored. After a `MATCH`, every row of it is paired with every node.
+- **How it runs.** On SQLite, never on DuckDB, over the open transaction's view. The whole graph is read into memory for each call, and a time limit or an interrupt stops it. A row limit cuts the result and not the work. It has been tried on 1,000,000 nodes and about 10,000,000 relationships (two node labels, integer keys), where the process that loaded and ranked them peaked at about 420 MB.
+
+The relationships are those that `shortestPath()` can follow: the whole key of both node tables under a reference the database enforces. A row that refers to a node that does not exist is left out. A node with NULL in its key, which SQLite allows in a key that is not an `INTEGER PRIMARY KEY`, fails the call, and so does a node table whose key has a vector index.
 
 ## Paths without an upper bound
 
@@ -1057,7 +1106,7 @@ Not supported today:
 - A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`; `datetime({epochMillis: n})` and `datetime({epochSeconds: n})` are [built](dates.md#a-datetime-from-a-number-since-1970)), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values
-- `CALL` of any procedure other than the two search procedures below, [`apoc.algo.dijkstra`](#minimum-total-cost), and [`apoc.meta.data`](#the-schema-with-apocmetadata), and every other APOC or GDS procedure
+- `CALL` of any procedure other than the two search procedures below, [`apoc.algo.dijkstra`](#minimum-total-cost), [`apoc.meta.data`](#the-schema-with-apocmetadata), and [`page_rank` and `weakly_connected_components`](#pagerank-and-connected-components), and every other APOC or GDS procedure
 - `SHOW INDEXES` and `SHOW CONSTRAINTS`
 
 A statement that is wrong, and not only unsupported, raises `ProgrammingError`, for example a syntax error or a missing parameter. A relationship needs a dash on both sides, as in Neo4j: `(a)>(b)`, `(a)->(b)`, `(a)-(b)` and `(a)-[r]>(b)` are syntax errors that name the place of the missing dash (#679).

@@ -1391,6 +1391,9 @@ impl<'a> Typer<'a> {
                 Clause::MetaData(d) => {
                     sources.extend(d.yields.iter().map(|(v, _)| (*v, Source::Schema)));
                 }
+                Clause::Graph(g) => {
+                    sources.insert(g.value, Source::Schema);
+                }
                 Clause::Project(p) => {
                     for it in &p.items {
                         sources.insert(it.var, Source::Value(&it.expr));
@@ -2425,6 +2428,9 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             Clause::Search(s) => out.extend([s.node, s.score]),
             Clause::Dijkstra(d) => {
                 out.insert(d.weight);
+            }
+            Clause::Graph(g) => {
+                out.insert(g.value);
             }
             Clause::MetaData(d) => out.extend(d.yields.iter().map(|(v, _)| *v)),
             Clause::Project(p) => out.extend(p.items.iter().map(|i| i.var)),

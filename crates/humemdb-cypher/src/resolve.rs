@@ -21,6 +21,8 @@ pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
 
 mod dijkstra;
 pub use dijkstra::Dijkstra;
+mod graph;
+pub use graph::{Algorithm, Graph};
 mod meta_data;
 pub use meta_data::MetaData;
 pub(crate) use meta_data::config_check;
@@ -267,6 +269,9 @@ pub enum Clause {
     Search(Search),
     /// `CALL apoc.algo.dijkstra`: see [`Dijkstra`].
     Dijkstra(Dijkstra),
+    /// `CALL page_rank` or `CALL weakly_connected_components`, after the `MATCH` of its nodes:
+    /// see [`Graph`].
+    Graph(Graph),
     /// `CALL apoc.meta.data`: see [`MetaData`].
     MetaData(MetaData),
     /// One `CREATE` clause: its new nodes and relationships, each in the order written.
@@ -3951,7 +3956,14 @@ impl Resolver<'_> {
                     self.scope.insert(u.variable.text.clone(), var);
                     Clause::Unwind { list, var }
                 }
-                ast::Clause::Call(c) => self.call_clause(c)?,
+                ast::Clause::Call(c) => match Algorithm::of(&c.procedure.text) {
+                    Some(algorithm) => {
+                        let [matched, computed] = self.graph_clauses(algorithm, c)?;
+                        clauses.push(matched);
+                        computed
+                    }
+                    None => self.call_clause(c)?,
+                },
                 ast::Clause::Create(c) => self.create_clause(c)?,
                 ast::Clause::Merge(c) => self.merge_clause(c)?,
                 ast::Clause::Set(c) => self.set_clause(c)?,
@@ -6850,6 +6862,7 @@ fn clause_uses(c: &Clause, v: VarId, uses: fn(&Expr, VarId) -> bool) -> bool {
                     .any(m)
         }
         Clause::Dijkstra(d) => d.start == v || d.end == v || d.filter.as_ref().is_some_and(m),
+        Clause::Graph(g) => g.node == v || g.filter.as_ref().is_some_and(m),
         Clause::MetaData(d) => d.filter.as_ref().is_some_and(m),
         Clause::Delete { targets, .. } => targets.iter().any(|t| t.var == v),
         Clause::Create {

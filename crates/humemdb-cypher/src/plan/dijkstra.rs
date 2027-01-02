@@ -76,7 +76,7 @@ impl Planner<'_> {
 
     /// The node `v` of the row as a state of the search: the number of its node table, and the
     /// columns of its key, `width` of them.
-    fn state(&self, v: crate::resolve::VarId, width: usize) -> Vec<SExpr> {
+    pub(super) fn state(&self, v: crate::resolve::VarId, width: usize) -> Vec<SExpr> {
         let labels = self.labels(v).to_vec();
         let (table, mut keys) = match labels[..] {
             [] => (SExpr::Null, Vec::new()),

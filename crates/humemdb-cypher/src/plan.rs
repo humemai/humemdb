@@ -27,6 +27,8 @@ use crate::{Error, VectorType};
 
 mod dijkstra;
 pub use dijkstra::Neighbours;
+mod graph;
+pub use graph::Tables;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
@@ -125,6 +127,13 @@ pub enum Plan {
         args: Vec<SExpr>,
         alias: String,
     },
+    /// `input` joined to the table function of [`crate::graph`] as `alias`, with the columns
+    /// `state` and `value`, for every node of `tables` (`CALL page_rank`, #1369).
+    Graph {
+        input: Box<Plan>,
+        tables: Box<Tables>,
+        alias: String,
+    },
     /// The paths of a variable-length pattern without an upper bound (#939), as a table with the
     /// columns `s1..sN` (the key of the node a path starts at), `k1..kN` (the key of the node it
     /// ends at), `d` (its length), and `u` (the relationships it holds).
@@ -207,6 +216,7 @@ pub fn may_scan(plan: &Plan) -> bool {
             | Plan::Search { .. }
             | Plan::Reach { .. }
             | Plan::Cheapest { .. }
+            | Plan::Graph { .. }
             | Plan::Walk { .. } => s.other = true,
         }
     }
@@ -439,6 +449,8 @@ pub enum SqlFn {
     Abs,
     Coalesce,
     Length,
+    /// The state of a node, `humemdb_state(t, k1, .., kN)` ([`crate::dijkstra::STATE`]).
+    State,
     /// The JSON type of the value at a path: `true`, `integer`, `real`, `text`, `array`, ...
     JsonType,
     /// A value as Cypher's text, a float in Java's form (`functions::TEXT`).
@@ -1396,6 +1408,7 @@ pub(crate) fn plan_write(
     };
     p.prune(&mut read)?;
     p.restrict_later(&mut read);
+    crate::prune::compute_graphs_once(&mut read);
     let reading_binds = p.binds_of(&mut read);
     let returning = match returning {
         None => None,
@@ -2339,6 +2352,8 @@ impl Planner<'_> {
                 ));
             }
             self.restrict_later(&mut plan);
+            // after the seeding, which has to see a union to restrict its parts
+            crate::prune::compute_graphs_once(&mut plan);
             return Ok(plan);
         };
         self.union_dedup = !all;
@@ -2367,6 +2382,7 @@ impl Planner<'_> {
         let distinct = (!all).then(|| self.union_types.iter().map(|t| *t == Type::Json).collect());
         let mut plan = Plan::Union { inputs, distinct };
         self.restrict_later(&mut plan);
+        crate::prune::compute_graphs_once(&mut plan);
         Ok(plan)
     }
 
@@ -2415,6 +2431,7 @@ impl Planner<'_> {
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
                 Clause::Dijkstra(d) => self.dijkstra(rel, d)?,
+                Clause::Graph(g) => self.graph(rel, g)?,
                 Clause::MetaData(d) => self.meta_data(rel, d)?,
                 Clause::Subquery {
                     clauses,

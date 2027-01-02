@@ -1364,7 +1364,7 @@ SIFT has no number below 0, so its bits only say which numbers are 0: do not use
 
 ### sq8, sq4, and sq2 vectors
 
-From 0.14.0. A column of these types stores floats in 8, 4, or 2 bits each (scalar quantization), in about a quarter, an eighth, or a sixteenth of the bytes of float32. Each vector has a range of its own, and a number is stored as the nearest of 256, 16, or 4 steps from one end to the other. The range of `sq8vec` runs from the smallest to the largest number of the vector. For `sq4vec` and `sq2vec` it is chosen to lower the squared error of the vector, as in optimized scalar quantization, so a few numbers that stand out can be cut off at its ends. The original floats are gone, so no search can rescore with them and recall against them cannot be measured later. float32 stays the default, and nothing is converted unless you say so: the column refuses anything but a vector of its own type.
+From 0.14.0. A column of these types stores floats in 8, 4, or 2 bits each (scalar quantization), in about a quarter, an eighth, or a sixteenth of the bytes of float32. Each vector has a range of its own, and a number is stored as the nearest of 256, 16, or 4 steps from one end to the other. The range of `sq8vec` runs from the smallest to the largest number of the vector. For `sq4vec` and `sq2vec` it is chosen to lower the squared error of the vector, as in optimized scalar quantization, so a few numbers that stand out can be cut off at its ends. `sq2vec` starts that search from the range that leaves out the smallest and the largest 2% of the numbers of the vector, not from the whole range. The original floats are gone, so no search can rescore with them and recall against them cannot be measured later. float32 stays the default, and nothing is converted unless you say so: the column refuses anything but a vector of its own type.
 
 | Column | Made with | Index `type` | Bytes of a vector of `N` numbers | `N` |
 |---|---|---|---|---|
@@ -1393,7 +1393,7 @@ codes.close()
 - **1 bit** is [`bitvec`](#int8-uint8-and-bit-vectors): `vector_bit` takes 0 and 1, which you choose, and [`binary_quantize`](#bits-of-a-float-vector) makes them from floats.
 - **Older versions** cannot write such a column or read such an index.
 
-**Recall over such a column is the ceiling.** An index over it is built from the rounded numbers, and no setting of the index or of a search brings back what the column lost. On some data 2 bits loses almost all recall and 4 bits much of it (the Cohere columns below): use `sq8vec` or [`halfvec`](#half-size-vectors-float16) there.
+**Recall over such a column is the ceiling.** An index over it is built from the rounded numbers, and no setting of the index or of a search brings back what the column lost. On some data 2 and 4 bits lose much of the recall (the Cohere columns below): use `sq8vec` or [`halfvec`](#half-size-vectors-float16) there.
 
 Check on your own data while you still have the floats. This compares the 10 nearest rows by the float32 column `v` with the 10 nearest by what `sq4vec` would store of it. It rounds every row for every query, so a few hundred queries are enough:
 
@@ -1425,9 +1425,9 @@ Measured on 100,000 vectors of two real sets, recall@10 of 1,000 queries by cosi
 | `halfvec` (float16) | 411 MB | 633 MB | 1.000 | 0.991 | 205 MB | 304 MB | 1.000 | 0.988 |
 | `sq8vec` | 205 MB | 427 MB | 0.997 | 0.988 | 82 MB | 181 MB | 0.973 | 0.965 |
 | `sq4vec` | 82 MB | 304 MB | 0.959 | 0.952 | 41 MB | 140 MB | 0.706 | 0.701 |
-| `sq2vec` | 41 MB | 263 MB | 0.889 | 0.885 | 22 MB | 120 MB | 0.007 | 0.021 |
+| `sq2vec` | 41 MB | 263 MB | 0.889 | 0.884 | 22 MB | 120 MB | 0.631 | 0.627 |
 
-**Measure on your own data before you drop the floats.** How much is lost depends on the model. These Cohere vectors have a few numbers about twenty times as large as the usual one: a search of every row finds 0.706 of the right rows with `sq4vec` and 0.007 with `sq2vec`.
+**Measure on your own data before you drop the floats.** How much is lost depends on the model. These Cohere vectors have a few numbers about twenty times as large as the usual one: a search of every row finds 0.706 of the right rows with `sq4vec` and 0.631 with `sq2vec`.
 
 ### 16 bits
 

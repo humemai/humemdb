@@ -14,6 +14,7 @@
 //! `round((x - low) / (high - low) * (2^w - 1))`. `low` and `high` read back exactly, so that what is read back is stored as the
 //! same bytes. In `sq8` they are the smallest and the largest number of the vector. In `sq4` and `sq2` they are chosen for each
 //! vector to lower the squared error, as in optimized scalar quantization: a number outside the range takes the code of the end.
+//! The search of `sq2` does not start from the smallest and the largest number (see `fitted`).
 //!
 //! The tail makes the length odd: one byte where the numbers take an even count of bytes, else a zero byte and one byte. The last
 //! byte is 6 or 7 for `int8`, 8 or 9 for `uint8`, 10 or 11 for `bit`, 12 or 13 for `sq8`, 14 or 15 for `sq4`, and 16 or 17 for `sq2`
@@ -588,8 +589,14 @@ struct Fitted {
 const FEW: usize = 64;
 
 /// A range for `v`, whose ends are `min` and `max` and differ, with codes up to `top` that may have less squared error than
-/// those of the whole range: from the whole range and from a narrower one, round each number to a code, then fit the range to
-/// the codes by least squares, and again. `None` where nothing is found to be better than the whole range.
+/// those of the whole range: from a start, round each number to a code, then fit the range to the codes by least squares, and
+/// again. `None` where nothing is found to be better than the whole range.
+///
+/// A narrower start leaves out a share of the numbers at each end. `sq4` searches from the whole range and from the range
+/// without 1% at each end. `sq2` searches only from the range without 2% at each end, and takes the whole range only as the
+/// error to beat (and as the start where 2% of the numbers is less than half a number, up to 25 of them). The least squared
+/// error alone is a poor guide there: where a few dimensions are large in every vector of a model, the search from the whole
+/// range can put the high end at another height in each vector, and that height then decides the ranking (#1405).
 ///
 /// Where there are more than [`FEW`] numbers, the rounds look at a histogram of them, so that a round costs one look-up for
 /// each code: a bin takes one code as a whole.
@@ -599,7 +606,8 @@ fn fitted(v: &[f32], min: f32, max: f32, top: u32) -> Option<Fitted> {
     let n = v.len() as f64;
     let last = v.len() - 1;
     // the count of numbers that the narrower range leaves out at each end
-    let narrow = (last as f64 * 0.01).round() as usize;
+    let share = if top == 3 { 0.02 } else { 0.01 };
+    let narrow = (last as f64 * share).round() as usize;
     // the search is over the numbers moved to 0..=1
     let moved = |x: &f32| (f64::from(*x) - min) / width;
     let found = if v.len() <= FEW {
@@ -683,7 +691,8 @@ fn fitted(v: &[f32], min: f32, max: f32, top: u32) -> Option<Fitted> {
     })
 }
 
-/// The rounds of [`fitted`], over `n` numbers in 0..=1 that add up to `sum`, from the whole range and from `narrower`. `sums`
+/// The rounds of [`fitted`], over `n` numbers in 0..=1 that add up to `sum`, from the whole range and from `narrower`, and of
+/// 2 bits from `narrower` alone where there is one. `sums`
 /// gives, for the codes of the steps from `low` to `high`, the squared error and the sums of the codes, of their squares, and
 /// of their products with the numbers, and by how much the error can be over the true one. Returns the best range found, its
 /// error, and the least error that the whole range can have.
@@ -695,9 +704,15 @@ fn search(
     sums: impl Fn(f64, f64) -> ([f64; 4], f64),
 ) -> ((f64, f64), f64, f64) {
     let (mut least, mut best) = (f64::INFINITY, (0.0, 1.0));
-    // the least error that the whole range, the first start, can have
+    // the least error that the whole range can have
     let mut whole = None;
-    for (mut low, mut high) in [Some((0.0, 1.0)), narrower].into_iter().flatten() {
+    let from_whole = top != 3 || narrower.is_none();
+    if !from_whole {
+        let ([error, ..], over) = sums(0.0, 1.0);
+        (least, whole) = (error, Some(error - over));
+    }
+    let starts = [from_whole.then_some((0.0, 1.0)), narrower];
+    for (mut low, mut high) in starts.into_iter().flatten() {
         let mut previous = f64::INFINITY;
         for _ in 0..6 {
             let ([error, codes, code_squares, products], over) = sums(low, high);
@@ -1060,6 +1075,17 @@ mod tests {
                 );
             }
             assert_eq!(t.encode(&back).unwrap(), blob, "{t:?}");
+        }
+        // of 2 bits, a few numbers that are large in every vector of a model are cut off at much the same height in each, and
+        // not kept in some vectors and cut in others (#1405)
+        for _ in 0..200 {
+            let mut v: Vec<f32> = (0..768)
+                .map(|_| (next() + next() + next() + next() - 2.0) * 0.5)
+                .collect();
+            [v[5], v[100], v[700]] = [5.1, 4.4, 4.2];
+            let back = decode(&Sq2.encode(&v).unwrap()).unwrap();
+            let high = back.iter().copied().fold(f32::MIN, f32::max);
+            assert!(high < 1.5, "{high}");
         }
         // many numbers just by the middle between two codes, which the histogram of the search may put on the wrong side: what
         // is chosen still loses no more than the whole range

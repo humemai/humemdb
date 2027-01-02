@@ -236,6 +236,9 @@ for line in p.stderr.splitlines():
     elif cur and line.startswith(("DIAG ", "PLAN ")):
         diag.setdefault(cur, {})[line[:4]] = line[5:]
 print("indexes", len(idx), "errors", [o["error"][:200] for o in res if "error" in o][:3])
+failed = [o["error"][:200] for o in res if "error" in o]
+if failed:
+    sys.exit(f"{len(failed)} setup errors, so the reads would see part of the graph: {failed[:3]}")
 out = []
 for o in res:
     if o.get("id"):

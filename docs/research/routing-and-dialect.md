@@ -148,7 +148,7 @@ Rule candidates that the model-written set needs, by how often it is refused the
 
 | refused | model set (of 167) | generated | plain DuckDB, same rows | rewrite, identical | safe if |
 |---|---:|---:|---:|---:|---|
-| `group_concat` | 40 | 590 | 557 | 557/590 | the text is `string_agg` with a total `ORDER BY` inside it (the subquery's order does not carry over by itself), and the column is TEXT or INTEGER: every mismatch was a REAL, which DuckDB prints another way. A `group_concat` with no order matched here too, on small data, which says nothing about large data |
+| `group_concat` | 40 | 590 | 557 | 557/590 | the text is `string_agg` with a total `ORDER BY` inside it (the subquery's order does not carry over by itself), the column is TEXT or INTEGER, and the separator is a written text: every mismatch was a REAL, which DuckDB prints another way. A `group_concat` with no order matched here too, on small data, which says nothing about large data |
 | `date`, `julianday` difference, `strftime` of an epoch | 35 | 176 | 24 | 172/172 | every stored text is a valid date or NULL (check at run time, give up otherwise, as `strftime` does now); the epoch is in range. Rewrites use `substr`, `date_diff`, `make_timestamp`. Not covered: date modifiers such as `'+1 month'` and time zone offsets, which need their own rules |
 | `SUM` of a condition, `SUM(CASE ... THEN 1)` | 30 | 420 | 420 | 420/420 | it is written as `count(*) FILTER (WHERE c)`. It was tested only inside `coalesce(..., 0)`: a bare `SUM` is NULL where `count` is 0, so the rule has to keep that. No overflow is possible |
 | moving frame: `count`, `min`, `max` | 20 | 107 | 32 | 85/107 | the order is total (or the tie check runs); `min`/`max` of REAL wait for the signed-zero fix |
@@ -177,7 +177,7 @@ JSON:
 
 | refused | model set (of 167) | generated | plain DuckDB, same rows | rewrite, identical | safe if |
 |---|---:|---:|---:|---:|---|
-| `json_extract` or `->>` compared with a written text | 20 lookups | 6 | 3 | 6/6 | the rewrite also checks `json_type` is a string |
+| `json_extract` or `->>` compared with a written text | 20 lookups | 6 | 3 | 6/6 | for `json_extract` the rewrite also checks `json_type` is a string; `->>` also matches an array or object by its text, which was not tested |
 | `json_array_length` | 0 | 48 | 48 | 48/48 | every document is valid JSON (SQLite raises otherwise) |
 | `json_extract` grouped, summed, or counted | 0 | 192 | 12 | 24/192 | a reader of our own, or a typed copy column: one field holds integers, REALs, texts, and booleans, and DuckDB returns text or JSON |
 | `json_each`, `json_type` | 20 lookups (`json_each`) | 23 | 0 | 0/23 | a reader of our own: both gave other rows |

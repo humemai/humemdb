@@ -22,7 +22,7 @@ Then run from an empty folder, since every script writes its files where it is s
 ```bash
 S=<repository>/bench/route-coverage
 for c in sql.py order.py lift.py snb.py "snb.py --bi" lanes.py minimal.py tables.py wide.py cywide.py wide_tables.py; do
-    uv run --no-project --with duckdb==2.0.1 python $S/$c
+    uv run --no-project --with duckdb==2.0.1 python $S/$c || break
 done
 ```
 

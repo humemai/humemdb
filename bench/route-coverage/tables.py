@@ -60,6 +60,8 @@ date = [r for r in bim if "copy=checks" in r["diag"]]
 union = [r for r in bim if "copy=checks" not in r["diag"] and "Union" in r["plan"]]
 assert len(date) + len(union) == len(bim) and all("Union" in r["plan"] for r in date)
 assert all("key_seeded=true" in r["diag"] for r in ic)
+broken = [r["id"] for rs in (ic, bim, g, doc, bs, ics) for r in rs if r["err"]]
+assert not broken, f"these reads failed and are no refusals: {broken}"
 agg = [r for r in doc if r["id"] in ("D12", "D14", "D16", "D17", "D18", "D19")]
 pct = lambda a: f"{100 * a / n:.1f}%"
 top = 103

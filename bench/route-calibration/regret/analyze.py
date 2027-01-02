@@ -93,7 +93,7 @@ def list_key(folder):
 
 
 def missing(raw, expected, host):
-    """What the verdict needs and does not have: a statement list, or a run of a listed statement."""
+    """What the verdict needs and does not have: a statement list, or a run without an error of a listed statement."""
     needed = [("shapes", str(n), 4) for n in (10_000, 100_000, 1_000_000, 10_000_000)]
     needed += [("shapes", str(n), 1) for n in (100_000, 1_000_000)]
     needed += [("tpch", sf, 4) for sf in ("sf0.1", "sf1")]
@@ -103,7 +103,10 @@ def missing(raw, expected, host):
         if not ids:
             out.append(f"{kind} {data}: no statement list")
             continue
-        short = sum(not {1, 2, 3} <= {r.get("rep") for r in raw.get((host, kind, data, threads, i), [])} for i in ids)
+        short = sum(
+            not {1, 2, 3} <= {r.get("rep") for r in raw.get((host, kind, data, threads, i), []) if "error" not in r}
+            for i in ids
+        )
         if short:
             out.append(f"{kind} {data} on {threads} threads: {short} of {len(ids)} statements lack a run")
     return out

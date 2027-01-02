@@ -1,4 +1,4 @@
-//! Indexes of 1 and 2 bits, whose codes need a quantizer that is trained on rows and saved with them: it is there with its codes
+//! Indexes of 1, 2, and 4 bits, whose codes need a quantizer that is trained on rows and saved with them: it is there with its codes
 //! or not at all, and it is made anew where the rows move away from it.
 
 // not every helper of the shared module is used here
@@ -115,9 +115,9 @@ fn recall(c: &Connection, metric: Metric, mut q: impl FnMut() -> Vec<f32>) -> f6
 }
 
 #[test]
-fn codes_of_one_and_two_bits_find_the_nearest_rows() {
+fn codes_of_one_two_and_four_bits_find_the_nearest_rows() {
     for metric in [Metric::Cosine, Metric::L2] {
-        for bits in [1, 2] {
+        for bits in [1, 2, 4] {
             let dir = Dir::new(&format!("sph-{metric:?}-{bits}"));
             let (c, mut r) = filled(&dir, metric, bits, 2_000);
             let (quantizer, codes) = saved(&c);
@@ -182,7 +182,7 @@ fn no_quantizer_below_the_rows_that_start_a_graph() {
 #[test]
 fn rows_that_move_away_train_the_quantizer_anew() {
     for metric in [Metric::Cosine, Metric::L2] {
-        for bits in [1, 2] {
+        for bits in [1, 2, 4] {
             let dir = Dir::new(&format!("drift-{metric:?}-{bits}"));
             let (c, mut r) = filled(&dir, metric, bits, 600);
             let other = open(&dir.db());
@@ -354,7 +354,7 @@ fn vectors_too_long_for_a_code_are_refused_when_the_index_is_made() {
 #[test]
 fn few_dimensions() {
     for dim in [1, 2, 3, 7, 9] {
-        for bits in [1, 2] {
+        for bits in [1, 2, 4] {
             let dir = Dir::new(&format!("sph-dim-{dim}-{bits}"));
             let c = open(&dir.db());
             let mut r = Rng(9);
@@ -395,7 +395,7 @@ fn drift_is_seen_where_every_other_slot_is_empty() {
 /// A query farther out than a code can hold is compared with every row, and finds the nearest.
 #[test]
 fn a_query_that_no_code_can_hold_compares_every_row() {
-    for bits in [1, 2] {
+    for bits in [1, 2, 4] {
         let dir = Dir::new(&format!("sph-far-query-{bits}"));
         let (c, mut r) = filled(&dir, Metric::L2, bits, 600);
         let q = vector(&mut r, 1_000.0);

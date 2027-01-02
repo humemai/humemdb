@@ -62,7 +62,7 @@ const PREFIX: &str = "humemdb_vector_";
 /// The format of an index of codes that are not [trained](CodeBits::trained). Formats 2 to 5, of 0.12.0 and before, have a node
 /// for each row.
 const FORMAT: i64 = 6;
-/// The format of an index of trained codes: 1 and 2 bits, which format 6 coded as MinMax codes.
+/// The format of an index of trained codes: 1, 2, and 4 bits, which format 6 coded as MinMax codes.
 const TRAINED_FORMAT: i64 = 7;
 
 /// The one format of an index of codes of `bits` that this version reads and writes.

@@ -1518,8 +1518,8 @@ fn code_width_is_per_index_and_survives_reopen() {
             assert_eq!(min, max);
             // a spherical code has 6 bytes of corrections beside its numbers, a MinMax code 20 of its range
             let beside = match bits {
-                1 | 2 => 6,
-                4 | 8 => 20,
+                1 | 2 | 4 => 6,
+                8 => 20,
                 _ => 0,
             };
             assert_eq!(min, beside + DIM as i64 * i64::from(bits) / 8);

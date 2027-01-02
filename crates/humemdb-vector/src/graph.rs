@@ -89,8 +89,8 @@ pub(crate) fn prepare(mut v: Vec<f32>, cosine: bool) -> Vec<f32> {
     v
 }
 
-/// What the graph walks for each vector, of the width that `quantization_bits` names: at 1 and 2 bits for each number a
-/// spherical code, whose quantizer is trained on rows of the index, at 4 and 8 a MinMax code, which also holds its own range and
+/// What the graph walks for each vector, of the width that `quantization_bits` names: at 1, 2, and 4 bits for each number a
+/// spherical code, whose quantizer is trained on rows of the index, at 8 a MinMax code, which also holds its own range and
 /// compensation terms, and at 16 and 32 the numbers themselves, as float16 or float32. The original vectors still determine the
 /// reported distances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,13 +119,12 @@ impl CodeBits {
 
     /// Whether the codes need a quantizer that is trained on rows.
     pub(crate) fn trained(self) -> bool {
-        matches!(self, Self::One | Self::Two)
+        matches!(self, Self::One | Self::Two | Self::Four)
     }
 
     pub(crate) fn code_bytes(self, dim: usize) -> usize {
         match self {
-            Self::One | Self::Two => spherical::code_bytes(self as usize, dim),
-            Self::Four => Data::<4>::canonical_bytes(dim),
+            Self::One | Self::Two | Self::Four => spherical::code_bytes(self as usize, dim),
             Self::Eight => Data::<8>::canonical_bytes(dim),
             Self::Half => dim * size_of::<f16>(),
             Self::Full => dim * size_of::<f32>(),
@@ -316,12 +315,11 @@ impl Coder {
             v
         };
         match self.bits {
-            CodeBits::One | CodeBits::Two => {
+            CodeBits::One | CodeBits::Two | CodeBits::Four => {
                 let mut code = vec![0; self.bits.code_bytes(self.dim)];
                 self.spherical()?.encode(&mut code, &self.bounded(v))?;
                 Ok(code.into())
             }
-            CodeBits::Four => self.compress::<4>(&self.moved(v)),
             CodeBits::Eight => self.compress::<8>(&self.moved(v)),
             // the code is the vector rounded to float16. No row holds a number beyond its range, which the write refuses, and a
             // query that does is not walked. The start point, which is moved off the rows by a little, is kept within it
@@ -384,8 +382,9 @@ impl Coder {
             }};
         }
         let (product, x, y) = match self.bits {
-            CodeBits::One | CodeBits::Two => return self.spherical.as_ref()?.between(x, y),
-            CodeBits::Four => product!(4),
+            CodeBits::One | CodeBits::Two | CodeBits::Four => {
+                return self.spherical.as_ref()?.between(x, y);
+            }
             CodeBits::Eight => product!(8),
             CodeBits::Half | CodeBits::Full => return None,
         };
@@ -1569,7 +1568,7 @@ mod tests {
     fn the_distance_of_two_codes_is_the_one_of_the_library() {
         use diskann_quantization::minmax::MinMaxL2Squared;
         use diskann_vector::PureDistanceFunction;
-        for bits in [CodeBits::Four, CodeBits::Eight] {
+        for bits in [CodeBits::Eight] {
             for dim in [1, 7, 31, 32, 33, 384, 1536] {
                 let coder = Coder::new(dim, false, vec![0.0; dim], 1.0, bits).unwrap();
                 let codes: Vec<_> = (0..20)
@@ -1590,7 +1589,6 @@ mod tests {
                             }};
                         }
                         let library: distances::Result<f32> = match bits {
-                            CodeBits::Four => evaluate!(4),
                             CodeBits::Eight => evaluate!(8),
                             _ => unreachable!("no MinMax code"),
                         };

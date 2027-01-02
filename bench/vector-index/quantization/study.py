@@ -292,8 +292,8 @@ def run(a, base, queries, truth, cutoff):
     count, shortest, longest = db.execute(
         "SELECT count(*),min(length(code)),max(length(code)) FROM humemdb_vector_ix_code"
     ).fetchone()
-    # a MinMax code (4 and 8 bits) also holds its range and compensation terms, a spherical code (1 and 2) its corrections
-    expected = (dim * bits + 7) // 8 + (6 if bits <= 2 else 20 if bits <= 8 else 0)
+    # a MinMax code (8 bits) also holds its range and compensation terms, a spherical code (1, 2, and 4) its corrections
+    expected = (dim * bits + 7) // 8 + (6 if bits <= 4 else 20 if bits <= 8 else 0)
     # identical vectors share one code (Cohere's first 100,000 rows hold 9 repeats); one more code is the start point
     distinct = db.execute("SELECT count(*) FROM (SELECT DISTINCT v FROM d)").fetchone()[0]
     check(count == distinct + 1, f"{count} codes for {distinct} distinct vectors")

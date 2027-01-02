@@ -1,4 +1,4 @@
-//! DiskANN3's spherical codes, which a [`Coder`](crate::graph::Coder) of 1 or 2 bits makes: a code keeps the direction of a row
+//! DiskANN3's spherical codes, which a [`Coder`](crate::graph::Coder) of 1, 2, or 4 bits makes: a code keeps the direction of a row
 //! from the mean of the rows that the quantizer was trained on, turned so that every dimension says about as much, and its
 //! distance from that mean beside it. What is coded is a row as the coder moves and scales it, and codes are compared by squared
 //! l2 for both metrics.
@@ -105,6 +105,7 @@ impl Spherical {
         let quantizer = match bits {
             1 => quantizer.as_quantizer::<1>(),
             2 => quantizer.as_quantizer::<2>(),
+            4 => quantizer.as_quantizer::<4>(),
             _ => return Err(err("no spherical code of this width")),
         }
         .map_err(err)?;
@@ -202,7 +203,7 @@ mod tests {
             let rows: Vec<f32> = (0..1000 * dim)
                 .map(|i| (i * 7919 % 1000) as f32 / 500.0 - 1.0)
                 .collect();
-            for bits in [1, 2] {
+            for bits in [1, 2, 4] {
                 let s = Spherical::train(&rows, bits, dim).unwrap();
                 let far = |q: &[f32], x: f32| {
                     let mut code = vec![0; code_bytes(bits, dim)];

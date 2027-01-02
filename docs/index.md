@@ -39,6 +39,7 @@ HumemDB ships its own SQLite, with FTS5 and a vector index built in, so search n
 - [Using each data model](data-models.md): table, document, key-value, time series, text, vector, and graph, with tested examples
 - [Tables as a graph](mapping.md)
 - [Server](server.md): one file for several programs and agents
+- [Stored vector formats](vector-formats.md): the bytes of each vector type, for other programs that write or read them
 - [Limits](limits.md)
 
 The source, the issues, and the research notes behind the design are in [humemai/humemdb](https://github.com/humemai/humemdb). HumemDB is licensed under Apache-2.0.

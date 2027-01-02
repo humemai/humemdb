@@ -1077,6 +1077,7 @@ name = "humemdb-vector-form"
 version = "0.13.0"
 dependencies = [
  "half",
+ "serde_json",
 ]
 
 [[package]]

@@ -11,3 +11,6 @@ publish.workspace = true
 [dependencies]
 # IEEE half floats, converted with the F16C instructions where the CPU has them; the version that DiskANN uses.
 half = "2.7.1"
+
+[dev-dependencies]
+serde_json = "1.0.157"

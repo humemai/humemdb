@@ -22,6 +22,9 @@
 //!
 //! The form of `float16` is libSQL's. A blob of float32 has an even length and the others an odd one, and their last bytes differ,
 //! so no blob can be read as another type.
+//!
+//! `docs/vector-formats.md` specifies these bytes and how they are written, for other programs, and `golden/vectors.json` holds
+//! examples of them. A change here is a change there.
 
 use std::fmt;
 use std::ops::RangeInclusive;

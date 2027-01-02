@@ -66,6 +66,10 @@ fn encode(text: &[u8], ty: VectorType) -> Result<Vec<u8>> {
     if values.iter().any(|x| !(*x as f32).is_finite()) {
         return refuse("a vector column holds only finite numbers".into());
     }
+    // no bytes have no dimensions, which the caller refuses
+    if values.is_empty() && ty.code_bits().is_none() {
+        return Ok(Vec::new());
+    }
     ty.encode(&values)
         .map_err(|e| Error::UserFunctionError(e.into()))
 }

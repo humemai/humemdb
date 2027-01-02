@@ -188,3 +188,36 @@ fn bytes_beside_another_type_stay_bytes() {
     let got = rows(&db, "MATCH (n:C|E) RETURN n.d");
     assert!(got.contains("holds bytes"), "{got}");
 }
+
+#[test]
+fn a_long_list_of_literals_stays_flat() {
+    let db = db();
+    let list: Vec<String> = (2..1200).map(|i| i.to_string()).collect();
+    let list = list.join(", ");
+    for (q, want) in [
+        (format!("MATCH (n:A|B) WHERE n.s IN [{list}] {IDS}"), "4"),
+        (
+            format!("MATCH (n:A|B) WHERE n.s IN ['x', {list}] {IDS}"),
+            "3; 4",
+        ),
+        (
+            format!("MATCH (n:A|B) WHERE NOT n.s IN ['x', {list}] {IDS}"),
+            "1; 2",
+        ),
+        (format!("MATCH (n:A|B) WHERE n.s IN [null, 'x'] {IDS}"), "3"),
+        (
+            format!("MATCH (n:A|B) WHERE NOT n.s IN [null, 'x'] {IDS}"),
+            "",
+        ),
+    ] {
+        assert_eq!(rows(&db, &q), want, "{}", &q[..60]);
+    }
+}
+
+#[test]
+fn a_boolean_is_written_as_text_by_its_name() {
+    check(&[(
+        "MATCH (n:A|B) RETURN toString(n.flag) ORDER BY n.id",
+        "'true'; '1'; 'false'; '0'; null",
+    )]);
+}

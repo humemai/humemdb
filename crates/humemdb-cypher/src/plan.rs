@@ -1564,6 +1564,41 @@ fn and(mut es: Vec<SExpr>) -> SExpr {
     })
 }
 
+/// Whether `e` is a variable or a property, or a `coalesce` or `CASE` that picks from those and
+/// from literals.
+fn reads_plain_values(e: &Expr) -> bool {
+    let plain = |e: &Expr| {
+        matches!(
+            e,
+            Expr::Var(_)
+                | Expr::Prop(..)
+                | Expr::Null
+                | Expr::Bool(_)
+                | Expr::Int(_)
+                | Expr::Float(_)
+                | Expr::Str(_)
+        )
+    };
+    match e {
+        Expr::Call(Func::Coalesce, args) => args.iter().all(plain),
+        Expr::Case(_, branches, otherwise) => {
+            branches.iter().all(|(_, then)| plain(then)) && otherwise.as_deref().is_none_or(plain)
+        }
+        e => plain(e),
+    }
+}
+
+/// As [`and`], for `OR`.
+fn or(mut es: Vec<SExpr>) -> SExpr {
+    if es.len() > 64 {
+        let rest = es.split_off(es.len() / 2);
+        return SExpr::Binary(SqlOp::Or, Box::new(or(es)), Box::new(or(rest)));
+    }
+    es.into_iter()
+        .reduce(|a, b| SExpr::Binary(SqlOp::Or, Box::new(a), Box::new(b)))
+        .unwrap_or(SExpr::Bool(false))
+}
+
 fn null_if_absent(id: &SExpr, value: SExpr) -> SExpr {
     SExpr::Case {
         subject: None,
@@ -6477,19 +6512,21 @@ impl Planner<'_> {
                 if ka.is_none() && !kinded_item {
                     return Ok(None);
                 }
-                let mut out: Option<SExpr> = None;
+                if let Some(ka) = &ka
+                    && let Some(found) = self.in_literals(ka, x, items)
+                {
+                    return Ok(Some(found));
+                }
+                let mut terms = Vec::new();
                 let mut size = 0;
                 for i in items {
                     let mut one = self.binary_plain(BinaryOp::Eq, a, i)?;
                     // each item names `a` again, so a long list multiplies it
                     size += nodes(&mut one);
                     self.fits(size)?;
-                    out = Some(match out {
-                        None => one,
-                        Some(o) => SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)),
-                    });
+                    terms.push(one);
                 }
-                Ok(Some(out.unwrap_or(SExpr::Bool(false))))
+                Ok(Some(or(terms)))
             }
             _ => {
                 let Some(ka) = ka else {
@@ -6498,6 +6535,40 @@ impl Planner<'_> {
                 Ok(Some(self.kinded_member(ka, x, b)?))
             }
         }
+    }
+
+    /// `x IN [literals]` where `x` carries its JSON type `ka`: one `IN` for the literals of each
+    /// class, so that a long list stays flat, or `None` when an item is not a literal. A null `x`
+    /// passes the test of the class, and stays null.
+    fn in_literals(&mut self, ka: &SExpr, x: &SExpr, items: &[Expr]) -> Option<SExpr> {
+        let mut classes: [(&str, Vec<SExpr>); 3] =
+            [("b", Vec::new()), ("n", Vec::new()), ("text", Vec::new())];
+        let mut null = false;
+        for item in items {
+            match item {
+                Expr::Null => null = true,
+                Expr::Bool(b) => classes[0].1.push(SExpr::Bool(*b)),
+                Expr::Int(i) => classes[1].1.push(SExpr::Int(*i)),
+                Expr::Float(f) => classes[1].1.push(SExpr::Float(*f)),
+                Expr::Str(t) => classes[2].1.push(SExpr::Str(t.clone())),
+                _ => return None,
+            }
+        }
+        let mut terms: Vec<SExpr> = classes
+            .into_iter()
+            .filter(|(_, values)| !values.is_empty())
+            .map(|(class, values)| {
+                let words = [class, "null"].map(|w| SExpr::Str(w.into()));
+                and(vec![
+                    SExpr::InValues(Box::new(x.clone()), values),
+                    SExpr::InValues(Box::new(json_class(ka)), words.into()),
+                ])
+            })
+            .collect();
+        if null {
+            terms.push(SExpr::Null);
+        }
+        Some(or(terms))
     }
 
     /// Whether `x` is the element of `json_each` under `alias`: a list and a map as `=` compares
@@ -7883,13 +7954,19 @@ impl Planner<'_> {
             Func::ToString if self.b.type_of(self.m, &args[0]) == Type::Boolean => {
                 one(SqlFn::BoolText, self)?
             }
+            // a boolean that carries its type is `true` or `false`, not 1 or 0 (the test names
+            // the value again, so only where it is read from columns: nested calls would double
+            // the text at each level)
             Func::ToString => {
                 let v = self.value(&args[0])?;
-                let v = self.not_entity(
+                let mut v = self.not_entity(
                     &args[0],
                     v,
                     "toString() does not take a node or a relationship",
                 );
+                if reads_plain_values(&args[0]) {
+                    v = self.bool_text_of_kind(&args[0], v)?;
+                }
                 SExpr::Call(SqlFn::CastText, vec![v])
             }
             Func::Size if self.b.type_of(self.m, &args[0]) == Type::String => {

@@ -383,11 +383,11 @@ impl VectorType {
         };
         let codes: Vec<u8> = v.iter().map(|x| step(*x, low, high, top).0).collect();
         // Codes that reach both ends of a range that is not close are what reading back and writing gives again. They are taken
-        // without a look at their error where the search leaves no doubt: more than 64 numbers (a histogram says little of
-        // fewer), a clear gain, and steps so wide that rounding the numbers of the codes to float32 changes little, which is
-        // 64 gaps between float32 numbers or more (`close` of 32 times as many steps).
-        let wide = !close(low, high, 32 * top);
-        if v.len() > 64 && clear && wide && codes.contains(&0) && codes.contains(&(top as u8)) {
+        // without a look at their error where the search leaves no doubt: its gain is more than a histogram can be wrong by, and
+        // the steps are so wide that rounding the numbers of the codes to float32 changes little, which is 1024 gaps between
+        // float32 numbers or more (`close` of 512 times as many steps).
+        let wide = !close(low, high, 512 * top);
+        if clear && wide && codes.contains(&0) && codes.contains(&(top as u8)) {
             return Ok(self.ranged(&codes, low, high));
         }
         // Else the numbers that the codes stand for, over their own whole range, where that loses less than the whole range of `v`.
@@ -573,7 +573,7 @@ fn ends(v: &[f32]) -> (f32, f32) {
 struct Fitted {
     low: f32,
     high: f32,
-    /// whether the search found at least a fiftieth less squared error than that of the whole range
+    /// whether the error found is a fiftieth or more under the least that the whole range can have
     clear: bool,
 }
 
@@ -605,18 +605,21 @@ fn fitted(v: &[f32], min: f32, max: f32, top: u32) -> Option<Fitted> {
     }
     let n = v.len() as f64;
     let sum = before[bins].1;
-    // for the codes of the steps from `low` to `high`: the squared error, and the sums of the codes, of their squares, and of
-    // their products with the numbers
+    // for the codes of the steps from `low` to `high`: the squared error, the sums of the codes, of their squares, and of
+    // their products with the numbers, and the count of the numbers that share a bin with the middle between two codes. Only
+    // those can get the farther of the two, which adds at most a step over `bins` to the error of each.
     let sums = |low: f64, high: f64| {
         let size = (high - low) / f64::from(top);
         let [mut error, mut codes, mut code_squares, mut products] = [squares, 0.0, 0.0, 0.0];
-        let (mut count, mut total) = (0, 0.0);
+        let (mut count, mut total, mut doubtful) = (0, 0.0, 0);
         for code in 0..=top {
             // the bin edge nearest to halfway to the next code; the last code takes the rest
             let halfway = low + (f64::from(code) + 0.5) * size;
             let end = if code == top {
                 bins
             } else {
+                let bin = ((halfway * bins as f64) as usize).min(bins - 1);
+                doubtful += before[bin + 1].0 - before[bin].0;
                 ((halfway * bins as f64 + 0.5) as usize).min(bins)
             };
             let (here, s) = (f64::from(before[end].0 - count), before[end].1 - total);
@@ -628,7 +631,10 @@ fn fitted(v: &[f32], min: f32, max: f32, top: u32) -> Option<Fitted> {
             code_squares += code * code * here;
             products += code * s;
         }
-        [error, codes, code_squares, products]
+        (
+            [error, codes, code_squares, products],
+            f64::from(doubtful) * size / bins as f64,
+        )
     };
     // the number that has `k` numbers before it in order, placed inside its bin
     let nth = |k: u32| {
@@ -645,13 +651,13 @@ fn fitted(v: &[f32], min: f32, max: f32, top: u32) -> Option<Fitted> {
         starts.push((nth(narrow), nth(last as u32 - narrow)));
     }
     let (mut least, mut best) = (f64::INFINITY, (0.0, 1.0));
-    // the error of the whole range, which is the first start
+    // the least error that the whole range, the first start, can have
     let mut whole = None;
     for (mut low, mut high) in starts {
         let mut previous = f64::INFINITY;
         for _ in 0..6 {
-            let [error, codes, code_squares, products] = sums(low, high);
-            whole.get_or_insert(error);
+            let ([error, codes, code_squares, products], over) = sums(low, high);
+            whole.get_or_insert(error - over);
             if error < least {
                 (least, best) = (error, (low, high));
             }
@@ -984,6 +990,12 @@ mod tests {
             }
             assert_eq!(t.encode(&back).unwrap(), blob, "{t:?}");
         }
+        // many numbers just by the middle between two codes, which the histogram of the search may put on the wrong side: what
+        // is chosen still loses no more than the whole range
+        let tied = [&[0.0f32, 1.0][..], &[0.535; 53], &[0.234; 3], &[0.320; 8]].concat();
+        let back = decode(&Sq4.encode(&tied).unwrap()).unwrap();
+        let whole = decode(&Sq4.scaled(&tied)).unwrap();
+        assert!(squared_error(&tied, &back) <= squared_error(&tied, &whole));
         // skewed numbers, and ranges of a few float32 steps, where several codes stand for one number
         for t in [Sq4, Sq2] {
             for i in 0..2000 {

@@ -262,19 +262,19 @@ impl VectorType {
         let low = f32::from_le_bytes([*a, *b, *c, *d]);
         let high = f32::from_le_bytes([*e, *f, *g, *h]);
         let top = u8::MAX >> (8 - w);
-        let has = |code: u8| {
-            codes.iter().any(|byte| {
-                (0..8)
-                    .step_by(w as usize)
-                    .any(|at| (byte >> at) & top == code)
-            })
+        let each = || {
+            let in_byte = |&byte: &u8| (0..8).step_by(w as usize).map(move |at| (byte >> at) & top);
+            codes.iter().flat_map(in_byte)
         };
+        let has = |code: u8| each().any(|c| c == code);
         let ends = if low == high {
             codes.iter().all(|byte| *byte == 0)
         } else {
             low < high && has(0) && has(top)
         };
-        if codes.is_empty() || !low.is_finite() || !high.is_finite() || !ends {
+        // `encode` writes no -0
+        let negative_zero = [low, high].map(f32::to_bits).contains(&(-0.0f32).to_bits());
+        if codes.is_empty() || !low.is_finite() || !high.is_finite() || negative_zero || !ends {
             return false;
         }
         // Where a step is not well over the gap between float32 numbers, several codes stand for one number, and only the one
@@ -282,7 +282,10 @@ impl VectorType {
         let far = low.abs().max(high.abs());
         let close = (f64::from(high) - f64::from(low)) / f64::from(top)
             < 2.0 * f64::from(far.next_up() - far);
-        !close || self.scaled(&self.dequantized(payload))[..payload.len()] == *payload
+        let top = u32::from(top);
+        let written = |code: u8| step(number_of(code.into(), low, high, top), low, high, top).0;
+        // looked at in place: this runs before the size of a blob is checked
+        !close || each().all(|code| written(code) == code)
     }
 
     /// The SQL condition that the blob `column` is a vector of this type, of `n` numbers where that is known: what [`VectorType::of`]
@@ -966,6 +969,11 @@ mod tests {
         assert_eq!(VectorType::of(&blob), None);
         let blob = Sq4.encode(&[low, low, high, high]).unwrap();
         assert_eq!(VectorType::of(&blob), Some(Sq4));
+        // a -0 for an end, which would be written as 0
+        for high in [f32::from_bits(1), 1.0] {
+            let blob = [vec![0x0f, 0x0f], range(-0.0, high), vec![14]].concat();
+            assert_eq!(VectorType::of(&blob), None, "{high}");
+        }
         // codes that never reach an end of their range, and codes of one number that are not 0
         for (codes, low, high) in [(0x18, 0.0, 3.0), (0x1b, 1.0, 1.0)] {
             let blob = [vec![codes], range(low, high), vec![0, 17]].concat();

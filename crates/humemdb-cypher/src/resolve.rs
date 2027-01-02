@@ -890,6 +890,8 @@ fn vector_read(vars: &[Var], m: &Mapping, e: &Expr) -> Option<VectorRead> {
 fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
     match e {
         Expr::Var(v) => vars[*v].open_key,
+        // a property whose tables hold different kinds of value: each row tells its own (#1389)
+        Expr::Prop(v, name) => mixed_kinds(m, vars, *v, name),
         // a value out of a map, a list, or a parameter that the query gives no type for, and a
         // value of a JSON column out of one: its JSON type travels with it, as a key of a JSON
         // column's does (#820, #1034)
@@ -925,6 +927,38 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the tables that `v` may stand for hold the property `name` as kinds of value that
+/// SQL does not tell apart: a boolean reads as a number, a list or a map as text, and a union of
+/// columns converts a number and a text into each other. Integers and floats are one kind, and a
+/// date mixed with another type is refused where it is compared.
+fn mixed_kinds(m: &Mapping, vars: &[Var], v: VarId, name: &str) -> bool {
+    let lists: Vec<&Vec<Property>> = match &vars[v].kind {
+        VarKind::Node { labels } => labels.iter().map(|&i| &m.nodes[i].properties).collect(),
+        VarKind::Relationship { sources, .. } => sources
+            .iter()
+            .map(|&i| &m.relationships[i].properties)
+            .collect(),
+        VarKind::Value(_) => return false,
+    };
+    if lists.len() < 2 {
+        return false;
+    }
+    let types: Vec<Type> = lists
+        .into_iter()
+        .flatten()
+        .filter(|p| p.name == name)
+        .map(|p| match Type::of(p.value_type) {
+            Type::Float => Type::Integer,
+            t => t,
+        })
+        .collect();
+    types.windows(2).any(|w| w[0] != w[1])
+        && !types.iter().any(Type::is_temporal)
+        && types
+            .iter()
+            .any(|t| matches!(t, Type::Boolean | Type::String | Type::Json))
 }
 
 /// Whether `test` holds for the column of the property `name` in every table the variable

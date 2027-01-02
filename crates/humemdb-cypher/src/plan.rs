@@ -1603,6 +1603,9 @@ fn json_strings(items: &[String]) -> String {
 /// carried beside it, so that a later clause tells true from 1 as the `RETURN` of the key does.
 const OPEN_JSON_TYPE: &str = "\0jtype";
 const VECTOR_ROUNDING: &str = "\0rounding";
+/// Beside a result column of the last projection: its JSON type where it is a boolean, a list, or
+/// a map, else null, for `ORDER BY` of that column.
+const RESULT_CLASS: &str = "\0jclass";
 /// The columns of one variable in the current relation.
 #[derive(Debug, Clone)]
 struct Layout {
@@ -3339,7 +3342,15 @@ impl Planner<'_> {
                     self.mixed_vectors(v)
                         .map(|name| format!("{VECTOR_ROUNDING}{name}")),
                 )
+                .chain(
+                    self.mixed_properties(v)
+                        .map(|name| format!("{OPEN_JSON_TYPE}{name}")),
+                )
                 .collect();
+            // the analytical copy has no stored type to read
+            if self.strict && self.mixed_properties(v).next().is_some() {
+                return Err(self.refuse("read.where", "read these tables on SQLite"));
+            }
             let (id, label) = (self.name("c"), self.name("c"));
             let props = props.into_iter().map(|n| (n, self.name("c"))).collect();
             shapes.push(Shape {
@@ -4094,6 +4105,71 @@ impl Planner<'_> {
         }
     }
 
+    /// The properties of `v` that carry the JSON type of each row, as a key of a JSON column
+    /// does ([`Bound::is_open_key`]).
+    fn mixed_properties(&self, v: VarId) -> impl Iterator<Item = String> + '_ {
+        self.b
+            .properties(self.m, v)
+            .into_iter()
+            .filter_map(move |(name, _)| {
+                let prop = Expr::Prop(v, name.clone());
+                self.b.is_open_key(self.m, &prop).then_some(name)
+            })
+    }
+
+    /// In the branch of one table, makes each property of mixed kinds the value that SQL compares
+    /// and adds its JSON type beside it: a boolean column holds `true`, not `1`, and a column of
+    /// JSON is read as the value it holds.
+    fn stored_kinds(
+        &self,
+        v: VarId,
+        properties: &[crate::mapping::Property],
+        props: &mut Vec<(String, SExpr)>,
+    ) {
+        for name in self.mixed_properties(v) {
+            let t = properties
+                .iter()
+                .find(|p| p.name == name)
+                .map_or(Type::Null, |p| Type::of(p.value_type));
+            let Some((_, value)) = props.iter_mut().find(|(n, _)| *n == name) else {
+                continue;
+            };
+            let call = |f: SqlFn, x: &SExpr| SExpr::Call(f, vec![x.clone()]);
+            let word = |w: &str| SExpr::Str(w.into());
+            let stored = value.clone();
+            let kind = match t {
+                Type::Boolean => SExpr::Case {
+                    subject: None,
+                    branches: vec![
+                        (SExpr::IsNull(false, Box::new(stored.clone())), word("null")),
+                        (
+                            SExpr::Not(Box::new(is_number(stored.clone()))),
+                            call(SqlFn::TypeOf, &stored),
+                        ),
+                        (stored.clone(), word("true")),
+                    ],
+                    otherwise: Some(Box::new(word("false"))),
+                },
+                Type::Json => {
+                    let valid = call(SqlFn::JsonValid, &stored);
+                    let read = SExpr::Call(SqlFn::JsonGet, vec![stored.clone(), word("$")]);
+                    *value = SExpr::Case {
+                        subject: None,
+                        branches: vec![(valid.clone(), read)],
+                        otherwise: Some(Box::new(stored.clone())),
+                    };
+                    SExpr::Case {
+                        subject: None,
+                        branches: vec![(valid, call(SqlFn::JsonType, &stored))],
+                        otherwise: Some(Box::new(call(SqlFn::TypeOf, &stored))),
+                    }
+                }
+                _ => call(SqlFn::TypeOf, &stored),
+            };
+            props.push((format!("{OPEN_JSON_TYPE}{name}"), kind));
+        }
+    }
+
     /// Only a property with both precisions needs a hidden column in each MATCH branch.
     fn mixed_vectors(&self, v: VarId) -> impl Iterator<Item = String> + '_ {
         let multiple = match &self.b.vars[v].kind {
@@ -4166,6 +4242,7 @@ impl Planner<'_> {
                 (name, e)
             })
             .collect();
+        self.stored_kinds(v, &n.properties, &mut props);
         props.extend(self.vector_flags(v, &n.table, &n.properties));
         // the labels as JSON text, which `json()` turns back into a list
         let label = SExpr::Str(json_strings(&sorted(&n.labels)));
@@ -4253,6 +4330,7 @@ impl Planner<'_> {
                 (name, e)
             })
             .collect();
+        self.stored_kinds(v, &s.properties, &mut props);
         props.extend(self.vector_flags(v, table, &s.properties));
         Layout {
             id,
@@ -4873,6 +4951,7 @@ impl Planner<'_> {
                         None
                     };
                     let mut carried = None;
+                    let mut ordering_class = None;
                     let e = self.value(&it.expr)?;
                     if !it.aggregate {
                         self.group_bindings = bindings;
@@ -4930,6 +5009,7 @@ impl Planner<'_> {
                             group_by.push(class.clone());
                         }
                         items.push((class, n.clone()));
+                        ordering_class = Some((RESULT_CLASS.to_owned(), SExpr::Out(n.clone())));
                         json_out.insert(it.var, (n, name.clone()));
                     }
                     items.push((e, name.clone()));
@@ -4947,6 +5027,7 @@ impl Planner<'_> {
                     }
                     let mut lay = Layout::value(SExpr::Out(name));
                     lay.props.extend(carried);
+                    lay.props.extend(ordering_class);
                     if let Some(Precision::PerRow(number)) = self.precision(&it.expr)? {
                         let n = self.name("h");
                         if p.unwound_entity.is_some() {
@@ -5010,7 +5091,10 @@ impl Planner<'_> {
         for (e, d) in &p.order_by {
             self.compare(e)?;
             let v = self.value(e)?;
-            if matches!(self.b.type_of(self.m, e), Type::Any | Type::Json)
+            if let Some(kind) = self.ordering_kind(e)? {
+                // a boolean is held as a number: it sorts before every number
+                keys.push((kind_rank(kind, v.clone()), *d));
+            } else if matches!(self.b.type_of(self.m, e), Type::Any | Type::Json)
                 || self.reads_numeric_column(e)
             {
                 keys.push((type_rank(v.clone()), *d));
@@ -5360,14 +5444,19 @@ impl Planner<'_> {
             SExpr::Call(SqlFn::Json, vec![lay.label.clone()])
         };
         let mut exprs = vec![null_if_absent(&lay.id, tag)];
-        let properties = self.b.properties(self.m, v);
-        for (name, _) in &properties {
-            exprs.push(
-                lay.props
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map_or(SExpr::Null, |(_, e)| e.clone()),
-            );
+        let mut properties = self.b.properties(self.m, v);
+        for (name, t) in &mut properties {
+            let e = lay
+                .props
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(SExpr::Null, |(_, e)| e.clone());
+            if self.b.is_open_key(self.m, &Expr::Prop(v, name.clone())) {
+                *t = Type::Json;
+                exprs.push(json_of_kind(self.stored_kind(lay, name), e));
+            } else {
+                exprs.push(e);
+            }
         }
         (
             exprs,
@@ -5422,8 +5511,14 @@ impl Planner<'_> {
                 .iter()
                 .find(|(n, _)| *n == name)
                 .map_or(SExpr::Null, |(_, e)| e.clone());
+            let mixed = self.b.is_open_key(self.m, &Expr::Prop(v, name.clone()));
+            let kind = mixed.then(|| self.stored_kind(lay, &name));
             args.push(SExpr::Str(name));
-            args.push(if tag { tagged(e, &t) } else { as_json(e, &t) });
+            args.push(match kind {
+                Some(kind) => json_of_kind(kind, e),
+                None if tag => tagged(e, &t),
+                None => as_json(e, &t),
+            });
         }
         if let Some((key, value)) = last {
             args.push(SExpr::Str(key.into()));
@@ -5778,9 +5873,7 @@ impl Planner<'_> {
     /// A value that carries its JSON type, as JSON text that nests as it is: a stored true stays
     /// true inside a list or a map, and as a result column.
     fn open_json(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
-        if let Expr::Var(_) = e
-            && self.b.is_open_key(self.m, e)
-        {
+        if matches!(e, Expr::Var(_) | Expr::Prop(..)) && self.b.is_open_key(self.m, e) {
             return self.carried_json(e);
         }
         if self.b.is_open_key(self.m, e)
@@ -5853,19 +5946,7 @@ impl Planner<'_> {
         let (Some(kind), plain) = (self.json_kind(e)?, self.value(e)?) else {
             return Ok(None);
         };
-        let call = |f: SqlFn, x: SExpr| SExpr::Call(f, vec![x]);
-        let word = |w: &str| SExpr::Str(w.into());
-        Ok(Some(SExpr::Case {
-            subject: Some(Box::new(kind)),
-            branches: vec![
-                (word("true"), call(SqlFn::Json, word("true"))),
-                (word("false"), call(SqlFn::Json, word("false"))),
-                (word("array"), call(SqlFn::Json, plain.clone())),
-                (word("object"), call(SqlFn::Json, plain.clone())),
-                (word("text"), call(SqlFn::JsonQuote, plain.clone())),
-            ],
-            otherwise: Some(Box::new(plain)),
-        }))
+        Ok(Some(json_of_kind(kind, plain)))
     }
 
     fn json(&mut self, e: &Expr) -> Result<SExpr, Error> {
@@ -7112,6 +7193,31 @@ impl Planner<'_> {
         })
     }
 
+    /// The JSON type of a sort key that carries it, or of the result column that it names.
+    fn ordering_kind(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
+        if let Expr::Var(v) = e
+            && let Some((_, class)) = self
+                .layout(*v)?
+                .props
+                .iter()
+                .find(|(n, _)| n == RESULT_CLASS)
+        {
+            return Ok(Some(class.clone()));
+        }
+        if !self.b.is_open_key(self.m, e) {
+            return Ok(None);
+        }
+        self.json_kind(e)
+    }
+
+    /// The kind that [`Planner::stored_kinds`] put beside the property `name`.
+    fn stored_kind(&self, lay: &Layout, name: &str) -> SExpr {
+        lay.props
+            .iter()
+            .find(|(n, _)| n.strip_prefix(OPEN_JSON_TYPE) == Some(name))
+            .map_or(SExpr::Str("null".into()), |(_, e)| e.clone())
+    }
+
     /// `json_type` of a value that carries it (out of a JSON column, a map, or a list), else
     /// `None`.
     fn json_kind(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
@@ -7124,6 +7230,9 @@ impl Planner<'_> {
                 .map(|(_, e)| e.clone()));
         }
         match e {
+            Expr::Prop(v, name) if self.b.is_open_key(self.m, e) => {
+                return Ok(Some(self.stored_kind(self.layout(*v)?, name)));
+            }
             Expr::Call(Func::Head | Func::Last, _) if !self.b.is_open_key(self.m, e) => {}
             // a value out of a map or a list: the JSON type at its path
             Expr::Field(..) | Expr::Index(..) | Expr::Call(Func::Head | Func::Last, _) => {
@@ -8036,7 +8145,19 @@ impl Planner<'_> {
         // integers never add up to NaN or an infinity
         let integers = self.b.type_of(self.m, x) == Type::Integer;
         Ok(match a {
-            Agg::Count => agg(SqlAgg::Count, Some(self.value(x)?), None),
+            // DISTINCT tells true from 1, and a list from its text
+            Agg::Count => {
+                let carried = if distinct && self.b.is_open_key(self.m, x) {
+                    self.carried_json(x)?
+                } else {
+                    None
+                };
+                let v = match carried {
+                    Some(v) => v,
+                    None => self.value(x)?,
+                };
+                agg(SqlAgg::Count, Some(v), None)
+            }
             // sum() of no rows is 0 in Cypher and null in SQL, and so is a sum that is NaN
             Agg::Sum => {
                 let v = self.value(x)?;
@@ -9161,6 +9282,23 @@ fn json_class(k: &SExpr) -> SExpr {
     }
 }
 
+/// The JSON text of the value `plain`, whose JSON type is `kind`.
+fn json_of_kind(kind: SExpr, plain: SExpr) -> SExpr {
+    let call = |f: SqlFn, x: SExpr| SExpr::Call(f, vec![x]);
+    let word = |w: &str| SExpr::Str(w.into());
+    SExpr::Case {
+        subject: Some(Box::new(kind)),
+        branches: vec![
+            (word("true"), call(SqlFn::Json, word("true"))),
+            (word("false"), call(SqlFn::Json, word("false"))),
+            (word("array"), call(SqlFn::Json, plain.clone())),
+            (word("object"), call(SqlFn::Json, plain.clone())),
+            (word("text"), call(SqlFn::JsonQuote, plain.clone())),
+        ],
+        otherwise: Some(Box::new(plain)),
+    }
+}
+
 /// Makes null every column that `e` reads from outside itself. The element of a quantifier or
 /// a list comprehension, and the tables of an `EXISTS` or a `COUNT`, are its own and stay.
 fn null_the_input(e: &mut SExpr) {
@@ -9654,6 +9792,33 @@ fn type_rank(e: SExpr) -> SExpr {
         subject: None,
         branches: vec![(not_blob, is_number(e))],
         otherwise: None,
+    }
+}
+
+/// [`type_rank`] of a value that carries its JSON type, `kind`: maps, lists, strings, booleans,
+/// numbers, and then null. Where `kind` does not tell, the value does.
+fn kind_rank(kind: SExpr, value: SExpr) -> SExpr {
+    let word = |w: &str| SExpr::Str(w.into());
+    let branches = [
+        ("object", 0),
+        ("array", 1),
+        ("text", 2),
+        ("true", 3),
+        ("false", 3),
+        ("integer", 4),
+        ("real", 4),
+    ]
+    .into_iter()
+    .map(|(w, rank)| (eq(kind.clone(), word(w)), SExpr::Int(rank)))
+    .chain([
+        (SExpr::IsNull(false, Box::new(value.clone())), SExpr::Null),
+        (is_number(value), SExpr::Int(4)),
+    ])
+    .collect();
+    SExpr::Case {
+        subject: None,
+        branches,
+        otherwise: Some(Box::new(SExpr::Int(2))),
     }
 }
 

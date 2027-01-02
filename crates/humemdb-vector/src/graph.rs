@@ -1,5 +1,5 @@
-//! The graph algorithms of the crate `diskann` over [`View`]: [`write`] and search, with MinMax codes. And [`build`],
-//! which puts the rows of a whole table into the graph on several threads.
+//! The graph algorithms of the crate `diskann` over [`View`]: [`write`] and search, over the codes of a [`Coder`]. And
+//! [`build`], which puts the rows of a whole table into the graph on several threads.
 //!
 //! The shape of the accessors (which trait does what, the element wrapper of the prune view) follows `diskann-inmem` of DiskANN
 //! (Copyright (c) Microsoft Corporation, MIT license).
@@ -29,15 +29,17 @@ use diskann_quantization::bits::{Representation, Unsigned};
 use diskann_quantization::distances;
 use diskann_quantization::minmax::{Data, DataMutRef, DataRef, MinMaxQuantizer};
 use diskann_quantization::num::Positive;
+use diskann_quantization::spherical::iface;
 use diskann_utils::Reborrow;
 use diskann_vector::distance::{Distance, Metric};
-use diskann_vector::{DistanceFunction, UnalignedSlice};
+use diskann_vector::{DistanceFunction, PreprocessedDistanceFunction, UnalignedSlice};
 use half::f16;
 use humemdb_vector_form as form;
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{Mutex, RawRwLock, RwLock};
 
 use crate::ids::Ids;
+use crate::spherical::{self, Spherical};
 use crate::store::{Changes, Node, SLOTS, START, Slots, Store, View};
 
 /// The links per node that the prune aims for, of the `max_degree` a node holds: 28 of 32 (the values of the library's stream
@@ -87,9 +89,10 @@ pub(crate) fn prepare(mut v: Vec<f32>, cosine: bool) -> Vec<f32> {
     v
 }
 
-/// What the graph walks for each vector, of the width that `quantization_bits` names: a MinMax code of 1, 2, 4, or 8 bits for
-/// each number, which also holds its own range and compensation terms, or, at 16 and 32, the numbers themselves, as float16 or
-/// float32. The original vectors still determine the reported distances.
+/// What the graph walks for each vector, of the width that `quantization_bits` names: at 1 and 2 bits for each number a
+/// spherical code, whose quantizer is trained on rows of the index, at 4 and 8 a MinMax code, which also holds its own range and
+/// compensation terms, and at 16 and 32 the numbers themselves, as float16 or float32. The original vectors still determine the
+/// reported distances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeBits {
     One = 1,
@@ -114,10 +117,14 @@ impl CodeBits {
         }
     }
 
+    /// Whether the codes need a quantizer that is trained on rows.
+    pub(crate) fn trained(self) -> bool {
+        matches!(self, Self::One | Self::Two)
+    }
+
     pub(crate) fn code_bytes(self, dim: usize) -> usize {
         match self {
-            Self::One => Data::<1>::canonical_bytes(dim),
-            Self::Two => Data::<2>::canonical_bytes(dim),
+            Self::One | Self::Two => spherical::code_bytes(self as usize, dim),
             Self::Four => Data::<4>::canonical_bytes(dim),
             Self::Eight => Data::<8>::canonical_bytes(dim),
             Self::Half => dim * size_of::<f16>(),
@@ -126,9 +133,9 @@ impl CodeBits {
     }
 }
 
-/// The codes of the rows and the distance between them: MinMax codes, each with a range of its own, or the numbers themselves,
-/// which are kept as they are, or rounded to float16, with nothing of the `center` and `scale` below. Nothing is trained: a row of any size is coded as
-/// well as the first. The codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
+/// The codes of the rows and the distance between them: spherical codes, MinMax codes, each with a range of its own, or the
+/// numbers themselves, which are kept as they are, or rounded to float16, with nothing of the `center` and `scale` below. Only the
+/// spherical ones are [trained](Coder::train); for the others a row of any size is coded as well as the first. The codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
 /// products, which keep little of the difference between rows that are far from zero and close to each other. And they are of it times
 /// `scale`, which makes the usual distance 1: the library tells no numbers apart that are within 1e-8, and its products must not
 /// overflow. A row more than [`LARGEST`] times as far out as is usual is coded as one that is not so far.
@@ -150,6 +157,16 @@ pub(crate) struct Coder {
     full: Distance<f32, f32>,
     /// that of two codes of [`CodeBits::Half`]
     half: Distance<f16, f16>,
+    /// for the widths that are [trained](CodeBits::trained), once they are
+    spherical: Option<Spherical>,
+}
+
+/// A search's or an insert's vector, ready to be compared with codes.
+pub(crate) enum Query {
+    /// coded as a row is
+    Code(Arc<[u8]>),
+    /// spherical codes only: finer than a row's code
+    Spherical(iface::QueryComputer),
 }
 
 impl Coder {
@@ -185,7 +202,98 @@ impl Coder {
             nowhere,
             full: Distance::new(Metric::L2, Some(dim)),
             half: Distance::new(Metric::L2, Some(dim)),
+            spherical: None,
         })
+    }
+
+    /// The coder with a quantizer that is trained on `sample`, different rows that [`prepare`] made, which are overwritten. Only
+    /// for the widths that are [trained](CodeBits::trained).
+    pub(crate) fn train(mut self, mut sample: Vec<f32>) -> ANNResult<Self> {
+        for row in sample.chunks_exact_mut(self.dim) {
+            let moved = self.bounded(row);
+            row.copy_from_slice(&moved);
+        }
+        self.spherical = Some(Spherical::train(&sample, self.bits as usize, self.dim)?);
+        Ok(self)
+    }
+
+    /// The coder with the quantizer that [`Coder::quantizer`] gave.
+    pub(crate) fn load(mut self, saved: &[u8]) -> ANNResult<Self> {
+        self.spherical = Some(Spherical::load(saved, self.bits as usize, self.dim)?);
+        Ok(self)
+    }
+
+    /// The trained quantizer, as it is saved.
+    pub(crate) fn quantizer(&self) -> ANNResult<Option<Vec<u8>>> {
+        self.spherical.as_ref().map(Spherical::save).transpose()
+    }
+
+    fn spherical(&self) -> ANNResult<&Spherical> {
+        self.spherical
+            .as_ref()
+            .ok_or_else(|| err("the quantizer is not trained"))
+    }
+
+    pub(crate) fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// A row, which [`prepare`] made, moved and scaled: what a MinMax or a spherical code is made of.
+    pub(crate) fn moved(&self, v: &[f32]) -> Vec<f32> {
+        let v = if self.cosine && v.iter().all(|x| *x == 0.0) {
+            &self.nowhere
+        } else {
+            v
+        };
+        v.iter()
+            .zip(&self.center)
+            .map(|(x, c)| {
+                let x = (f64::from(*x) - f64::from(*c)) * self.scale;
+                x.clamp(-LARGEST, LARGEST) as f32
+            })
+            .collect()
+    }
+
+    /// [`Coder::moved`] and, for spherical codes, [within](spherical::within) the radius they have.
+    fn bounded(&self, v: &[f32]) -> Vec<f32> {
+        let mut moved = self.moved(v);
+        spherical::within(&mut moved);
+        moved
+    }
+
+    /// Whether the code of `v` would be that of a point nearer the center: every vector that is farther out in the same
+    /// direction gets it, so a walk by it can leave out the nearest rows. Only spherical codes.
+    pub(crate) fn clips(&self, v: &[f32]) -> bool {
+        self.bits.trained() && spherical::outside(&self.moved(v))
+    }
+
+    /// Whether the mean of rows that are `moved`, at `mean`, is farther from that of the training rows than `spread`, the
+    /// squared distance of those rows from their own mean. Never for codes that are not trained.
+    pub(crate) fn left_behind(&self, mean: &[f32], spread: f64) -> ANNResult<bool> {
+        match &self.spherical {
+            Some(s) => Ok(s.squared_from_mean(mean)? > spread),
+            None => Ok(false),
+        }
+    }
+
+    /// `v`, which [`prepare`] made, to find the nearest rows of.
+    pub(crate) fn query(&self, v: &[f32]) -> ANNResult<Query> {
+        if !self.bits.trained() {
+            return Ok(Query::Code(self.encode(v)?));
+        }
+        if v.len() != self.dim {
+            return Err(ANNError::message("wrong dimension"));
+        }
+        Ok(Query::Spherical(self.spherical()?.query(&self.bounded(v))?))
+    }
+
+    /// From a query to a code.
+    #[inline]
+    pub(crate) fn far(&self, query: &Query, code: &[u8]) -> Option<f32> {
+        match query {
+            Query::Code(q) => self.distance(q, code),
+            Query::Spherical(q) => q.evaluate_similarity(iface::Opaque::new(code)).ok(),
+        }
     }
 
     pub(crate) fn center(&self) -> &[f32] {
@@ -201,26 +309,20 @@ impl Coder {
         if v.len() != self.dim {
             return Err(ANNError::message("wrong dimension"));
         }
+        // a zero vector of cosine is coded as a point of its own, by the codes that are no numbers too
         let v = if self.cosine && v.iter().all(|x| *x == 0.0) {
             &self.nowhere
         } else {
             v
         };
-        // what a narrower code is made of
-        let moved = || -> Vec<f32> {
-            v.iter()
-                .zip(&self.center)
-                .map(|(x, c)| {
-                    let x = (f64::from(*x) - f64::from(*c)) * self.scale;
-                    x.clamp(-LARGEST, LARGEST) as f32
-                })
-                .collect()
-        };
         match self.bits {
-            CodeBits::One => self.compress::<1>(&moved()),
-            CodeBits::Two => self.compress::<2>(&moved()),
-            CodeBits::Four => self.compress::<4>(&moved()),
-            CodeBits::Eight => self.compress::<8>(&moved()),
+            CodeBits::One | CodeBits::Two => {
+                let mut code = vec![0; self.bits.code_bytes(self.dim)];
+                self.spherical()?.encode(&mut code, &self.bounded(v))?;
+                Ok(code.into())
+            }
+            CodeBits::Four => self.compress::<4>(&self.moved(v)),
+            CodeBits::Eight => self.compress::<8>(&self.moved(v)),
             // the code is the vector rounded to float16. No row holds a number beyond its range, which the write refuses, and a
             // query that does is not walked. The start point, which is moved off the rows by a little, is kept within it
             CodeBits::Half => {
@@ -282,8 +384,7 @@ impl Coder {
             }};
         }
         let (product, x, y) = match self.bits {
-            CodeBits::One => product!(1),
-            CodeBits::Two => product!(2),
+            CodeBits::One | CodeBits::Two => return self.spherical.as_ref()?.between(x, y),
             CodeBits::Four => product!(4),
             CodeBits::Eight => product!(8),
             CodeBits::Half | CodeBits::Full => return None,
@@ -529,12 +630,12 @@ fn fetch(code: &[u8]) {
 /// Walks the graph for one query, or for one row that is being inserted: both as a code.
 struct Search<'a> {
     p: &'a Provider,
-    query: Arc<[u8]>,
+    query: Query,
     list: Vec<u32>,
 }
 
 impl<'a> Search<'a> {
-    fn new(p: &'a Provider, query: Arc<[u8]>) -> Self {
+    fn new(p: &'a Provider, query: Query) -> Self {
         Self {
             p,
             query,
@@ -543,9 +644,7 @@ impl<'a> Search<'a> {
     }
 
     fn distance(&self, slot: u32) -> Option<f32> {
-        self.p
-            .coder
-            .distance(&self.query, self.p.view().code(slot)?)
+        self.p.coder.far(&self.query, self.p.view().code(slot)?)
     }
 }
 
@@ -756,7 +855,7 @@ impl<'a, 'v> glue::InsertStrategy<'a, Provider, &'v [u8]> for Strategy {
         _: &'a DefaultContext,
         code: &'v [u8],
     ) -> ANNResult<Search<'a>> {
-        Ok(Search::new(p, code.into()))
+        Ok(Search::new(p, Query::Code(code.into())))
     }
 
     fn prune_strategy(&self) -> Strategy {
@@ -788,7 +887,7 @@ impl<'a, 'v> glue::SearchStrategy<'a, Provider, &'v [f32]> for Strategy {
         _: &'a DefaultContext,
         v: &'v [f32],
     ) -> ANNResult<Search<'a>> {
-        Ok(Search::new(p, p.coder.encode(v)?))
+        Ok(Search::new(p, p.coder.query(v)?))
     }
 }
 
@@ -1321,7 +1420,7 @@ pub(crate) fn compare(
     list: usize,
     ids: &[i64],
 ) -> ANNResult<Vec<Found>> {
-    let query = coder.encode(v)?;
+    let query = coder.query(v)?;
     let mut found: Vec<Found> = Vec::with_capacity(ids.len().min(view.nodes()));
     // the nodes of several rows that were met
     let mut seen = Slots::default();
@@ -1342,7 +1441,7 @@ pub(crate) fn compare(
             }
         }
         for (code, ids) in codes.into_iter().take(n).flatten() {
-            if let Some(far) = coder.distance(&query, code) {
+            if let Some(far) = coder.far(&query, code) {
                 found.push(Found { far, ids });
             }
         }
@@ -1470,12 +1569,7 @@ mod tests {
     fn the_distance_of_two_codes_is_the_one_of_the_library() {
         use diskann_quantization::minmax::MinMaxL2Squared;
         use diskann_vector::PureDistanceFunction;
-        for bits in [
-            CodeBits::One,
-            CodeBits::Two,
-            CodeBits::Four,
-            CodeBits::Eight,
-        ] {
+        for bits in [CodeBits::Four, CodeBits::Eight] {
             for dim in [1, 7, 31, 32, 33, 384, 1536] {
                 let coder = Coder::new(dim, false, vec![0.0; dim], 1.0, bits).unwrap();
                 let codes: Vec<_> = (0..20)
@@ -1496,11 +1590,9 @@ mod tests {
                             }};
                         }
                         let library: distances::Result<f32> = match bits {
-                            CodeBits::One => evaluate!(1),
-                            CodeBits::Two => evaluate!(2),
                             CodeBits::Four => evaluate!(4),
                             CodeBits::Eight => evaluate!(8),
-                            CodeBits::Half | CodeBits::Full => unreachable!("no MinMax code"),
+                            _ => unreachable!("no MinMax code"),
                         };
                         assert_eq!(coder.distance(x, y), library.ok(), "{bits:?}, {dim}");
                     }

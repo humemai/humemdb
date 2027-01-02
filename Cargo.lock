@@ -173,7 +173,7 @@ dependencies = [
  "arrow-data",
  "arrow-schema",
  "arrow-select",
- "flatbuffers",
+ "flatbuffers 26.12.11",
 ]
 
 [[package]]
@@ -554,6 +554,7 @@ dependencies = [
  "diskann-utils",
  "diskann-vector",
  "diskann-wide",
+ "flatbuffers 25.12.19",
  "half",
  "libc",
  "rand 0.9.5",
@@ -670,6 +671,16 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "flatbuffers"
+version = "25.12.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35f6839d7b3b98adde531effaf34f0c2badc6f4735d26fe74709d8e513a96ef3"
+dependencies = [
+ "bitflags",
+ "rustc_version",
+]
 
 [[package]]
 name = "flatbuffers"
@@ -1041,7 +1052,7 @@ dependencies = [
  "axum",
  "base64",
  "chrono",
- "flatbuffers",
+ "flatbuffers 26.12.11",
  "getrandom 0.4.4",
  "http-body-util",
  "humemdb",
@@ -1069,6 +1080,7 @@ dependencies = [
  "humemdb-vector-form",
  "libc",
  "parking_lot",
+ "rand 0.9.5",
  "rusqlite",
 ]
 

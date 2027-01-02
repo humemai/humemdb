@@ -1,6 +1,6 @@
 # DiskANN code width ([#1195](https://github.com/humemai/humemdb/issues/1195))
 
-Compare 8, 4, 2, and 1 bits per dimension in the same embedded HumemDB build with MinMax codes, and 16 and 32 bits,
+Compare 8, 4, 2, and 1 bits per dimension in the same embedded HumemDB build, with MinMax codes at 8 and 4 bits and spherical codes at 2 and 1, and 16 and 32 bits,
 which keep the vectors themselves as float16 and float32.
 Keep the stored precision constant within each comparison (`vector` or `halfvec`). HumemDB
 ranks candidates again using the stored vectors. Both precisions use the same float32 queries

@@ -1,4 +1,4 @@
-"""Code width comparison: MinMax codes, float16, and float32. See README.md for the run order and scoring rules."""
+"""Code width comparison: MinMax and spherical codes, float16, and float32. See README.md for the run order and scoring rules."""
 
 import argparse
 import hashlib
@@ -292,8 +292,8 @@ def run(a, base, queries, truth, cutoff):
     count, shortest, longest = db.execute(
         "SELECT count(*),min(length(code)),max(length(code)) FROM humemdb_vector_ix_code"
     ).fetchone()
-    # a MinMax code also holds its range and compensation terms
-    expected = dim * bits // 8 + (20 if bits <= 8 else 0)
+    # a MinMax code (4 and 8 bits) also holds its range and compensation terms, a spherical code (1 and 2) its corrections
+    expected = (dim * bits + 7) // 8 + (6 if bits <= 2 else 20 if bits <= 8 else 0)
     check(count == n + 1 and shortest == longest == expected, "wrong code size")
     for table, field in (("code", "code"), ("link", "links")):
         sql = f"SELECT sum(length({field})) FROM humemdb_vector_ix_{table}"

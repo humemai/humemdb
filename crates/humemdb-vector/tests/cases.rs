@@ -1489,7 +1489,7 @@ fn rescoring_after_edits_and_reopen() {
 }
 
 #[test]
-fn minmax_width_is_per_index_and_survives_reopen() {
+fn code_width_is_per_index_and_survives_reopen() {
     let dir = Dir::new("widths");
     let c = open_with(&dir.db(), 400, 400);
     c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
@@ -1516,9 +1516,13 @@ fn minmax_width_is_per_index_and_survives_reopen() {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             ).unwrap();
             assert_eq!(min, max);
-            // a MinMax code has 20 bytes of its range beside its numbers
-            let range = if bits <= 8 { 20 } else { 0 };
-            assert_eq!(min, range + DIM as i64 * i64::from(bits) / 8);
+            // a spherical code has 6 bytes of corrections beside its numbers, a MinMax code 20 of its range
+            let beside = match bits {
+                1 | 2 => 6,
+                4 | 8 => 20,
+                _ => 0,
+            };
+            assert_eq!(min, beside + DIM as i64 * i64::from(bits) / 8);
             let actual: (i64, f64) = c
                 .query_row(
                     "SELECT rowid, distance FROM humemdb_vector_search(?1, ?2, 1)",
@@ -1577,7 +1581,9 @@ fn an_index_of_another_format_is_refused() {
     let (c, mut r) = filled(&dir, 300);
     // 2 to 5 are those of 0.12.0 and before
     for (format, says) in [
-        (7, "newer"),
+        (8, "newer"),
+        // that of codes of 1 and 2 bits, which this index does not have
+        (7, "damaged"),
         (5, "create it again"),
         (4, "create it again"),
         (3, "create it again"),

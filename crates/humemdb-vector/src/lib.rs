@@ -15,6 +15,7 @@
 pub mod distance;
 mod graph;
 mod ids;
+mod spherical;
 mod store;
 
 mod sqlite;

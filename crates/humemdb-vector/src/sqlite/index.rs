@@ -14,6 +14,11 @@
 //! before that where a search had to compare many of them.
 //! Nothing but `P_code`, `P_same`, and `P_first` names a row once a transaction has ended, so that a row that is deleted leaves nothing behind.
 //!
+//! `P_meta` also keeps, once the graph has started, the `center` and `scale` that codes are made with and, for codes of 1 and 2
+//! bits, the trained `quantizer` (the mean of its training rows is part of it, so a trace of rows that were deleted since stays
+//! in it, as in `center`). Where the rows have moved away from those it was trained on, the graph is made anew with all three,
+//! see [`retrain`], in the transaction that wrote the rows.
+//!
 //! The memory copy takes committed writes only: it is brought up to date through a connection of its own, which sees nothing else.
 //! What a writer's open transaction has written is read from the tables and laid over it.
 
@@ -35,21 +40,39 @@ use super::write::listen;
 use super::{Metric, Session, Tuning, Used, check_name, fail, quoted};
 use crate::graph::{self, CodeBits, Coder, prepare};
 use crate::ids::Ids;
+use crate::spherical;
 use crate::store::{Changes, History, Node, SLOTS, START, Stamp, Store, Touched, View};
 
 /// The graph starts at this many vectors that are clearly apart, see [`apart_from_all`].
 const START_AT: usize = 256;
-/// The rows that the start point is taken from.
+/// The rows that the start point is taken from, and that say whether the rows have moved from those of a quantizer.
 const SAMPLE: usize = 1_000;
+/// The rows that a quantizer is trained on, at most.
+const TRAINING: usize = 25_000;
+/// And the most bytes that the numbers of those rows take: of vectors of more than 2,621 numbers fewer rows are taken.
+const TRAINING_BYTES: usize = 256 << 20;
+/// The written rows after which a quantizer is looked at again, at least, and one in this many rows of an index that has more.
+const LOOK_EVERY: (u64, u64) = (64, 5);
 /// The most threads that build a graph.
 const THREADS: usize = 8;
 /// Writes whose changed rows are kept, on disk and in memory, for a connection that is behind.
 const KEPT: i64 = 10_000;
 
 const PREFIX: &str = "humemdb_vector_";
-/// The one format this version reads and writes, whatever the settings. Formats 2 to 5, of 0.12.0 and before, have a node for
-/// each row.
-pub(super) const FORMAT: i64 = 6;
+/// The format of an index of codes that are not [trained](CodeBits::trained). Formats 2 to 5, of 0.12.0 and before, have a node
+/// for each row.
+const FORMAT: i64 = 6;
+/// The format of an index of trained codes: 1 and 2 bits, which format 6 coded as MinMax codes.
+const TRAINED_FORMAT: i64 = 7;
+
+/// The one format of an index of codes of `bits` that this version reads and writes.
+pub(super) fn format_of(bits: u8) -> i64 {
+    if CodeBits::from_width(bits).is_some_and(CodeBits::trained) {
+        TRAINED_FORMAT
+    } else {
+        FORMAT
+    }
+}
 
 /// The settings that a `meta` table writes down, each only where it is not the default. `None` where a value is none that a
 /// setting takes.
@@ -73,6 +96,18 @@ const SWEEP: u32 = 8;
 /// The start of the names of an index's tables and triggers. SQLite's names do not tell letter cases apart.
 pub(super) fn prefix(name: &str) -> String {
     format!("{PREFIX}{}", name.to_ascii_lowercase())
+}
+
+/// Refuses vectors that codes of this width cannot be made of.
+pub(super) fn fits_codes(bits: CodeBits, dimensions: usize) -> Result<()> {
+    if bits.trained() && dimensions > spherical::max_dimensions(bits as usize) {
+        return Err(fail(format!(
+            "quantization_bits = {} takes vectors of at most {} numbers, not {dimensions}",
+            bits as usize,
+            spherical::max_dimensions(bits as usize)
+        )));
+    }
+    Ok(())
 }
 
 /// What an index is over.
@@ -131,12 +166,15 @@ impl Meta {
                 _ => metric = Some(r.get::<_, String>(1)?),
             }
         }
-        if format > FORMAT {
+        if format > TRAINED_FORMAT {
             return Err(fail(format!(
-                "index '{name}' was written in format {format} by a newer humemdb-vector; this one reads format {FORMAT}: update it"
+                "index '{name}' was written in format {format} by a newer humemdb-vector; this one reads formats up to {TRAINED_FORMAT}: update it"
             )));
         }
-        if (1..FORMAT).contains(&format) {
+        let current = bits
+            .and_then(|b: i64| u8::try_from(b).ok())
+            .map_or(FORMAT, format_of);
+        if (1..current).contains(&format) {
             return Err(fail(format!(
                 "index '{name}' was made in format {format} by an older version: drop the index and create it again"
             )));
@@ -163,7 +201,7 @@ impl Meta {
                 Ok(dimensions),
                 Some((metric, vector_type)),
                 Some((graph, bits)),
-            ) if format == FORMAT => {
+            ) if format == current => {
                 let meta = Meta {
                     p,
                     table,
@@ -338,6 +376,7 @@ impl Meta {
         // a blob that is no vector is refused where it is read
         self.dimensions = dimensions.flatten().unwrap_or(0);
         if self.dimensions > 0 {
+            fits_codes(self.bits, self.dimensions)?;
             conn.execute(
                 &format!(
                     "INSERT INTO main.{}_meta(k, v) VALUES('dimensions', ?1)",
@@ -464,15 +503,22 @@ fn coder(conn: &Connection, meta: &Meta) -> Result<Option<Arc<Coder>>> {
         ))?
         .query_row([], |r| r.get(0))
         .optional()?;
-    center
-        .zip(scale)
-        .map(|(c, scale)| {
-            let center = form::decode(&c).unwrap_or_default();
-            Coder::new(meta.dimensions, meta.cosine(), center, scale, meta.bits)
-                .map(Arc::new)
-                .map_err(fail)
-        })
-        .transpose()
+    let Some((center, scale)) = center.zip(scale) else {
+        return Ok(None);
+    };
+    let center = form::decode(&center).unwrap_or_default();
+    let mut coder =
+        Coder::new(meta.dimensions, meta.cosine(), center, scale, meta.bits).map_err(fail)?;
+    if meta.bits.trained() {
+        let saved: Vec<u8> = conn
+            .prepare_cached(&format!(
+                "SELECT v FROM main.{}_meta WHERE k = 'quantizer'",
+                meta.p
+            ))?
+            .query_row([], |r| r.get(0))?;
+        coder = coder.load(&saved).map_err(fail)?;
+    }
+    Ok(Some(Arc::new(coder)))
 }
 
 /// The whole index as `conn` sees it.
@@ -1274,7 +1320,131 @@ fn put(
         token,
         ..stamp
     };
-    u.open = Some(open);
+    let rows = View {
+        store: &store.read(),
+        changes: &open.changes,
+    }
+    .nodes();
+    u.open = match retrain(
+        conn,
+        meta,
+        &coder,
+        rows,
+        ids.len() as u64,
+        open.stamp,
+        tuning,
+    )? {
+        Some(anew) => anew,
+        None => Some(open),
+    };
+    Ok(())
+}
+
+/// After `written` more rows of a graph of `rows` nodes at `stamp`: where that is time to look, and the mean of the rows is
+/// farther from that of the rows that `coder` was trained on than the rows are from their own mean, the graph is made anew
+/// from the table, center, scale, and quantizer too. New codes alone would not do: the links that were made by codes that say
+/// little of the rows lead nowhere in particular. `None` where the graph is left as it is; else what [`start`] gives.
+fn retrain(
+    conn: &Connection,
+    meta: &Meta,
+    coder: &Coder,
+    rows: usize,
+    written: u64,
+    stamp: Stamp,
+    tuning: Tuning,
+) -> Result<Option<Option<Open>>> {
+    if !meta.bits.trained() {
+        return Ok(None);
+    }
+    let p = &meta.p;
+    let mut count = conn.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO main.{p}_meta(k, v) VALUES('changed', ?1)"
+    ))?;
+    let changed: u64 = conn
+        .prepare_cached(&format!("SELECT v FROM main.{p}_meta WHERE k = 'changed'"))?
+        .query_row([], |r| r.get::<_, i64>(0))
+        .optional()?
+        .unwrap_or(0) as u64
+        + written;
+    if changed < LOOK_EVERY.0.max(rows as u64 / LOOK_EVERY.1) {
+        count.execute([changed as i64])?;
+        return Ok(None);
+    }
+    count.execute([0])?;
+    // a quantizer is trained on no fewer rows than a graph starts with
+    // and on no fewer vectors that are apart: where the table holds fewer, the graph stays as it is
+    if rows < START_AT
+        || !moved_away(conn, meta, coder)?
+        || first_apart(conn, meta)?.ids.len() < START_AT
+    {
+        return Ok(None);
+    }
+    for table in ["code", "link", "same", "hash"] {
+        conn.execute(&format!("DELETE FROM main.{p}_{table}"), [])?;
+    }
+    // without `center` there is no graph, and `start` makes one
+    conn.execute(
+        &format!("DELETE FROM main.{p}_meta WHERE k IN ('center', 'scale', 'quantizer')"),
+        [],
+    )?;
+    start(conn, meta, stamp, None, tuning).map(Some)
+}
+
+/// Whether the mean of [`SAMPLE`] rows of the graph, spread over its slots, is farther from that of the rows that `coder` was
+/// trained on than they are from it.
+fn moved_away(conn: &Connection, meta: &Meta, coder: &Coder) -> Result<bool> {
+    let p = &meta.p;
+    let last: i64 = conn
+        .prepare_cached(&format!("SELECT ifnull(max(slot), 0) FROM main.{p}_code"))?
+        .query_row([], |r| r.get(0))?;
+    let first = i64::from(START) + 1;
+    let slots = (last - i64::from(START)).max(0) as usize;
+    let take = slots.min(SAMPLE);
+    // the next slot that holds a node: after deletes many hold none, and those can be every one that a fixed stride names
+    let mut named = conn.prepare_cached(&format!(
+        "SELECT slot, id FROM main.{p}_code WHERE slot >= ?1 ORDER BY slot LIMIT 1"
+    ))?;
+    let mut seen = 0;
+    let (mut mean, mut squares, mut n) = (vec![0.0f64; meta.dimensions], 0.0f64, 0usize);
+    // in u64: a row's number times the slots can be more than a usize of 32 bits holds
+    let bound = |i: usize| (i as u64 * slots as u64 / take as u64) as usize;
+    for i in 0..take {
+        let (from, to) = (bound(i), bound(i + 1));
+        let slot = first + (from + (i.wrapping_mul(2_654_435_761) >> 16) % (to - from)) as i64;
+        let next: Option<(i64, i64)> = named
+            .query_row([slot], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((slot, id)) = next
+            && slot > seen
+            && let Some(v) = meta.row(conn, id)?
+        {
+            seen = slot;
+            for (sum, x) in mean.iter_mut().zip(coder.moved(&prepare(v, meta.cosine()))) {
+                *sum += f64::from(x);
+                squares += f64::from(x).powi(2);
+            }
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return Ok(false);
+    }
+    mean.iter_mut().for_each(|x| *x /= n as f64);
+    let spread = squares / n as f64 - mean.iter().map(|x| x * x).sum::<f64>();
+    let mean: Vec<f32> = mean.iter().map(|&x| x as f32).collect();
+    coder.left_behind(&mean, spread).map_err(fail)
+}
+
+/// Saves what the codes of the graph are made with.
+fn keep_coder(conn: &Connection, p: &str, coder: &Coder) -> Result<()> {
+    let mut keep = conn.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO main.{p}_meta(k, v) VALUES(?1, ?2)"
+    ))?;
+    keep.execute(params!["center", form::float32(coder.center())])?;
+    keep.execute(params!["scale", coder.scale()])?;
+    if let Some(quantizer) = coder.quantizer().map_err(fail)? {
+        keep.execute(params!["quantizer", quantizer])?;
+    }
     Ok(())
 }
 
@@ -1443,6 +1613,46 @@ fn apart_from_all(others: &[f32], v: &[f32], cosine: bool) -> bool {
         .all(|(d, o)| *d > 1e-6 * usual && *d > 1e-10 * length.max(square(o)))
 }
 
+/// The first vectors of the table that are apart, no more than a graph starts with, their rows, and the number of rows with
+/// a vector.
+struct Apart {
+    vectors: Vec<f32>,
+    ids: Vec<i64>,
+    rows_held: usize,
+}
+
+fn first_apart(conn: &Connection, meta: &Meta) -> Result<Apart> {
+    let cosine = meta.cosine();
+    let mut apart = Apart {
+        vectors: Vec::new(),
+        ids: Vec::new(),
+        rows_held: 0,
+    };
+    let mut q = conn.prepare(&meta.rows_sql())?;
+    let mut rows = q.query([])?;
+    while let Some(r) = rows.next()? {
+        let Some(v) = meta.floats(r.get_ref(1)?)? else {
+            continue;
+        };
+        apart.rows_held += 1;
+        if apart.ids.len() < START_AT {
+            let v = prepare(v, cosine);
+            if apart_from_all(&apart.vectors, &v, cosine) {
+                apart.vectors.extend(v);
+                apart.ids.push(r.get(0)?);
+            }
+        }
+    }
+    Ok(apart)
+}
+
+/// Whether the row at `at` is the one that a quantizer is trained on of its interval of `every` rows. Its place in the interval
+/// differs from one interval to the next, so that rows which come at a stride are not all passed over, and is the same each time.
+fn taken(at: usize, every: usize) -> bool {
+    let (at, every) = (at as u64, every as u64);
+    ((at / every).wrapping_mul(2_654_435_761) >> 16) % every == at % every
+}
+
 /// Before the graph has started: counts `vector`, a row that was just written, or looks at the table; starts the graph once the table
 /// holds [`START_AT`] vectors that are apart. The vectors counted so far are kept in `first`, so that a write compares with them and
 /// looks at the table only when they are enough.
@@ -1470,29 +1680,12 @@ fn start(
             return Ok(None);
         }
     }
-    // the first vectors of the table that are apart, and the number of its rows with a vector
-    let mut first: Vec<f32> = Vec::new();
-    let mut first_ids: Vec<i64> = Vec::new();
-    let mut counted = 0;
-    let mut rows_held = 0usize;
-    {
-        let mut q = conn.prepare(&meta.rows_sql())?;
-        let mut rows = q.query([])?;
-        while let Some(r) = rows.next()? {
-            let Some(v) = meta.floats(r.get_ref(1)?)? else {
-                continue;
-            };
-            rows_held += 1;
-            if counted < START_AT {
-                let v = prepare(v, cosine);
-                if apart_from_all(&first, &v, cosine) {
-                    first.extend(v);
-                    first_ids.push(r.get(0)?);
-                    counted += 1;
-                }
-            }
-        }
-    }
+    let Apart {
+        vectors: first,
+        ids: first_ids,
+        rows_held,
+    } = first_apart(conn, meta)?;
+    let counted = first_ids.len();
     conn.execute(&format!("DELETE FROM main.{p}_first"), [])?;
     // no vector at all: the index may not have its dimensions yet
     if counted == 0 || !on_file(conn) {
@@ -1508,15 +1701,26 @@ fn start(
     // the sample: the first vectors that are apart, and rows spread over the table, none twice
     let mut seen: HashSet<u64> = first.chunks_exact(meta.dimensions).map(hash).collect();
     let mut sample = first;
-    let every = rows_held.div_ceil(SAMPLE).max(1);
+    let wanted = if meta.bits.trained() {
+        TRAINING.min(TRAINING_BYTES / (meta.dimensions * size_of::<f32>())) - START_AT
+    } else {
+        SAMPLE
+    };
+    let every = rows_held.div_ceil(wanted).max(1);
     let mut q = conn.prepare(&meta.rows_sql())?;
     let mut rows = q.query([])?;
+    let trained = meta.bits.trained();
     let mut at = 0usize;
     while let Some(r) = rows.next()? {
         let Some(v) = meta.floats(r.get_ref(1)?)? else {
             continue;
         };
-        if at.is_multiple_of(every) {
+        let take = if trained {
+            taken(at, every)
+        } else {
+            at.is_multiple_of(every)
+        };
+        if take {
             let v = prepare(v, meta.cosine());
             if seen.insert(hash(&v)) {
                 sample.extend(v);
@@ -1528,9 +1732,12 @@ fn start(
 
     let (middle, usual) = graph::middle(&sample, meta.dimensions, cosine).map_err(fail)?;
     let scale = 1.0 / usual;
-    let coder = Arc::new(
-        Coder::new(meta.dimensions, cosine, middle.clone(), scale, meta.bits).map_err(fail)?,
-    );
+    let mut coder =
+        Coder::new(meta.dimensions, cosine, middle.clone(), scale, meta.bits).map_err(fail)?;
+    if meta.bits.trained() {
+        coder = coder.train(sample).map_err(fail)?;
+    }
+    let coder = Arc::new(coder);
     let start = Node {
         ids: Ids::one(0),
         named: 0,
@@ -1641,14 +1848,7 @@ fn start(
         };
         save(conn, p, view, &all)?;
     }
-    conn.execute(
-        &format!("INSERT INTO main.{p}_meta(k, v) VALUES('center', ?1)"),
-        [form::float32(coder.center())],
-    )?;
-    conn.execute(
-        &format!("INSERT INTO main.{p}_meta(k, v) VALUES('scale', ?1)"),
-        [scale],
-    )?;
+    keep_coder(conn, p, &coder)?;
     let token = log(conn, p, stamp.seq + 1, None, 0, None)?;
     let stamp = Stamp {
         seq: stamp.seq + 1,
@@ -1673,4 +1873,27 @@ fn keep(conn: &Connection, p: &str, id: i64, v: &[f32]) -> Result<()> {
     conn.prepare_cached(&format!("INSERT INTO main.{p}_first(id, v) VALUES(?1, ?2)"))?
         .execute(params![id, form::float32(v)])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::taken;
+
+    #[test]
+    fn one_row_of_each_interval_is_taken_at_every_place_in_it() {
+        for every in [1usize, 2, 3, 4, 7, 16] {
+            let mut places = vec![0; every];
+            for interval in 0..1_000 {
+                let mut rows =
+                    (interval * every..(interval + 1) * every).filter(|&at| taken(at, every));
+                places[rows.next().unwrap() % every] += 1;
+                assert_eq!(rows.next(), None, "{every}");
+            }
+            // no place is passed over, and none gets much less than its share
+            assert!(
+                places.iter().all(|&n| n > 500 / every),
+                "{every}: {places:?}"
+            );
+        }
+    }
 }

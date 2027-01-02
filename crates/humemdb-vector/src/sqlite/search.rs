@@ -552,6 +552,11 @@ fn candidates(
         return Ok(None);
     }
     let v = prepare(query.to_vec(), meta.cosine());
+    // every row is compared for a query that no code can hold
+    if coder.clips(&v) {
+        u.open = taken;
+        return Ok(None);
+    }
     let list = list_length(
         session.tuning.search_list_size,
         k,

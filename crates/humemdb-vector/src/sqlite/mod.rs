@@ -449,12 +449,13 @@ fn make(
             graph.build_list_size
         )));
     }
-    if CodeBits::from_width(graph.quantization_bits).is_none() {
+    let Some(bits) = CodeBits::from_width(graph.quantization_bits) else {
         return Err(fail(format!(
             "quantization_bits = {} needs a little-endian machine",
             graph.quantization_bits
         )));
-    }
+    };
+    index::fits_codes(bits, dimensions.unwrap_or(0))?;
     write::refuse_shadows(conn)?;
     if dimensions == Some(0) {
         return Err(fail("a vector has at least one dimension"));
@@ -512,7 +513,7 @@ fn make(
         }
         put.execute(("metric", metric.name()))?;
         put.execute(("type", vectors.vector_type.name()))?;
-        put.execute(("format", index::FORMAT))?;
+        put.execute(("format", index::format_of(graph.quantization_bits)))?;
         let default = GraphSettings::default();
         if graph.quantization_bits != default.quantization_bits {
             put.execute(("bits", graph.quantization_bits))?;

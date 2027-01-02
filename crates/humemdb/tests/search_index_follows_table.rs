@@ -654,3 +654,65 @@ fn a_column_rename_keeps_the_tokenizer_of_the_index() {
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A full-text index is not made again while a temp table or view hides its table, which it would
+/// be filled and fed from (#1380). What renames no indexed text or key goes through.
+#[test]
+fn a_column_rename_is_refused_while_a_temp_object_hides_the_table() {
+    let hiding = [
+        "CREATE TEMP TABLE z(id, b, title); INSERT INTO temp.z VALUES (1, 'fig', 'fig')",
+        "CREATE TEMP VIEW z AS SELECT 1 AS x",
+    ];
+    for (key, temp) in ["INTEGER", "TEXT"]
+        .into_iter()
+        .flat_map(|key| hiding.map(|temp| (key, temp)))
+    {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE z(id {key} PRIMARY KEY, b TEXT, e BLOB); \
+             INSERT INTO z VALUES (1, 'kiwi', vector_from_json('[1,0]'))"
+        ))
+        .unwrap();
+        db.cypher(FULLTEXT, &[]).unwrap();
+        db.execute(VECTOR, &[]).unwrap();
+        db.execute_batch(temp).unwrap();
+        let before = objects(&db);
+        let e = db
+            .execute("ALTER TABLE main.z RENAME COLUMN b TO title", &[])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("named z hides the table to index"),
+            "{key} {temp}: {e}"
+        );
+        assert_eq!(objects(&db), before);
+        // the vector index follows its column, and both follow the table
+        db.execute("ALTER TABLE main.z RENAME COLUMN e TO v", &[])
+            .unwrap();
+        db.execute("ALTER TABLE main.z RENAME TO y", &[]).unwrap();
+        db.execute(
+            if temp.contains("VIEW") {
+                "DROP VIEW temp.z"
+            } else {
+                "DROP TABLE temp.z"
+            },
+            &[],
+        )
+        .unwrap();
+        db.execute("ALTER TABLE y RENAME COLUMN b TO title", &[])
+            .unwrap();
+        let rows = db
+            .cypher(SEARCH, &[("q", Value::Text("title:kiwi".into()))])
+            .unwrap();
+        assert_eq!(rows.to_values().len(), 1, "{key} {temp}");
+        db.execute(
+            "INSERT INTO y VALUES (2, 'plum', vector_from_json('[0,1]'))",
+            &[],
+        )
+        .unwrap();
+        let rows = db
+            .cypher(SEARCH, &[("q", Value::Text("plum".into()))])
+            .unwrap();
+        assert_eq!(rows.to_values().len(), 1, "{key} {temp}");
+    }
+}

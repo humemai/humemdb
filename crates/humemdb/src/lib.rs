@@ -4381,6 +4381,13 @@ impl Connection {
                     // SQLite reads the views again as it renames, and one may read an FTS5 table:
                     // the indexes are dropped after it
                     self.execute(sql, &[])?;
+                    // what makes an index again names the table without `main.`
+                    if let Some((name, ..)) = again.first() {
+                        self.refuse_hidden(
+                            table,
+                            &format!("RENAME COLUMN under the index {name}"),
+                        )?;
+                    }
                     for (name, ..) in &again {
                         self.drop_search_index(sh, name)?;
                     }
@@ -4421,6 +4428,18 @@ impl Connection {
         let ended = bracket(end);
         out?;
         ended
+    }
+
+    /// Refuse `statement`, which makes an index of `table`, where a temp table or view of the name
+    /// would take the place of the table in what fills the index and feeds it (#583, #1380).
+    fn refuse_hidden(&self, table: &str, statement: &str) -> Result<()> {
+        if !self.shadowed_by_temp(table)? {
+            return Ok(());
+        }
+        Err(Error::Misuse(crate::Message::with_fix(
+            format!("{statement}: a temp table or view named {table} hides the table to index: "),
+            "drop it, or rename it, and run the statement again",
+        )))
     }
 
     /// `DROP INDEX` of the search index `name`, if it is there.
@@ -4495,16 +4514,7 @@ impl Connection {
         let mut c = parsed.map_err(Error::Misuse)?;
         // the backfill and the triggers name the table unqualified, which a temp table of the name
         // would take: the index is of `main`'s table, so the statement is refused (#583)
-        if self.shadowed_by_temp(&c.table)? {
-            return Err(Error::Misuse(crate::Message::with_fix(
-                format!(
-                    "CREATE VECTOR INDEX {}: a temp table or view named {} hides the table to index: \
-                 ",
-                    c.name, c.table
-                ),
-                "drop it, or rename it, and run the statement again",
-            )));
-        }
+        self.refuse_hidden(&c.table, &format!("CREATE VECTOR INDEX {}", c.name))?;
         let mapping = self.current_mapping(sh)?;
         // triggers have a namespace of their own, so only tables, views and indexes take a name
         let generated = c.generated_name;

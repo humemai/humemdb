@@ -28,7 +28,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use humemdb_cypher::{Access, CopyRead, Program, Step};
+use humemdb_cypher::{Access, CopyRead, Program, Step, TAG_MARK};
 
 use crate::{
     Connection, Database, Engine, Error, MappingVersion, Ran, Result, Routed, Rows, Type, Value,
@@ -140,7 +140,9 @@ fn decode(program: &Program, rows: &Rows) -> Option<Rows> {
         for (cell, ty) in row.iter().zip(program.column_types.iter()) {
             let v = match (cell.to_value(), ty) {
                 (Value::Integer(n), Type::Boolean) => Value::Boolean(n != 0),
-                (Value::Text(t), ty) if ty.is_json() || t.contains('\u{1}') => return None,
+                (Value::Text(t), ty) if ty.is_json() || t.contains(['\u{1}', TAG_MARK]) => {
+                    return None;
+                }
                 (v, _) => v,
             };
             out.push_value(v).ok()?;

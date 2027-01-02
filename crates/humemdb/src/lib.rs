@@ -105,7 +105,8 @@ use std::time::{Duration, Instant};
 use humemdb_cypher::resolve::Notice;
 use humemdb_cypher::write::{self, CARRIED, GONE, HELD};
 use humemdb_cypher::{
-    Access, CheckedValue, Dialect, ParameterCheck, Program, REFUSAL_PREFIX, Step, Unkept,
+    Access, CheckedValue, Dialect, LABELS_KEY, ParameterCheck, Program, REFUSAL_PREFIX, Step,
+    TAG_MARK, TYPE_KEY, Unkept,
 };
 use humemdb_vector::Tuning;
 use rusqlite::hooks::{AuthContext, Authorization};
@@ -6584,9 +6585,41 @@ fn read_entity(
     ))))
 }
 
+/// The first byte of [`TAG_MARK`] in UTF-8.
+const TAG_LEAD: u8 = 0xef;
+
+/// `text` with [`LABELS_KEY`] and [`TYPE_KEY`] as `_labels` and `_type` where each is a key of a
+/// JSON object, also of one inside a string of another. [`TAG_MARK`] anywhere else is the
+/// user's, and stays.
+fn show_tags(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (key, shown) in [(LABELS_KEY, "_labels"), (TYPE_KEY, "_type")] {
+        for quote in ["\"", "\\\""] {
+            out = out.replace(
+                &format!("{quote}{key}{quote}:"),
+                &format!("{quote}{shown}{quote}:"),
+            );
+        }
+    }
+    out
+}
+
 /// A value of a Cypher result column, read with the column's type: booleans from 0 and 1, and
 /// lists, maps, nodes, and relationships parsed from their JSON text.
 fn decode(v: ValueRef<'_>, ty: &Type) -> Value {
+    // a node's labels and a relationship's type are held under marked keys, which no property
+    // has; a result shows them as `_labels` and `_type`, also in a text made from one
+    let shown;
+    let v = match v {
+        ValueRef::Text(t) if t.contains(&TAG_LEAD) => match std::str::from_utf8(t) {
+            Ok(text) if text.contains(TAG_MARK) => {
+                shown = show_tags(text);
+                ValueRef::Text(shown.as_bytes())
+            }
+            _ => v,
+        },
+        v => v,
+    };
     let value = match v {
         ValueRef::Integer(i) if *ty == Type::Boolean => Value::Boolean(i != 0),
         ValueRef::Text(t) if ty.is_json() => {
@@ -6615,7 +6648,9 @@ fn decode(v: ValueRef<'_>, ty: &Type) -> Value {
 fn push_decoded(rows: &mut Rows, v: ValueRef<'_>, ty: &Type) -> Result<()> {
     match v {
         ValueRef::Integer(_) if *ty == Type::Boolean => rows.push_value(decode(v, ty)),
-        ValueRef::Text(t) if ty.is_json() || t.contains(&1) => rows.push_value(decode(v, ty)),
+        ValueRef::Text(t) if ty.is_json() || t.iter().any(|&b| b == 1 || b == TAG_LEAD) => {
+            rows.push_value(decode(v, ty))
+        }
         v => rows.push_sql(v),
     }
 }

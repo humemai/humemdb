@@ -390,8 +390,21 @@ impl ParameterCheck {
     }
 }
 
+/// The first character of [`LABELS_KEY`] and [`TYPE_KEY`], a noncharacter of Unicode. A host
+/// shows the two keys of a result's JSON as `_labels` and `_type`. In an object they come last,
+/// so they then replace a property of the same name.
+pub const TAG_MARK: char = '\u{fdd0}';
+
+/// The key that the JSON object of a node holds its labels under. It is not `_labels`, which a
+/// property can be named (see [`TAG_MARK`]).
+pub const LABELS_KEY: &str = "\u{fdd0}_labels";
+
+/// The key that the JSON object of a relationship holds its type under (see [`LABELS_KEY`]).
+pub const TYPE_KEY: &str = "\u{fdd0}_type";
+
 /// A result column: its name and its Cypher type. A node comes as a JSON object of its
-/// properties with `_labels`, a relationship with `_type`; lists and maps as JSON text; booleans
+/// properties with its labels under [`LABELS_KEY`], a relationship with its type under
+/// [`TYPE_KEY`]; lists and maps as JSON text; booleans
 /// as 0 and 1; dates and datetimes as ISO-8601 text. Inside a map (a map literal, a map
 /// projection, `properties()`), a date comes as `{"$date": text}` and a datetime as
 /// `{"$datetime": text}`, since the column type cannot say which entries they are.

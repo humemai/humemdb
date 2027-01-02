@@ -374,7 +374,7 @@ print(result.data())
 
 ## Path length and shortestPath
 
-From 0.11.0, `MATCH p = (a:Person)-[:KNOWS*0..2]->(b) RETURN p` returns the whole path as a map with two entries. `nodes` and `relationships` hold the same ordered lists as `nodes(p)` and `relationships(p)`. This works for fixed paths and bounded reads. A zero-hop path contains the start node and no relationships. Elements follow the pattern from left to right, even for an arrow pointing left. A repeated node appears at each visit. The path and both lists are null when an `OPTIONAL MATCH` finds no path.
+From 0.11.0, `MATCH p = (a:Person)-[:KNOWS*0..2]->(b) RETURN p` returns the whole path as a map with two entries. `nodes` and `relationships` hold the same ordered lists as `nodes(p)` and `relationships(p)`. This works for fixed paths and bounded reads. A zero-hop path contains the start node and no relationships. A returned node is a map of its properties with `_labels`, and a relationship one with `_type`. In such a map the labels or type replace a property of the same name; read that property in the query, as in `[r IN relationships(p) | r._type]`, which gives the property and never the type. Elements follow the pattern from left to right, even for an arrow pointing left. A repeated node appears at each visit. The path and both lists are null when an `OPTIONAL MATCH` finds no path.
 
 Return the path as its own column, optionally with an alias. To sort, use its length, as in `RETURN p AS route ORDER BY length(route)`. HumemDB refuses whole paths in writes, comparisons, aggregates, grouping, and `RETURN DISTINCT`. Two distinct paths can have the same visible properties.
 

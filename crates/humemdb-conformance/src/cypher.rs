@@ -20,8 +20,8 @@ use humemdb_cypher::resolve::Type;
 use humemdb_cypher::syntax::ast;
 use humemdb_cypher::write::Stopped;
 use humemdb_cypher::{
-    Access, CheckedValue, Dialect, Error, Options, ParameterCheck, Program, REFUSAL_PREFIX, Step,
-    Unkept, compile_with_types,
+    Access, CheckedValue, Dialect, Error, LABELS_KEY, Options, ParameterCheck, Program,
+    REFUSAL_PREFIX, Step, TYPE_KEY, Unkept, compile_with_types,
 };
 use rusqlite::Connection;
 use rusqlite::types::{Value as Sql, ValueRef};
@@ -483,8 +483,8 @@ impl Adapted {
         match v {
             Value::Array(a) => Value::Array(a.into_iter().map(|x| self.tag(x)).collect()),
             Value::Object(mut o) => {
-                let labels = o.remove("_labels");
-                let rel_type = o.remove("_type");
+                let labels = o.remove(LABELS_KEY);
+                let rel_type = o.remove(TYPE_KEY);
                 let (owner, node) = match (&labels, &rel_type) {
                     (Some(Value::Array(l)), _) => (
                         Some(

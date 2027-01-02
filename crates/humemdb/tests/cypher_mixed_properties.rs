@@ -381,3 +381,130 @@ fn an_aggregate_is_looked_for_in_a_list_of_a_map() {
         .to_values();
     assert_eq!(format!("{got:?}"), "[[Boolean(true)]]");
 }
+
+/// Keys of a JSON value: `m.k` is true in row 1, 1 in row 2, false in row 3, and absent in row 4.
+fn keys() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE K(id INT64, g STRING, m STRING, PRIMARY KEY (id));
+         INSERT INTO K VALUES (1, 'x', '{\"k\": true}'), (2, 'x', '{\"k\": 1}'),
+            (3, 'y', '{\"k\": false}'), (4, 'y', '{}');",
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn a_value_that_carries_its_type_is_a_predicate_only_as_a_boolean() {
+    let db = keys();
+    for q in [
+        "MATCH (n:K) WHERE n.m.k RETURN n.id",
+        "MATCH (n:K) WHERE NOT n.m.k RETURN n.id",
+        "MATCH (n:K) WHERE n.m.k AND n.id > 0 RETURN n.id",
+        "MATCH (n:K) WHERE n.id > 0 AND (n.m.k OR false) RETURN n.id",
+        "MATCH (n:K) RETURN n.m.k XOR true",
+        "MATCH (n:K) RETURN CASE WHEN n.m.k THEN 1 ELSE 0 END",
+        "MATCH (n:K) WITH n.m.k AS k WHERE k RETURN k",
+        "MATCH (n:K) RETURN any(x IN [n.id] WHERE n.m.k)",
+        "MATCH (n:K) RETURN [x IN [n.id] WHERE n.m.k | x]",
+        "MATCH (n:K) WHERE EXISTS { MATCH (o:K) WHERE o.id = n.id AND o.m.k } RETURN n.id",
+    ] {
+        let got = rows(&db, q);
+        assert!(got.contains("TypeError"), "{q}: {got}");
+    }
+    // a null that a branch gives is no value of another type
+    check(&[
+        (
+            "MATCH (n:A {id: 5}) RETURN NOT (CASE WHEN n.id = 5 THEN n.s ELSE false END)",
+            "null",
+        ),
+        (
+            "MATCH (n:A {id: 5}) RETURN (CASE WHEN n.id = 5 THEN n.s ELSE 1 END) - 1",
+            "null",
+        ),
+        (
+            "MATCH (n:A|B {id: 1}) RETURN toString(CASE WHEN toString(n.id) = '1' THEN n.flag ELSE false END)",
+            "'true'",
+        ),
+    ]);
+    let only = "MATCH (n:K) WHERE n.id <> 2";
+    for (q, want) in [
+        ("AND n.m.k RETURN n.id", "1"),
+        ("AND NOT n.m.k RETURN n.id", "3"),
+        (
+            "RETURN CASE WHEN n.m.k THEN n.id ELSE 0 END AS c ORDER BY c",
+            "0; 0; 1",
+        ),
+    ] {
+        let q = format!("{only} {q}");
+        assert_eq!(rows(&db, &q), want, "{q}");
+    }
+}
+
+#[test]
+fn min_and_max_order_booleans_before_numbers() {
+    let db = keys();
+    for (q, want) in [
+        ("MATCH (n:K) RETURN min(n.m.k), max(n.m.k)", "false,1"),
+        (
+            "MATCH (n:K) RETURN n.g AS g, min(n.m.k), max(n.m.k) ORDER BY g",
+            "'x',true,1; 'y',false,false",
+        ),
+        (
+            "MATCH (n:K) WITH min(n.m.k) AS lo, max(n.m.k) AS hi RETURN lo = false, hi = true",
+            "true,false",
+        ),
+        (
+            "MATCH (n:K) RETURN {a: min(n.m.k)}, [max(n.m.k)]",
+            "{a:false},[1]",
+        ),
+        (
+            "MATCH (n:K) RETURN size(max(n.m.z)), max(n.m.k) + 1",
+            "null,2",
+        ),
+        (
+            "MATCH (n:K) WHERE n.id = 4 RETURN min(n.m.k), max(n.m.k)",
+            "null,null",
+        ),
+        (
+            "MATCH (n:K) WITH n.g AS g, max(n.m.k) AS hi WHERE g = 'y' RETURN toString(hi)",
+            "'false'",
+        ),
+    ] {
+        assert_eq!(rows(&db, q), want, "{q}");
+    }
+    // a property that tables give different types, and text below a boolean
+    check(&[
+        ("MATCH (n:A|B) RETURN min(n.flag), max(n.flag)", "false,1"),
+        ("MATCH (n:A|B) RETURN min(n.s), max(n.s)", "'1',7"),
+    ]);
+}
+
+#[test]
+fn to_string_of_a_key_writes_a_boolean_by_its_name() {
+    let db = keys();
+    for (q, want) in [
+        (
+            "MATCH (n:K) RETURN toString(n.m.k) AS t ORDER BY n.id",
+            "'true'; '1'; 'false'; null",
+        ),
+        (
+            "MATCH (n:K {id: 1}) RETURN toString(head([n.m.k]))",
+            "'true'",
+        ),
+        (
+            "MATCH (n:K {id: 1}) RETURN toString(coalesce(n.m.z, n.m.k))",
+            "'true'",
+        ),
+        (
+            "MATCH (n:K) RETURN toString(min(n.m.k)), toString(max(n.m.k))",
+            "'false','1'",
+        ),
+        (
+            "MATCH (n:K {id: 1}) RETURN toString(toString(n.m.k))",
+            "'true'",
+        ),
+    ] {
+        assert_eq!(rows(&db, q), want, "{q}");
+    }
+}

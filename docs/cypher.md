@@ -74,7 +74,7 @@ Run `ANALYZE` through the same database handle after a large change or reusing t
 
 ## One of several labels
 
-`(n:A|B)` matches a node that has the label `A` or the label `B`, and reads the tables of both. A property that one table lacks is null on its nodes, and `labels(n)` tells them apart. The two tables may give a property different types: each node keeps the type of its own table, so a `true` does not equal `1`, and a text `'1'` does not equal the number `1`, in comparisons, `DISTINCT`, grouping, and results. `ORDER BY` puts such values in Neo4j's order between types: lists, then strings, then booleans, then numbers. Such a comparison always runs on SQLite, also where DuckDB is on. Relationship types that disagree behave the same way. It works wherever a `MATCH`, `OPTIONAL MATCH`, `EXISTS { }`, or pattern predicate names a node. Name the labels where the variable is first matched.
+`(n:A|B)` matches a node that has the label `A` or the label `B`, and reads the tables of both. A property that one table lacks is null on its nodes, and `labels(n)` tells them apart. The two tables may give a property different types: each node keeps the type of its own table, so a `true` does not equal `1`, and a text `'1'` does not equal the number `1`, in comparisons, `DISTINCT`, grouping, and results. `ORDER BY`, `min()`, and `max()` put such values in Neo4j's order between types: lists, then strings, then booleans, then numbers. Where a boolean is taken, as in `WHERE`, a value that is no boolean is a `TypeError`. Such a comparison always runs on SQLite, also where DuckDB is on. Relationship types that disagree behave the same way. It works wherever a `MATCH`, `OPTIONAL MATCH`, `EXISTS { }`, or pattern predicate names a node. Name the labels where the variable is first matched.
 
 ```python
 import humemdb
@@ -1027,6 +1027,8 @@ A value of unknown type keeps its type in every operator, so these read as Neo4j
 |---|---|
 | `RETURN $m.x` and `WITH`, `collect()`, `head()`, `[0]`, `coalesce()` of it | the value comes back as it went in: `true` is no `1`, `'3'` is no `3`, `1.0` is no `1` |
 | `DISTINCT` and `=` over values of two types | `1`, `'1'`, `true` are three values |
+| `WHERE x`, `CASE WHEN x`, `AND`, `OR`, `XOR`, `NOT`, and the condition of `all()` or of a list comprehension, where `x` is a value from a map, a list, or a property that tables give different types (from 0.14.0) | a boolean or null; any other value is a `TypeError`, so compare it, as in `WHERE x = 1` |
+| `min()`, `max()` over values of several types (from 0.14.0 for such values) | Neo4j's order between types: maps, lists, strings, booleans, numbers. `min()` of `true` and `1` is `true` |
 | `[1, 2] = [1.0, 2]`, `{a: 1} = {a: 1.0}` | true; a null element gives null unless another element already differs. An integer beside a real compares exactly: `[9007199254740993] = [9007199254740992.0]` is false |
 | `'a' + true`, `'a' + $m.b` where `b` is `true` | `'atrue'`, however the boolean is held; `true + 1` is a `SyntaxError` when the types are known, and a `TypeError` when the value comes from a map or a list |
 | `x STARTS WITH 1`, `ENDS WITH`, `CONTAINS` over a non-text value | null |

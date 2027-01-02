@@ -1564,27 +1564,17 @@ fn and(mut es: Vec<SExpr>) -> SExpr {
     })
 }
 
-/// Whether `e` is a variable or a property, or a `coalesce` or `CASE` that picks from those and
-/// from literals.
-fn reads_plain_values(e: &Expr) -> bool {
-    let plain = |e: &Expr| {
-        matches!(
-            e,
-            Expr::Var(_)
-                | Expr::Prop(..)
-                | Expr::Null
-                | Expr::Bool(_)
-                | Expr::Int(_)
-                | Expr::Float(_)
-                | Expr::Str(_)
-        )
-    };
+/// Whether the value that `e` gives may come out of a `toString()` in it: what a `CASE` only
+/// tests does not.
+fn holds_to_string(e: &Expr) -> bool {
     match e {
-        Expr::Call(Func::Coalesce, args) => args.iter().all(plain),
-        Expr::Case(_, branches, otherwise) => {
-            branches.iter().all(|(_, then)| plain(then)) && otherwise.as_deref().is_none_or(plain)
-        }
-        e => plain(e),
+        Expr::Call(Func::ToString, _) => true,
+        Expr::Case(_, branches, otherwise) => branches
+            .iter()
+            .map(|(_, then)| then)
+            .chain(otherwise.as_deref())
+            .any(holds_to_string),
+        e => crate::resolve::children(e).into_iter().any(holds_to_string),
     }
 }
 
@@ -5988,7 +5978,9 @@ impl Planner<'_> {
     /// A value that carries its JSON type, as JSON text that nests as it is: a stored true stays
     /// true inside a list or a map, and as a result column.
     fn open_json(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
-        if matches!(e, Expr::Var(_) | Expr::Prop(..)) && self.b.is_open_key(self.m, e) {
+        if matches!(e, Expr::Var(_) | Expr::Prop(..) | Expr::Agg(..))
+            && self.b.is_open_key(self.m, e)
+        {
             return self.carried_json(e);
         }
         if self.b.is_open_key(self.m, e)
@@ -7210,11 +7202,12 @@ impl Planner<'_> {
         let word = |w: &str| SExpr::Str(w.into());
         let mut words: Vec<SExpr> = classes.iter().map(|w| word(w)).collect();
         words.push(word("null"));
-        let ok = SExpr::Binary(
-            SqlOp::Or,
-            Box::new(SExpr::IsNull(false, Box::new(k.clone()))),
-            Box::new(SExpr::InValues(Box::new(json_class(&k)), words)),
-        );
+        // (a branch of a CASE gives the type of its column, also where the value is null)
+        let ok = or(vec![
+            SExpr::IsNull(false, Box::new(k.clone())),
+            SExpr::IsNull(false, Box::new(v.clone())),
+            SExpr::InValues(Box::new(json_class(&k)), words),
+        ]);
         Ok(SExpr::Case {
             subject: None,
             branches: vec![(ok, v)],
@@ -7402,6 +7395,9 @@ impl Planner<'_> {
                 .map(|(_, e)| e.clone()));
         }
         match e {
+            Expr::Agg(a @ (Agg::Min | Agg::Max), _, Some(x)) if self.b.is_open_key(self.m, e) => {
+                return Ok(Some(self.kinded_extreme(*a, x)?.1));
+            }
             Expr::Prop(v, name) if self.b.is_open_key(self.m, e) => {
                 return Ok(Some(self.stored_kind(self.layout(*v)?, name)));
             }
@@ -7994,6 +7990,11 @@ impl Planner<'_> {
         };
         Ok(match f {
             Func::CountMatches => unreachable!("planned by `count_matches`"),
+            Func::Truth => {
+                let v = self.value(&args[0])?;
+                let message = "WHERE, CASE WHEN, AND, OR, XOR, and NOT take a boolean";
+                self.expect_kind(&args[0], v, &["b"], message)?
+            }
             Func::PathList => SExpr::Case {
                 subject: None,
                 branches: vec![(self.value(&args[0])?, self.value(&args[1])?)],
@@ -8082,8 +8083,8 @@ impl Planner<'_> {
                 one(SqlFn::BoolText, self)?
             }
             // a boolean that carries its type is `true` or `false`, not 1 or 0 (the test names
-            // the value again, so only where it is read from columns: nested calls would double
-            // the text at each level)
+            // the value again, so not around another toString(): nested calls would double the
+            // text at each level)
             Func::ToString => {
                 let v = self.value(&args[0])?;
                 let mut v = self.not_entity(
@@ -8091,7 +8092,7 @@ impl Planner<'_> {
                     v,
                     "toString() does not take a node or a relationship",
                 );
-                if reads_plain_values(&args[0]) {
+                if !holds_to_string(&args[0]) {
                     v = self.bool_text_of_kind(&args[0], v)?;
                 }
                 SExpr::Call(SqlFn::CastText, vec![v])
@@ -8391,6 +8392,9 @@ impl Planner<'_> {
         if distinct || matches!(a, Agg::Min | Agg::Max) {
             self.compare(x)?;
         }
+        if matches!(a, Agg::Min | Agg::Max) && self.b.is_open_key(self.m, x) {
+            return Ok(self.kinded_extreme(a, x)?.0);
+        }
         // integers never add up to NaN or an infinity
         let integers = self.b.type_of(self.m, x) == Type::Integer;
         Ok(match a {
@@ -8489,6 +8493,94 @@ impl Planner<'_> {
                 )
             }
         })
+    }
+
+    /// `min()` or `max()` of values that carry their JSON type, and the type of the one it gives:
+    /// in Cypher's order maps are lowest, then lists, strings, booleans, and numbers, where SQL
+    /// would put true among the numbers and text above them. One aggregate takes each type, and
+    /// the first that found a value gives the result.
+    #[inline(never)]
+    fn kinded_extreme(&mut self, a: Agg, x: &Expr) -> Result<(SExpr, SExpr), Error> {
+        let v = self.value(x)?;
+        let Some(k) = self.json_kind(x)? else {
+            let func = if a == Agg::Min {
+                SqlAgg::Min
+            } else {
+                SqlAgg::Max
+            };
+            let plain = SExpr::Agg {
+                func,
+                distinct: false,
+                arg: Some(Box::new(v)),
+                filter: None,
+            };
+            return Ok((plain, SExpr::Str("null".into())));
+        };
+        let word = |w: &str| SExpr::Str(w.into());
+        let func = if a == Agg::Min {
+            SqlAgg::Min
+        } else {
+            SqlAgg::Max
+        };
+        let mut classes = ["object", "array", "text", "b", "n"];
+        if a == Agg::Max {
+            classes.reverse();
+        }
+        let mut values = Vec::new();
+        let mut kinds = Vec::new();
+        for class in classes {
+            let of_class = SExpr::Binary(
+                SqlOp::And,
+                Box::new(eq(json_class(&k), word(class))),
+                Box::new(SExpr::IsNull(true, Box::new(v.clone()))),
+            );
+            let of = |func: SqlAgg, arg: SExpr| SExpr::Agg {
+                func,
+                distinct: false,
+                arg: Some(Box::new(arg)),
+                filter: Some(Box::new(of_class.clone())),
+            };
+            // a boolean is told by its kind: a column may hold true as another number than 1
+            let found = match class {
+                "b" => of(
+                    func,
+                    SExpr::Case {
+                        subject: None,
+                        branches: vec![(eq(k.clone(), word("true")), SExpr::Int(1))],
+                        otherwise: Some(Box::new(SExpr::Int(0))),
+                    },
+                ),
+                _ => of(func, v.clone()),
+            };
+            let kind = match class {
+                "b" => SExpr::Case {
+                    subject: Some(Box::new(found.clone())),
+                    branches: vec![(SExpr::Int(1), word("true"))],
+                    otherwise: Some(Box::new(word("false"))),
+                },
+                "n" => SExpr::Case {
+                    subject: None,
+                    branches: vec![(
+                        eq(
+                            SExpr::Call(SqlFn::TypeOf, vec![found.clone()]),
+                            word("integer"),
+                        ),
+                        word("integer"),
+                    )],
+                    otherwise: Some(Box::new(word("real"))),
+                },
+                class => word(class),
+            };
+            kinds.push((SExpr::IsNull(true, Box::new(found.clone())), kind));
+            values.push(found);
+        }
+        let value = SExpr::Call(SqlFn::Coalesce, values);
+        let kind = SExpr::Case {
+            subject: None,
+            branches: kinds,
+            otherwise: Some(Box::new(word("null"))),
+        };
+        Ok((value, kind))
     }
 
     /// `COUNT { }`: the rows that `EXISTS` would ask for, counted.

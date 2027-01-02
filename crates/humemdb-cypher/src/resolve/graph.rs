@@ -175,8 +175,7 @@ impl Resolver<'_> {
         let filter = match &c.where_clause {
             Some(w) => {
                 let f = self.expr(w, false)?;
-                self.predicate(&f, w.span)?;
-                Some(f)
+                Some(self.predicate(f, w.span)?)
             }
             None => None,
         };

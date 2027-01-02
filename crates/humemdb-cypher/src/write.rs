@@ -1590,6 +1590,7 @@ impl<'a> Typer<'a> {
             Func::Properties => is(Type::Map),
             Func::CountMatches => is(Type::Integer),
             Func::PathList => self.certain(&args[1]),
+            Func::Truth => self.certain(&args[0]),
             Func::Id => None,
             Func::Apoc(Apoc::RemoveKeys | Apoc::Clean) => is(Type::Map),
             Func::Apoc(Apoc::ToSet) => self

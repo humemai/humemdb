@@ -1320,8 +1320,47 @@ small.close()
 - **Cypher** writes a list of numbers into a column that has a vector index of the type, and reads it as a list of floats. It has no `vector()` of these types.
 - **pgvector** has no 8-bit type; its `bit(N)` is `bitvec(N)` here, since a SQLite table may already declare a `bit` column that holds something else. The operator classes of the integers are `i8vec_cosine_ops`, `i8vec_l2_ops`, `u8vec_cosine_ops`, and `u8vec_l2_ops`.
 - **Import.** JSON and CSV arrays are stored in the type of the column. An Arrow fixed-size list of `int8` or `uint8` is stored as that type. Arrow has no list of packed bits here: import bits as JSON arrays of 0 and 1.
-- **From float32.** `vector_int8(vector_to_json(x))` converts a float32 vector whose numbers are all whole and in range.
+- **From float32.** `vector_int8(vector_to_json(x))` converts a float32 vector whose numbers are all whole and in range. For bits, see [`binary_quantize`](#bits-of-a-float-vector).
 - **Older versions** cannot write such a column or read such an index.
+
+### Bits of a float vector
+
+From 0.14.0. `binary_quantize(x)` is pgvector's function of the name: a bit is 1 where the number is above 0, and 0 where it is 0 or below. It takes a JSON array or a vector blob of any type, such as a float32 blob or what `vector16()` returns, and gives the blob that a `bitvec(N)` column and its index hold. `N` has to be a multiple of 8. NaN and the infinities are refused, as pgvector refuses them in a vector. It is a SQL function, and Cypher has none for it.
+
+Bits alone lose much of the ranking, so keep the floats in a second column: take the nearest rows by the bits, then rank those by the floats.
+
+```python
+bits = humemdb.connect(":memory:")
+bits.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, v vector(8), code bitvec(8))")
+bits.execute("CREATE INDEX ON docs USING hnsw (code bit_hamming_ops)")
+for i, v in enumerate(["[1,2,3,4,-1,-2,-3,-4]", "[4,3,2,1,-4,-3,-2,-1]", "[-1,-2,-3,-4,1,2,3,4]"], 1):
+    bits.execute("INSERT INTO docs VALUES (?1, vector_from_json(?2), binary_quantize(?2))", (i, v))
+print(
+    bits.execute(
+        """
+        WITH near AS (SELECT id, v FROM docs ORDER BY code <~> binary_quantize(?1) LIMIT 2)
+        SELECT id FROM near ORDER BY vector_distance(v, ?1, 'cosine') LIMIT 1
+        """,
+        ("[4,3,2,1,-1,-1,-1,-1]",),
+    ).fetchall()
+)
+bits.close()
+```
+
+```text
+[(2,)]
+```
+
+Recall@10 against an exact search of the float32 vectors, over 100,000 vectors and 1,000 queries. Both columns are exact scans by Hamming distance, with equal distances taken in row order; an index can find fewer.
+
+| Data | Dimensions | Metric of the floats | Bits alone | 100 nearest by bits, ranked by the floats |
+|---|---|---|---|---|
+| OpenAI `text-embedding-3-large` | 1536 | cosine | 0.705 | 0.995 |
+| Caselaw | 1536 | cosine | 0.587 | 0.970 |
+| Cohere Wikipedia | 768 | cosine | 0.362 | 0.806 |
+| SIFT | 128 | L2 | 0.041 | 0.115 |
+
+SIFT has no number below 0, so its bits only say which numbers are 0: do not use `binary_quantize` for such data.
 
 ### sq8, sq4, and sq2 vectors
 
@@ -1351,7 +1390,7 @@ codes.close()
 - **Search.** The query can be float32, and is not rounded: `ORDER BY vector_distance(v, ?, 'cosine')` compares it with the numbers that the column holds. The index makes its own codes from those numbers, as `quantization_bits` says. The operator classes are `sq8vec_cosine_ops`, `sq8vec_l2_ops`, and the same for `sq4vec` and `sq2vec`.
 - **Cypher** writes a list into a column that has a vector index of the type, and rounds it. In `n.v = $list`, `IN`, and `CASE`, the list is rounded the same way, by the column of each row.
 - **Import.** JSON and CSV arrays, and Arrow lists of `float32`, are rounded to the type of the column.
-- **1 bit** is [`bitvec`](#int8-uint8-and-bit-vectors): `vector_bit` takes 0 and 1, which you choose.
+- **1 bit** is [`bitvec`](#int8-uint8-and-bit-vectors): `vector_bit` takes 0 and 1, which you choose, and [`binary_quantize`](#bits-of-a-float-vector) makes them from floats.
 - **Older versions** cannot write such a column or read such an index.
 
 **Recall over such a column is the ceiling.** An index over it is built from the rounded numbers, and no setting of the index or of a search brings back what the column lost. On some data 2 bits loses almost all recall and 4 bits much of it (the Cohere columns below): use `sq8vec` or [`halfvec`](#half-size-vectors-float16) there.
@@ -1816,6 +1855,7 @@ These functions are built in, so SQL can rank rows by a vector without an index,
 | `vector16(x)` | the vector as [16-bit floats](#half-size-vectors-float16) in a blob of half the size, from a blob or a JSON array; null gives null (from 0.9.0) |
 | `vector_int8(x)`, `vector_uint8(x)`, `vector_bit(x)` | a blob of [`int8`, `uint8`, or bits](#int8-uint8-and-bit-vectors), from a JSON array of numbers that the type holds, or from the bytes of the numbers; null gives null (from 0.13.0) |
 | `vector_sq8(x)`, `vector_sq4(x)`, `vector_sq2(x)` | a blob of [8, 4, or 2-bit codes](#sq8-sq4-and-sq2-vectors) of the numbers of a JSON array or a vector blob; null gives null (from 0.14.0) |
+| `binary_quantize(x)` | [the bits of a vector](#bits-of-a-float-vector), 1 where a number is above 0, from a JSON array or a vector blob; null gives null (from 0.14.0) |
 | `vector_to_json(blob)` | the JSON array of a vector; null gives null |
 | `vector_distance(a, b, metric)` | the distance: for `'cosine'` it is `1 - cos`, which is 0 for the same direction, 2 for the opposite one, and 1 when either vector is all zeros; for `'l2'` the Euclidean distance; for `'ip'` the negative inner product; for `'hamming'` the count of places where two bit vectors differ. Null gives null |
 

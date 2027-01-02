@@ -1,6 +1,6 @@
 //! The SQL functions over vectors, which are blobs of the types of `humemdb-vector-form`: `vector_distance`, `vector_from_json`,
-//! `vector16`, `vector_int8`, `vector_uint8`, `vector_bit`, `vector_sq8`, `vector_sq4`, `vector_sq2`, `vector_to_json`, and the
-//! score that a search in Cypher gives.
+//! `vector16`, `vector_int8`, `vector_uint8`, `vector_bit`, `vector_sq8`, `vector_sq4`, `vector_sq2`, `binary_quantize`, `vector_to_json`,
+//! and the score that a search in Cypher gives.
 
 use rusqlite::functions::{Aggregate, Context, FunctionFlags};
 use rusqlite::types::{Value as S, ValueRef};
@@ -253,6 +253,38 @@ fn quantized(ctx: &Context<'_>, t: VectorType) -> Result<S> {
         .or_else(|e| refuse(format!("{who}: {e}")))
 }
 
+/// `binary_quantize(x)`: the bits of a vector of any type, by the rule of pgvector's function of the name: 1 for a number above
+/// zero, else 0. pgvector takes no NaN or infinity in a vector, and [`floats`] refuses them too.
+fn binary_quantize(ctx: &Context<'_>) -> Result<S> {
+    let who = "binary_quantize";
+    let too_long = |n: usize| {
+        refuse(format!(
+            "{who}: a vector has at most {} numbers, and this one has {n}",
+            form::MAX_VECTOR_DIMENSIONS
+        ))
+    };
+    let v = match ctx.get_raw(0) {
+        ValueRef::Null => return Ok(S::Null),
+        // a blob is counted before it is read, as in `quantized`
+        ValueRef::Blob(b) => match form::dimensions(b) {
+            Some(n) if n > form::MAX_VECTOR_DIMENSIONS => return too_long(n),
+            _ => floats(who, ValueRef::Blob(b))?,
+        },
+        other => floats(who, other)?,
+    };
+    if v.is_empty() {
+        return refuse(format!("{who}: a vector has at least one number"));
+    }
+    if v.len() > form::MAX_VECTOR_DIMENSIONS {
+        return too_long(v.len());
+    }
+    let bits: Vec<u8> = v.iter().map(|x| u8::from(*x > 0.0)).collect();
+    VectorType::Bit
+        .encode(&bits)
+        .map(S::Blob)
+        .or_else(|e| refuse(format!("{who}: {e}")))
+}
+
 /// A blob as a JSON array, each number as short as it can be written and read back the same.
 fn to_json(ctx: &Context<'_>) -> Result<S> {
     if matches!(ctx.get_raw(0), ValueRef::Null) {
@@ -367,6 +399,7 @@ pub(super) fn register(conn: &Connection) -> Result<()> {
     for t in [VectorType::Sq8, VectorType::Sq4, VectorType::Sq2] {
         conn.create_scalar_function(t.function(), 1, flags, move |ctx| quantized(ctx, t))?;
     }
+    conn.create_scalar_function("binary_quantize", 1, flags, |ctx| binary_quantize(ctx))?;
     conn.create_scalar_function("vector_to_json", 1, flags, |ctx| to_json(ctx))?;
     conn.create_scalar_function("humemdb_vector_score", 3, flags, |ctx| score(ctx))?;
     conn.create_aggregate_function("humemdb_vector_ids", 1, flags, Ids)

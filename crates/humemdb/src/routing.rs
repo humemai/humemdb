@@ -1627,7 +1627,7 @@ impl Database {
             let (mut partial, mut partial_tables) = (HashSet::new(), HashSet::new());
             {
                 let mut st = c.conn.prepare(
-                    "SELECT lower(s.name), l.name FROM main.sqlite_schema s, pragma_index_list(s.name, 'main') l \
+                    "SELECT lower(s.name), l.name FROM main.sqlite_schema s, temp.pragma_index_list(s.name, 'main') l \
                      WHERE s.type = 'table' AND l.partial = 1",
                 )?;
                 let mut rows = st.query([])?;
@@ -1649,7 +1649,7 @@ impl Database {
             let mut catalog = scope::Catalog::default();
             let mut st = c.conn.prepare(
                 "SELECT lower(s.name), lower(p.name), coalesce(p.type, ''), p.hidden FROM main.sqlite_schema s \
-                 JOIN pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+                 JOIN temp.pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
             )?;
             let mut rows = st.query([])?;
             while let Some(r) = rows.next()? {

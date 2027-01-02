@@ -3219,9 +3219,9 @@ impl<'a> Writer<'a> {
                     self.feature,
                     &format!("a foreign key references the column {} of {table}, which SET does not change: delete the row and create it again", assigned.column),
                     &format!(
-                        "FROM {HELD_SQL} AS h WHERE {applies} AND EXISTS (SELECT 1 FROM pragma_table_list AS t, pragma_foreign_key_list(t.name, t.schema) AS f \
+                        "FROM {HELD_SQL} AS h WHERE {applies} AND EXISTS (SELECT 1 FROM temp.pragma_table_list AS t, temp.pragma_foreign_key_list(t.name, t.schema) AS f \
                          WHERE t.schema = 'main' AND f.\"table\" = {t} COLLATE NOCASE AND (f.\"to\" = {c} COLLATE NOCASE \
-                         OR (f.\"to\" IS NULL AND EXISTS (SELECT 1 FROM pragma_table_xinfo({t}, 'main') AS x WHERE x.pk > 0 AND x.name = {c} COLLATE NOCASE))))"
+                         OR (f.\"to\" IS NULL AND EXISTS (SELECT 1 FROM temp.pragma_table_xinfo({t}, 'main') AS x WHERE x.pk > 0 AND x.name = {c} COLLATE NOCASE))))"
                     ),
                 )));
             }

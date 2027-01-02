@@ -450,9 +450,9 @@ impl<'a> Writer<'a> {
                     feature,
                     &format!("{at}: a foreign key references the column {} of {}, which holds a relationship and so is not updated: change the row in SQL", c.column, edge.table),
                     &format!(
-                        "FROM pragma_table_list AS t, pragma_foreign_key_list(t.name, t.schema) AS f \
+                        "FROM temp.pragma_table_list AS t, temp.pragma_foreign_key_list(t.name, t.schema) AS f \
                          WHERE t.schema = 'main' AND f.\"table\" = {t} COLLATE NOCASE AND (f.\"to\" = {c_text} COLLATE NOCASE \
-                         OR (f.\"to\" IS NULL AND EXISTS (SELECT 1 FROM pragma_table_xinfo({t}, 'main') AS x WHERE x.pk > 0 AND x.name = {c_text} COLLATE NOCASE)))"
+                         OR (f.\"to\" IS NULL AND EXISTS (SELECT 1 FROM temp.pragma_table_xinfo({t}, 'main') AS x WHERE x.pk > 0 AND x.name = {c_text} COLLATE NOCASE)))"
                     ),
                 ))
             })

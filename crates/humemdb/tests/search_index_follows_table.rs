@@ -352,7 +352,7 @@ fn a_search_after_a_rename_outside_never_panics() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A rename of the table or column of a full-text index `a-b` leaves a vector index of another table alone,
+/// A rename of the table of a full-text index `a-b` leaves a vector index of another table alone,
 /// whose name is how `humemdb-vector` would write the first.
 #[test]
 fn a_rename_leaves_the_vector_index_of_another_table_alone() {
@@ -372,8 +372,6 @@ fn a_rename_leaves_the_vector_index_of_another_table_alone() {
         &[],
     )
     .unwrap();
-    db.execute("ALTER TABLE w RENAME COLUMN e TO body", &[])
-        .unwrap();
     db.execute("ALTER TABLE w RENAME TO w2", &[]).unwrap();
     db.execute("INSERT INTO z VALUES (2, vector_from_json('[0, 1]'))", &[])
         .unwrap();
@@ -452,4 +450,169 @@ fn a_record_without_a_column_refuses_the_index() {
     assert_eq!(nearest(&db, "[1, 0]"), Ok(vec![1]));
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A declared table with a search index is dropped with its record, so the graph still loads
+/// (#1380).
+#[test]
+fn drop_of_a_declared_table_with_an_index_leaves_the_graph_whole() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE z(id INT64, b STRING, PRIMARY KEY (id)); \
+         CREATE NODE TABLE city(id INT64, PRIMARY KEY (id))",
+    )
+    .unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    let before = objects(&db);
+    let tx = db.begin().unwrap();
+    tx.execute("DROP TABLE z", &[]).unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(objects(&db), before);
+    db.execute("DROP TABLE main.z;", &[]).unwrap();
+    assert!(
+        db.cypher("MATCH (c:city) RETURN c.id", &[])
+            .unwrap()
+            .to_values()
+            .is_empty()
+    );
+    assert!(
+        objects(&db).iter().all(|o| o.contains("objects")),
+        "{:?}",
+        objects(&db)
+    );
+    let rows = db
+        .query("SELECT name FROM humemdb_objects WHERE tbl = 'z'", &[])
+        .unwrap();
+    assert!(rows.to_values().is_empty());
+}
+
+/// A refusal of the graph schema, here of a node table that a relationship table ends at, leaves
+/// the search index as it was.
+#[test]
+fn a_refused_drop_keeps_the_index() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE z(id INT64, b STRING, PRIMARY KEY (id)); \
+         CREATE REL TABLE r(FROM z TO z)",
+    )
+    .unwrap();
+    db.cypher("CREATE (:z {id: 1, b: 'kiwi'})", &[]).unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    let e = db.execute("DROP TABLE z", &[]).unwrap_err().to_string();
+    assert!(e.contains("DROP TABLE r"), "{e}");
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+}
+
+/// The full-text table of a table of SQL reads the renamed table, not the old name (#1380).
+#[test]
+fn rename_of_an_sql_table_moves_the_content_of_its_fulltext_index() {
+    let db = Database::open_in_memory().unwrap();
+    make(&db);
+    let tx = db.begin().unwrap();
+    tx.execute("ALTER TABLE z RENAME TO y", &[]).unwrap();
+    tx.commit().unwrap();
+    // FTS5 reads its content table for this
+    let rows = db
+        .query("SELECT b FROM humemdb_fts_zf ORDER BY rowid", &[])
+        .unwrap();
+    assert_eq!(
+        rows.to_values(),
+        [[Value::Text("kiwi".into())], [Value::Text("fig".into())]]
+    );
+    db.execute(
+        "INSERT INTO humemdb_fts_zf(humemdb_fts_zf, rank) VALUES ('integrity-check', 1)",
+        &[],
+    )
+    .unwrap();
+}
+
+/// A broken index, here one that lost a trigger, does not stop the rename of its table or column,
+/// and is left as it is.
+#[test]
+fn a_table_with_a_broken_index_is_still_renamed() {
+    let (db, path, dir) = file("broken-rename");
+    make(&db);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TRIGGER humemdb_fts_zf_delete")
+        .unwrap();
+    db.execute("ALTER TABLE z RENAME COLUMN b TO c", &[])
+        .unwrap();
+    db.execute("ALTER TABLE z RENAME TO y", &[]).unwrap();
+    let e = ids(&db, "kiwi").unwrap_err();
+    assert!(e.contains("of the table y does not fit"), "{e}");
+    db.cypher("DROP INDEX zf", &[]).unwrap();
+    db.execute("DROP TABLE y", &[]).unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A column that a full-text index covers, its text or the integer key it reads the rows by, is not
+/// renamed while the index is there (#1380): SQLite would leave the old name in the FTS5 table.
+/// The same under a temp table or view of the name.
+#[test]
+fn a_column_of_a_fulltext_index_is_not_renamed() {
+    let hiding = [
+        "",
+        "CREATE TEMP TABLE z(id, b, title)",
+        "CREATE TEMP VIEW z AS SELECT 1 AS x",
+    ];
+    for (key, temp) in ["INTEGER", "TEXT"]
+        .into_iter()
+        .flat_map(|key| hiding.map(|temp| (key, temp)))
+    {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE z(id {key} PRIMARY KEY, b TEXT, e BLOB, other TEXT); \
+             INSERT INTO z VALUES (1, 'kiwi', vector_from_json('[1,0]'), 'x')"
+        ))
+        .unwrap();
+        db.cypher(FULLTEXT, &[]).unwrap();
+        db.execute(VECTOR, &[]).unwrap();
+        db.execute_batch(temp).unwrap();
+        let before = objects(&db);
+        let refused = |column: &str| {
+            let e = db
+                .execute(
+                    &format!("ALTER TABLE main.z RENAME COLUMN {column} TO title"),
+                    &[],
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("run DROP INDEX `zf` first"), "{key} {temp}: {e}");
+        };
+        refused("B");
+        // a key of text is not named by the FTS5 table
+        if key == "INTEGER" {
+            refused("id");
+        } else {
+            db.execute("ALTER TABLE main.z RENAME COLUMN id TO nid", &[])
+                .unwrap();
+        }
+        assert_eq!(objects(&db), before);
+        // another column, the vector column, and the table are renamed
+        for change in [
+            "RENAME COLUMN other TO another",
+            "RENAME COLUMN e TO v",
+            "RENAME TO y",
+        ] {
+            db.execute(&format!("ALTER TABLE main.z {change}"), &[])
+                .unwrap();
+        }
+        let found = |q: &str| {
+            db.cypher(SEARCH, &[("q", Value::Text(q.into()))])
+                .unwrap()
+                .to_values()
+                .len()
+        };
+        db.execute(
+            "INSERT INTO y VALUES (2, 'plum', vector_from_json('[0,1]'), 'x')",
+            &[],
+        )
+        .unwrap();
+        assert_eq!((found("kiwi"), found("plum")), (1, 1), "{key} {temp}");
+        db.cypher("DROP INDEX zf", &[]).unwrap();
+        db.execute("ALTER TABLE main.y RENAME COLUMN b TO title", &[])
+            .unwrap();
+    }
 }

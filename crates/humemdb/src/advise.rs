@@ -127,7 +127,7 @@ impl Connection {
     /// database.
     fn not_copied(&self, e: Error) -> Error {
         let attached: rusqlite::Result<Option<String>> = self.conn.query_row(
-            "SELECT group_concat(name, ', ') FROM pragma_database_list \
+            "SELECT group_concat(name, ', ') FROM temp.pragma_database_list \
              WHERE name NOT IN ('main', 'temp')",
             [],
             |r| r.get(0),
@@ -573,7 +573,7 @@ impl Walk<'_> {
         }
         let mut st = self
             .copy
-            .prepare("SELECT name FROM pragma_table_xinfo(?1, ?2)")
+            .prepare("SELECT name FROM temp.pragma_table_xinfo(?1, ?2)")
             .ok()?;
         let columns = st
             .query_map((table, schema), |r| r.get(0))
@@ -1109,8 +1109,8 @@ struct Index {
 fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
     let mut out = Vec::new();
     let mut st = copy.prepare(
-        "SELECT name FROM pragma_table_info(?1, ?2) WHERE pk = 1 AND upper(type) = 'INTEGER' \
-         AND (SELECT count(*) FROM pragma_table_info(?1, ?2) WHERE pk > 0) = 1",
+        "SELECT name FROM temp.pragma_table_info(?1, ?2) WHERE pk = 1 AND upper(type) = 'INTEGER' \
+         AND (SELECT count(*) FROM temp.pragma_table_info(?1, ?2) WHERE pk > 0) = 1",
     )?;
     for name in st.query_map((&source.table, source.schema), |r| r.get::<_, String>(0))? {
         out.push(Index {
@@ -1119,8 +1119,8 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
             keys: vec![key(&name?, &source.columns)],
         });
     }
-    let mut st =
-        copy.prepare("SELECT name, \"unique\" FROM pragma_index_list(?1, ?2) WHERE partial = 0")?;
+    let mut st = copy
+        .prepare("SELECT name, \"unique\" FROM temp.pragma_index_list(?1, ?2) WHERE partial = 0")?;
     let listed: Vec<(String, bool)> = st
         .query_map((&source.table, source.schema), |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -1136,7 +1136,7 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
             |r| r.get(0),
         )?;
         let mut st = copy.prepare(
-            "SELECT name, coll, \"desc\" FROM pragma_index_xinfo(?1, ?2) WHERE key = 1 \
+            "SELECT name, coll, \"desc\" FROM temp.pragma_index_xinfo(?1, ?2) WHERE key = 1 \
              ORDER BY seqno",
         )?;
         let columns: Vec<(Option<String>, String, bool)> = st

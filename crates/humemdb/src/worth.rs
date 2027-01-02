@@ -531,7 +531,7 @@ fn rowid_alias(
     }
     let mut st = c
         .conn
-        .prepare_cached("SELECT lower(name) FROM pragma_table_xinfo(?1, 'main')")?;
+        .prepare_cached("SELECT lower(name) FROM temp.pragma_table_xinfo(?1, 'main')")?;
     let mut names = HashSet::new();
     let mut rows = st.query([table])?;
     while let Some(r) = rows.next()? {

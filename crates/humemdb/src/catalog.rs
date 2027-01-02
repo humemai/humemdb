@@ -22,7 +22,7 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
     {
         let mut st = db.prepare(
             "SELECT s.name FROM sqlite_schema s \
-             JOIN pragma_table_list t ON t.schema = 'main' AND t.name = s.name \
+             JOIN temp.pragma_table_list t ON t.schema = 'main' AND t.name = s.name \
              WHERE s.type = 'table' AND t.type = 'table' \
              AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY s.rowid",
         )?;
@@ -40,7 +40,7 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
         };
         let mut pk: Vec<(i64, String)> = Vec::new();
         let mut st = db.prepare(
-            "SELECT name, type, pk, \"notnull\" FROM pragma_table_info(?1, 'main') ORDER BY cid",
+            "SELECT name, type, pk, \"notnull\" FROM temp.pragma_table_info(?1, 'main') ORDER BY cid",
         )?;
         let mut rows = st.query([&name])?;
         while let Some(r) = rows.next()? {
@@ -60,27 +60,27 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
         pk.sort();
         table.primary_key = pk.into_iter().map(|(_, c)| c).collect();
         table.indexed_primary_key = db.query_row(
-            "SELECT count(*) FROM pragma_index_list(?1, 'main') WHERE origin = 'pk'",
+            "SELECT count(*) FROM temp.pragma_index_list(?1, 'main') WHERE origin = 'pk'",
             [&name],
             |r| r.get(0),
         )?;
         let indexes: Vec<String> = db
             .prepare(
-                "SELECT name FROM pragma_index_list(?1, 'main') WHERE \"unique\" = 1 AND origin = 'u' \
+                "SELECT name FROM temp.pragma_index_list(?1, 'main') WHERE \"unique\" = 1 AND origin = 'u' \
                  ORDER BY seq DESC",
             )?
             .query_map([&name], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for index in indexes {
             let columns: Vec<String> = db
-                .prepare("SELECT name FROM pragma_index_info(?1, 'main') ORDER BY seqno")?
+                .prepare("SELECT name FROM temp.pragma_index_info(?1, 'main') ORDER BY seqno")?
                 .query_map([&index], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             table.unique.push(columns);
         }
         let indexes: Vec<String> = db
             .prepare(
-                "SELECT name FROM pragma_index_list(?1, 'main') WHERE \"unique\" = 1 AND origin = 'c' \
+                "SELECT name FROM temp.pragma_index_list(?1, 'main') WHERE \"unique\" = 1 AND origin = 'c' \
                  AND partial = 0 ORDER BY seq DESC",
             )?
             .query_map([&name], |r| r.get(0))?
@@ -88,7 +88,7 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
         for index in indexes {
             // an expression has no column name: such an index is not one of columns
             let columns: Vec<Option<String>> = db
-                .prepare("SELECT name FROM pragma_index_info(?1, 'main') ORDER BY seqno")?
+                .prepare("SELECT name FROM temp.pragma_index_info(?1, 'main') ORDER BY seqno")?
                 .query_map([&index], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             if let Some(columns) = columns.into_iter().collect() {
@@ -96,7 +96,7 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
             }
         }
         let mut st = db.prepare(
-            "SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1, 'main') \
+            "SELECT id, \"table\", \"from\", \"to\" FROM temp.pragma_foreign_key_list(?1, 'main') \
              ORDER BY id, seq",
         )?;
         let mut rows = st.query([&name])?;
@@ -181,6 +181,15 @@ pub(crate) fn search_index_names(db: &Connection, table: &str) -> Result<Vec<Str
         .query_map([table], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(names)
+}
+
+/// The record of the search indexes, with those that do not fit their tables marked (#817): what a
+/// rename of a table needs, without the rest of the mapping.
+pub(crate) fn search_record(db: &Connection) -> Result<Mapping> {
+    let mut mapping = Mapping::default();
+    mapping.record(read_record(db)?);
+    mapping.check_search(&read_search_objects(db)?);
+    Ok(mapping)
 }
 
 fn read_record_rows(db: &Connection) -> Result<Vec<Recorded>> {
@@ -382,8 +391,8 @@ pub(crate) fn base_mapping(catalog: &Catalog, declared: Option<&Mapping>) -> Res
 fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
     let mut facts = SchemaFacts::default();
     let mut st = db.prepare(
-        "SELECT DISTINCT f.\"table\", f.\"to\", f.on_delete FROM pragma_table_list AS t, \
-         pragma_foreign_key_list(t.name, t.schema) AS f WHERE t.schema = 'main'",
+        "SELECT DISTINCT f.\"table\", f.\"to\", f.on_delete FROM temp.pragma_table_list AS t, \
+         temp.pragma_foreign_key_list(t.name, t.schema) AS f WHERE t.schema = 'main'",
     )?;
     let mut by_key: BTreeSet<String> = BTreeSet::new();
     let mut rows = st.query([])?;
@@ -408,8 +417,9 @@ fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
     drop(rows);
     drop(st);
     // a reference without columns is to the primary key of the table it names
-    let mut st =
-        db.prepare("SELECT lower(x.name) FROM pragma_table_xinfo(?1, 'main') AS x WHERE x.pk > 0")?;
+    let mut st = db.prepare(
+        "SELECT lower(x.name) FROM temp.pragma_table_xinfo(?1, 'main') AS x WHERE x.pk > 0",
+    )?;
     for parent in by_key {
         let columns = st
             .query_map([&parent], |r| r.get::<_, String>(0))?
@@ -514,8 +524,8 @@ pub(crate) fn read_indexes(db: &Connection, catalog: &Catalog) -> Result<Vec<Ind
             });
         }
         let mut st = db.prepare(
-            "SELECT il.name, il.\"unique\", ix.name, ix.coll FROM pragma_index_list(?1, 'main') AS il, \
-             pragma_index_xinfo(il.name, 'main') AS ix WHERE il.partial = 0 AND ix.key \
+            "SELECT il.name, il.\"unique\", ix.name, ix.coll FROM temp.pragma_index_list(?1, 'main') AS il, \
+             temp.pragma_index_xinfo(il.name, 'main') AS ix WHERE il.partial = 0 AND ix.key \
              ORDER BY il.seq, ix.seqno",
         )?;
         let mut rows = st.query([&t.name])?;

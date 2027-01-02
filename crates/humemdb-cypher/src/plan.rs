@@ -766,7 +766,7 @@ pub(crate) fn search_checks(s: &SearchIndex) -> Vec<String> {
     };
     let module = |m: &str| {
         format!(
-            "EXISTS (SELECT 1 FROM pragma_module_list WHERE name = {})",
+            "EXISTS (SELECT 1 FROM temp.pragma_module_list WHERE name = {})",
             sql_text(m)
         )
     };

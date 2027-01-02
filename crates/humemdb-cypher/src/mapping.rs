@@ -322,24 +322,24 @@ pub struct ColumnFacts {
 
 /// The query that reads the facts of the table `?1`: its rows go to [`Mapping::describe`] as
 /// they come, one [`FactRow`] each.
-pub const FACTS_READ: &str = "SELECT 'table', type, wr, strict, 0, NULL FROM pragma_table_list(?1) \
+pub const FACTS_READ: &str = "SELECT 'table', type, wr, strict, 0, NULL FROM temp.pragma_table_list(?1) \
 WHERE schema = 'main' \
 UNION ALL SELECT 'number', x.name, 0, 0, 0, NULL \
-FROM pragma_table_list(?1) AS t, pragma_table_xinfo(?1, 'main') AS x \
+FROM temp.pragma_table_list(?1) AS t, temp.pragma_table_xinfo(?1, 'main') AS x \
 WHERE t.schema = 'main' AND t.name = ?1 AND x.hidden = 0 AND ((t.strict AND upper(x.type) IN ('INT', 'INTEGER', 'REAL')) \
 OR (t.type = 'table' AND NOT t.wr AND x.pk = 1 AND upper(x.type) = 'INTEGER' \
-AND (SELECT count(*) FROM pragma_table_xinfo(?1, 'main') WHERE pk > 0) = 1)) \
+AND (SELECT count(*) FROM temp.pragma_table_xinfo(?1, 'main') WHERE pk > 0) = 1)) \
 UNION ALL SELECT 'column', name, \"notnull\", hidden, pk, dflt_value \
-FROM pragma_table_xinfo(?1, 'main') \
-UNION ALL SELECT 'decl', name, 0, 0, 0, type FROM pragma_table_xinfo(?1, 'main') \
+FROM temp.pragma_table_xinfo(?1, 'main') \
+UNION ALL SELECT 'decl', name, 0, 0, 0, type FROM temp.pragma_table_xinfo(?1, 'main') \
 UNION ALL SELECT 'index', il.name, ix.seqno, il.origin = 'pk', ix.cid, ix.name \
-FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
+FROM temp.pragma_index_list(?1, 'main') AS il, temp.pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE il.\"unique\" AND NOT il.partial AND ix.key \
 UNION ALL SELECT 'lookup', ix.name, 0, 0, il.origin = 'pk', il.name \
-FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
+FROM temp.pragma_index_list(?1, 'main') AS il, temp.pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE NOT il.partial AND ix.key AND ix.seqno = 0 AND ix.cid >= 0 AND ix.coll = 'BINARY' \
 UNION ALL SELECT 'collation', il.name, ix.seqno, 0, 0, ix.coll \
-FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
+FROM temp.pragma_index_list(?1, 'main') AS il, temp.pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE il.\"unique\" AND NOT il.partial AND ix.key";
 
 /// One row of [`FACTS_READ`], its columns in order.

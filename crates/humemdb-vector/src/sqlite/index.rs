@@ -942,7 +942,7 @@ pub(super) fn used<'a>(
     // the shared copy is read through a connection of its own, which an exclusive lock shuts out: every write would load the
     // whole graph
     let exclusive: bool = conn
-        .prepare_cached("SELECT locking_mode = 'exclusive' FROM pragma_locking_mode('main')")?
+        .prepare_cached("SELECT locking_mode = 'exclusive' FROM temp.pragma_locking_mode('main')")?
         .query_row([], |r| r.get(0))?;
     if exclusive {
         return Err(fail(

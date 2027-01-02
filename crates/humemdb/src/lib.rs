@@ -3544,7 +3544,7 @@ const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_chang
 /// Whether the writer's connection has temp objects or attached databases.
 const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema \
      WHERE name NOT IN ('humemdb_held', 'humemdb_gone', 'humemdb_carried', 'sqlite_sequence')) \
-     OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
+     OR EXISTS (SELECT 1 FROM temp.pragma_database_list WHERE name NOT IN ('main', 'temp'))";
 
 /// Whether the writer's connection has `temp.sqlite_sequence`, which SQLite keeps after the last temporary table with
 /// `AUTOINCREMENT` is dropped. It is not one of the [`LOCAL_OBJECTS`], which keep the copy and Cypher away; SQL reads
@@ -4243,7 +4243,7 @@ impl Connection {
                 let table_exists = self
                     .conn
                     .query_row(
-                        "SELECT count(*) FROM pragma_table_list \
+                        "SELECT count(*) FROM temp.pragma_table_list \
                          WHERE name = ?1 COLLATE NOCASE AND (NOT ?2 OR schema = 'main')",
                         rusqlite::params![table, humemdb_cypher::graph_schema::names_main(sql)],
                         |r| r.get::<_, i64>(0),
@@ -4314,8 +4314,7 @@ impl Connection {
         if matches!(
             change,
             TableChange::Rename { .. } | TableChange::RenameColumn { .. }
-        ) && catalog::read_declared(&self.conn)
-            .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(table)))
+        ) && self.is_declared(table).unwrap_or(false)
         {
             return None;
         }
@@ -4327,8 +4326,15 @@ impl Connection {
         (!names.is_empty()).then_some((change, names))
     }
 
+    /// Whether `CREATE NODE TABLE` or `CREATE REL TABLE` declared `table`.
+    fn is_declared(&self, table: &str) -> Result<bool> {
+        Ok(catalog::read_declared(&self.conn)?
+            .iter()
+            .any(|d| d.table.eq_ignore_ascii_case(table)))
+    }
+
     /// Carry out [`Connection::indexed_table_change`] as one unit (#817): `DROP TABLE` drops the
-    /// indexes first, `RENAME` makes the record follow the new name. In a caller's transaction
+    /// indexes first, `RENAME` makes the indexes and the record follow the new name. In a caller's transaction
     /// the unit is a savepoint, so a failed step leaves nothing of it.
     fn change_indexed_table(
         &self,
@@ -4348,7 +4354,7 @@ impl Connection {
         })?;
         let run = || -> Result<()> {
             match change {
-                TableChange::Drop { .. } => {
+                TableChange::Drop { table, .. } => {
                     for name in names {
                         let quoted = format!("`{}`", name.replace('`', "``"));
                         self.internally(|| {
@@ -4361,28 +4367,34 @@ impl Connection {
                             )
                         })?;
                     }
-                    self.execute(sql, &[])?;
+                    // the graph schema drops a table that it declared, and its record with it
+                    if self.is_declared(table)? {
+                        self.internally(|| self.cypher(sh, sql, &[], false, None))?;
+                    } else {
+                        self.execute(sql, &[])?;
+                    }
                 }
                 TableChange::Rename { table, to } => {
+                    // read before the rename, which moves the triggers that tell a broken index
+                    let indexes = catalog::search_record(&self.conn)?;
+                    let follow =
+                        humemdb_cypher::graph_schema::rename_search_indexes(&indexes, table, to);
                     self.execute(sql, &[])?;
-                    // SQLite moved the triggers of the indexes to the new name; the record names
-                    // the table, and the label that the table had as its name
-                    self.each_vector_index(names, |index| {
-                        humemdb_vector::table_renamed(&self.conn, index, to)
-                    })?;
-                    self.internally(|| {
-                        self.conn
-                            .execute(
-                                "UPDATE humemdb_objects SET tbl = ?2, \
-                                 entity = CASE WHEN lower(entity) = lower(?1) THEN ?2 ELSE entity END \
-                                 WHERE lower(tbl) = lower(?1) AND kind IN ('FULLTEXT', 'VECTOR')",
-                                [table, to],
-                            )
-                            .map(|_| ())
-                            .map_err(Error::from)
-                    })?;
+                    self.internally(|| self.run(&follow, &[]))?;
                 }
                 TableChange::RenameColumn { table, from, to } => {
+                    let indexes = catalog::search_record(&self.conn)?;
+                    if let Some(name) = humemdb_cypher::graph_schema::fulltext_index_of_column(
+                        &indexes, table, from,
+                    ) {
+                        return Err(Error::Misuse(crate::Message::with_fix(
+                            format!("the column {from} is covered by {name}: "),
+                            format!(
+                                "run DROP INDEX `{}` first, and create it again after the rename",
+                                name.replace('`', "``")
+                            ),
+                        )));
+                    }
                     self.execute(sql, &[])?;
                     self.each_vector_index(names, |index| {
                         humemdb_vector::column_renamed(&self.conn, index, from, to)
@@ -4809,9 +4821,9 @@ impl Connection {
         let read = || -> rusqlite::Result<Vec<_>> {
             let mut of_all =
                 "SELECT name, sql FROM temp.sqlite_master WHERE type = 'view'".to_owned();
-            let mut databases = self
-                .conn
-                .prepare_cached("SELECT name FROM pragma_database_list WHERE name <> 'temp'")?;
+            let mut databases = self.conn.prepare_cached(
+                "SELECT name FROM temp.pragma_database_list WHERE name <> 'temp'",
+            )?;
             for name in databases.query_map([], |r| r.get::<_, String>(0))? {
                 let name = vector_sql::quote_ident(&name?);
                 of_all += &format!(
@@ -4830,7 +4842,7 @@ impl Connection {
     fn has_column(&self, table: &str, column: &str) -> Result<bool> {
         self.conn
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM pragma_table_xinfo(?1) WHERE lower(name) = lower(?2))",
+                "SELECT EXISTS (SELECT 1 FROM temp.pragma_table_xinfo(?1) WHERE lower(name) = lower(?2))",
                 [table, column],
                 |r| r.get(0),
             )

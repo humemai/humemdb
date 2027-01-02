@@ -8,10 +8,10 @@ use serde_json::{Value as Json, json};
 use crate::{engine, values};
 
 const TABLES: &str = "\
-SELECT name, type FROM pragma_table_list WHERE schema = 'main' AND type <> 'shadow' \
+SELECT name, type FROM temp.pragma_table_list WHERE schema = 'main' AND type <> 'shadow' \
 AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\' ORDER BY name";
 
-const COLUMNS: &str = "SELECT name, type FROM pragma_table_info(?) ORDER BY cid";
+const COLUMNS: &str = "SELECT name, type FROM temp.pragma_table_info(?) ORDER BY cid";
 
 const INDEXES: &str = "\
 SELECT name, tbl_name, sql FROM main.sqlite_schema WHERE type = 'index' AND sql IS NOT NULL \

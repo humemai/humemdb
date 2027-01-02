@@ -1088,9 +1088,9 @@ impl<'a> Writer<'a> {
                     at,
                     &format!("a foreign key references the column {c} of {}, which holds a relationship and so cannot be emptied: change the rows in SQL", edge.table),
                     &format!(
-                        "FROM pragma_table_list AS t, pragma_foreign_key_list(t.name, t.schema) AS f \
+                        "FROM temp.pragma_table_list AS t, temp.pragma_foreign_key_list(t.name, t.schema) AS f \
                          WHERE t.schema = 'main' AND f.\"table\" = {t} COLLATE NOCASE AND (f.\"to\" = {c_text} COLLATE NOCASE \
-                         OR (f.\"to\" IS NULL AND EXISTS (SELECT 1 FROM pragma_table_xinfo({t}, 'main') AS x WHERE x.pk > 0 AND x.name = {c_text} COLLATE NOCASE)))"
+                         OR (f.\"to\" IS NULL AND EXISTS (SELECT 1 FROM temp.pragma_table_xinfo({t}, 'main') AS x WHERE x.pk > 0 AND x.name = {c_text} COLLATE NOCASE)))"
                     ),
                 ));
             }
@@ -1143,8 +1143,8 @@ impl<'a> Writer<'a> {
             |names: &BTreeSet<&str>| names.iter().map(|t| text(t)).collect::<Vec<_>>().join(", ");
         let (deleted, mapped) = (list(&deleted), list(&mapped));
         let keys = "f(child, parent, col, ref, od, ou) AS (SELECT t.name, f.\"table\", f.\"from\", \
-             coalesce(f.\"to\", (SELECT x.name FROM pragma_table_xinfo(f.\"table\", 'main') AS x WHERE x.pk = f.seq + 1)), \
-             f.on_delete, f.on_update FROM pragma_table_list AS t, pragma_foreign_key_list(t.name, t.schema) AS f \
+             coalesce(f.\"to\", (SELECT x.name FROM temp.pragma_table_xinfo(f.\"table\", 'main') AS x WHERE x.pk = f.seq + 1)), \
+             f.on_delete, f.on_update FROM temp.pragma_table_list AS t, temp.pragma_foreign_key_list(t.name, t.schema) AS f \
              WHERE t.schema = 'main')";
         let acts = "NOT IN ('NO ACTION', 'RESTRICT')";
         let direct = format!("f.parent COLLATE NOCASE IN ({deleted}) AND f.od {acts}");

@@ -379,11 +379,11 @@ pub fn create_index_over_keys_with(
 /// The `INTEGER PRIMARY KEY` of a table: `VACUUM` may renumber the rows of a table without one, and no trigger sees it.
 fn integer_key(conn: &Connection, table: &str) -> Result<String> {
     conn.query_row(
-        "SELECT c.name FROM pragma_table_list AS t, pragma_table_info(t.name, 'main') AS c \
+        "SELECT c.name FROM temp.pragma_table_list AS t, temp.pragma_table_info(t.name, 'main') AS c \
          WHERE t.schema = 'main' AND t.name = ?1 COLLATE NOCASE AND t.type = 'table' AND t.wr = 0 \
          AND c.pk = 1 AND upper(c.type) = 'INTEGER' \
-         AND (SELECT count(*) FROM pragma_table_info(t.name, 'main') WHERE pk > 0) = 1 \
-         AND NOT EXISTS (SELECT 1 FROM pragma_index_list(t.name, 'main') WHERE origin = 'pk')",
+         AND (SELECT count(*) FROM temp.pragma_table_info(t.name, 'main') WHERE pk > 0) = 1 \
+         AND NOT EXISTS (SELECT 1 FROM temp.pragma_index_list(t.name, 'main') WHERE origin = 'pk')",
         [table],
         |r| r.get(0),
     )
@@ -398,7 +398,7 @@ fn integer_key(conn: &Connection, table: &str) -> Result<String> {
 /// The column as the table writes it.
 fn column_of(conn: &Connection, table: &str, column: &str) -> Result<String> {
     conn.query_row(
-        "SELECT name FROM pragma_table_xinfo(?1, 'main') WHERE name = ?2 COLLATE NOCASE",
+        "SELECT name FROM temp.pragma_table_xinfo(?1, 'main') WHERE name = ?2 COLLATE NOCASE",
         [table, column],
         |r| r.get(0),
     )
@@ -409,7 +409,7 @@ fn column_of(conn: &Connection, table: &str, column: &str) -> Result<String> {
 /// Whether the table computes the column (`GENERATED ALWAYS AS`).
 fn computed(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     conn.query_row(
-        "SELECT hidden IN (2, 3) FROM pragma_table_xinfo(?1, 'main') WHERE name = ?2",
+        "SELECT hidden IN (2, 3) FROM temp.pragma_table_xinfo(?1, 'main') WHERE name = ?2",
         [table, column],
         |r| r.get(0),
     )

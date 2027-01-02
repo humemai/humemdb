@@ -2613,7 +2613,7 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
     {
         let mut st = c.conn.prepare(
             "SELECT s.name FROM main.sqlite_schema s \
-             JOIN pragma_table_list t ON t.schema = 'main' AND t.name = s.name \
+             JOIN temp.pragma_table_list t ON t.schema = 'main' AND t.name = s.name \
              WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
              AND s.name NOT LIKE 'humemdb\\_%' ESCAPE '\\' AND t.type = 'table' AND NOT t.wr \
              ORDER BY s.name",
@@ -2628,7 +2628,7 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
         // every column SQLite can select: the generated ones too, not the hidden ones of a virtual table
         let (all, columns) = {
             let mut st = c.conn.prepare(
-                "SELECT name, type, hidden FROM pragma_table_xinfo(?1, 'main') ORDER BY cid",
+                "SELECT name, type, hidden FROM temp.pragma_table_xinfo(?1, 'main') ORDER BY cid",
             )?;
             let found = st
                 .query_map([&name], |r| {
@@ -2660,7 +2660,7 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
             rid.push('_');
         }
         let guarded: bool = c.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pragma_index_list(?1, 'main') WHERE \"unique\" = 1)",
+            "SELECT EXISTS (SELECT 1 FROM temp.pragma_index_list(?1, 'main') WHERE \"unique\" = 1)",
             [&name],
             |r| r.get(0),
         )?;

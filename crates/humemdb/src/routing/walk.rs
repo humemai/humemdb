@@ -55,8 +55,8 @@ const DATE: &str = "([0-9]{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])|(0[13-9]|1
 const EPOCHS: (i64, i64) = (-62_135_596_800, 253_402_300_799);
 /// The milliseconds of SQLite's Julian day number at 1970-01-01 00:00, as SQLite counts a time.
 const JULIAN_1970_MS: i64 = 210_866_760_000_000;
-/// The most bytes of a `group_concat` that the copy answers: SQLite refuses a longer value than its limit, which is
-/// this in a restricted database and larger in others, where DuckDB has none.
+/// A `group_concat` of this many bytes or more is left to SQLite, which refuses one whose bytes and the NUL after
+/// them pass its limit: this in a restricted database and larger in others. DuckDB has none.
 const MAX_CONCAT: i32 = 128 << 20;
 /// The most `humemdb_nan_null` inside one another that the text inside one more may hold.
 const MAX_WRAPS: usize = 8;
@@ -108,6 +108,10 @@ struct Walk<'c> {
     named_ctes: usize,
     /// The outer joins walked so far, a table of `WITH` counted each time it is read.
     outer_joins: usize,
+    /// The expressions whose value the answer holds for every group: where a `group_concat` may stand. SQLite
+    /// raises on a text over its limit while it adds the rows, and DuckDB checks the length only of a value that
+    /// it reads.
+    answered: Vec<usize>,
 }
 
 /// A name of a `WITH`. Its table gets a name of the router's own in the text for DuckDB, so that DuckDB resolves
@@ -153,6 +157,7 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(Stri
         ctes: Vec::new(),
         named_ctes: 0,
         outer_joins: 0,
+        answered: Vec::new(),
     };
     let (_, sql) = walk.select(s, None, false, 0)?;
     // `HAVING` that DuckDB can decide without the groups drops the sums of integers with them (#738, #768)
@@ -404,6 +409,24 @@ fn written_date(raw: &str) -> bool {
         _ => 0,
     };
     (1..=days).contains(&day) && number(11, 13) < 24 && number(14, 16) < 60 && number(17, 19) < 60
+}
+
+/// Which node of the tree an expression is.
+fn address(e: &Expr<'_>) -> usize {
+    std::ptr::from_ref(e) as usize
+}
+
+/// The expression whose value a result column holds for every group: the column itself, or the first argument of a
+/// `coalesce` there.
+fn whole_value<'a, 'b>(e: &'a Expr<'b>) -> &'a Expr<'b> {
+    match unbracketed(e) {
+        Expr::FunctionCall {
+            name,
+            args: Some(args),
+            ..
+        } if choosing(name.0) && !args.is_empty() => unbracketed(&args[0]),
+        e => e,
+    }
 }
 
 /// A `CASE` whose results are each a written `0`, `1`, or NULL.
@@ -1123,6 +1146,10 @@ impl Walk<'_> {
                         items.push(format!("{}.*", ident(n.0)?));
                     }
                     ResultColumn::Expr(e, alias) => {
+                        // a `HAVING` or a `LIMIT` drops rows after DuckDB's aggregate and before its check
+                        if top && having.is_none() && limit.is_none() {
+                            w.answered.push(address(whole_value(e)));
+                        }
                         // a BLOB column may leave the statement only as it is, under its own name
                         let plain = top
                             && alias.is_none()
@@ -1890,9 +1917,14 @@ impl Walk<'_> {
                 let x = self.expr(x, scope, depth)?;
                 self.averages += usize::from(name == "avg");
                 let ex = rules::aggregate(rules::aggregate_name(raw)?, &[x.ex], false)?;
+                let mut value = x.sql;
+                if name == "sum" && x.ex.cond {
+                    // as in a plain `sum`: a BOOLEAN to DuckDB, and a sum of 0 and 1 cannot overflow
+                    value = format!("CAST({value} AS BIGINT)");
+                }
                 let call = match (name.as_str(), x.ex.t) {
                     ("sum", T::Integer) => {
-                        self.seen.int_sum = true;
+                        self.seen.int_sum |= !x.ex.cond;
                         "humemdb_sum_int"
                     }
                     ("sum", _) => "humemdb_sum_real",
@@ -1900,7 +1932,7 @@ impl Walk<'_> {
                     ("avg", _) => "humemdb_avg_real",
                     _ => name.as_str(),
                 };
-                (format!("{call}({})", x.sql), ex)
+                (format!("{call}({value})"), ex)
             }
             _ => return Err(format!("window function `{name}` with these arguments")),
         };
@@ -2090,6 +2122,11 @@ impl Walk<'_> {
                 "`{name}` without `ORDER BY` inside it: the order of the rows decides its text"
             ));
         };
+        if !self.answered.contains(&address(e)) {
+            return Err(format!(
+                "`{name}` other than as a result column of the outer SELECT, without `HAVING` and `LIMIT`: DuckDB may skip the length that SQLite raises on"
+            ));
+        }
         self.seen.aggregate = true;
         let (folds, choice) = (self.seen.folds, self.seen.choice);
         let mark = self.loose.len();
@@ -2155,7 +2192,7 @@ impl Walk<'_> {
             ));
         }
         sql.push_str(&format!(
-            " WHEN strlen({joined}) > {MAX_CONCAT} THEN error('{GAVE_UP}a text longer than SQLite may take') ELSE {joined} END"
+            " WHEN strlen({joined}) >= {MAX_CONCAT} THEN error('{GAVE_UP}a text longer than SQLite may take') ELSE {joined} END"
         ));
         Ok(Node {
             ex: Ex::new(T::Text),

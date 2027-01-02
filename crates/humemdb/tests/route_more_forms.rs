@@ -84,18 +84,13 @@ fn group_concat_with_a_total_order_is_sqlites() {
          FROM t GROUP BY g ORDER BY g",
         "SELECT g, group_concat(name ORDER BY id), group_concat(n ORDER BY name, id) FROM t GROUP BY g ORDER BY g",
         "SELECT g, group_concat(name ORDER BY id) AS names FROM t GROUP BY g ORDER BY names, g",
-        "SELECT g FROM t GROUP BY g HAVING group_concat(name ORDER BY id) LIKE '%' ORDER BY g",
-        "SELECT x.g, x.s FROM (SELECT g, group_concat(name ORDER BY id) AS s FROM t GROUP BY g) x ORDER BY x.g",
         // no rows
         "SELECT group_concat(name ORDER BY id) FROM t WHERE id > 99",
         "SELECT g, group_concat(name ORDER BY id) FROM t WHERE id > 99 GROUP BY g",
         "SELECT group_concat(name ORDER BY id) FROM t WHERE name IS NULL",
         "SELECT group_concat(name ORDER BY id) FROM t WHERE name = ''",
+        "SELECT g, coalesce(group_concat(name ORDER BY id), '-') FROM t GROUP BY g ORDER BY g",
     ] {
-        // `LIKE` gives up on a text with a NUL
-        if sql.contains("LIKE") {
-            continue;
-        }
         same(&db, sql, &[]);
     }
     same(
@@ -128,6 +123,39 @@ fn group_concat_with_a_total_order_is_sqlites() {
             "SELECT group_concat(name ORDER BY name COLLATE NOCASE) FROM t",
             "COLLATE",
         ),
+        // where DuckDB may never read the text, and so not its length
+        (
+            "SELECT EXISTS (SELECT group_concat(name ORDER BY id) FROM t)",
+            "result column",
+        ),
+        (
+            "SELECT count(*) FROM (SELECT group_concat(name ORDER BY id) FROM t GROUP BY g) x",
+            "result column",
+        ),
+        (
+            "WITH x AS (SELECT group_concat(name ORDER BY id) AS s FROM t) SELECT s FROM x",
+            "result column",
+        ),
+        (
+            "SELECT group_concat(name ORDER BY id) FROM t UNION ALL SELECT 'x'",
+            "result column",
+        ),
+        (
+            "SELECT g, group_concat(name ORDER BY id) FROM t GROUP BY g HAVING g > 1 ORDER BY g",
+            "result column",
+        ),
+        (
+            "SELECT g, group_concat(name ORDER BY id) FROM t GROUP BY g ORDER BY g LIMIT 2",
+            "result column",
+        ),
+        (
+            "SELECT g FROM t GROUP BY g ORDER BY group_concat(name ORDER BY id), g",
+            "result column",
+        ),
+        (
+            "SELECT CASE WHEN 0 THEN group_concat(name ORDER BY id) END FROM t",
+            "result column",
+        ),
         // two values tie
         ("SELECT group_concat(name ORDER BY g) FROM t", "rows tie"),
         ("SELECT group_concat(name ORDER BY k) FROM t", "rows tie"),
@@ -159,6 +187,8 @@ fn a_sum_of_conditions_is_sqlites() {
         "SELECT sum(n > 0) FROM t WHERE id > 99",
         "SELECT sum(n > 0) FROM t WHERE g = 3",
         "SELECT g, sum(n > 0) FILTER (WHERE id > 5) FROM t GROUP BY g ORDER BY g",
+        "SELECT id, sum(n > 0) OVER () FROM t ORDER BY id",
+        "SELECT id, sum(n > 0) OVER (PARTITION BY g ORDER BY id), sum(k = 1) OVER (ORDER BY g) FROM t ORDER BY id",
         // beside what a sum of integers that may overflow is refused for
         "SELECT g, coalesce(sum(n > 0), 0), sum(n > 0) * 100, 100.0 * sum(n > 0) / count(*) FROM t GROUP BY g ORDER BY g",
         "SELECT g FROM t GROUP BY g HAVING sum(n > 0) > 0 AND g > 0 ORDER BY g",
@@ -428,5 +458,34 @@ fn random_group_concats_are_sqlites() {
         }
     }
     assert!(copy > 500 && tied > 100, "{copy} on the copy, {tied} tied");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A restricted database takes no value of 128 MiB or more, the NUL after its bytes counted.
+#[test]
+fn a_group_concat_at_the_length_limit_is_sqlites_error() {
+    let (dir, db) = scratch("long");
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)", &[])
+        .unwrap();
+    drop(db);
+    let mut options = humemdb::Options::default();
+    options.restricted = true;
+    let db = Database::open_with(dir.join("a.db"), options).unwrap();
+    // with two bytes between them, 128 MiB exactly
+    for _ in 0..2 {
+        db.execute(
+            "INSERT INTO t (s) VALUES (?)",
+            &[Value::from("a".repeat((64 << 20) - 1))],
+        )
+        .unwrap();
+    }
+    let sql = "SELECT group_concat(s, '::' ORDER BY id) FROM t";
+    for engine in [Engine::Sqlite, Engine::DuckDb] {
+        let error = db.query_on(sql, &[], engine).unwrap_err().to_string();
+        assert!(error.contains("too big"), "{error}");
+    }
+    // one byte less fits
+    let sql = "SELECT group_concat(s, ':' ORDER BY id) FROM t";
+    same(&db, sql, &[]);
     let _ = std::fs::remove_dir_all(dir);
 }

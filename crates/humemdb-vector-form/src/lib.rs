@@ -274,7 +274,15 @@ impl VectorType {
         } else {
             low < high && has(0) && has(top)
         };
-        !codes.is_empty() && low.is_finite() && high.is_finite() && ends
+        if codes.is_empty() || !low.is_finite() || !high.is_finite() || !ends {
+            return false;
+        }
+        // Where a step is not well over the gap between float32 numbers, several codes stand for one number, and only the one
+        // that `encode` writes for it keeps its bytes.
+        let far = low.abs().max(high.abs());
+        let close = (f64::from(high) - f64::from(low)) / f64::from(top)
+            < 2.0 * f64::from(far.next_up() - far);
+        !close || self.scaled(&self.dequantized(payload))[..payload.len()] == *payload
     }
 
     /// The SQL condition that the blob `column` is a vector of this type, of `n` numbers where that is known: what [`VectorType::of`]
@@ -951,6 +959,13 @@ mod tests {
             let blob = [vec![0xff, 0xff], range(low, high), vec![12]].concat();
             assert_eq!(VectorType::of(&blob), None, "{low} {high}");
         }
+        // two codes that stand for one number, of which only the one that is written for it is taken
+        let low = 1.0f32;
+        let high = low.next_up();
+        let blob = [vec![0x01, 0xff], range(low, high), vec![14]].concat();
+        assert_eq!(VectorType::of(&blob), None);
+        let blob = Sq4.encode(&[low, low, high, high]).unwrap();
+        assert_eq!(VectorType::of(&blob), Some(Sq4));
         // codes that never reach an end of their range, and codes of one number that are not 0
         for (codes, low, high) in [(0x18, 0.0, 3.0), (0x1b, 1.0, 1.0)] {
             let blob = [vec![codes], range(low, high), vec![0, 17]].concat();

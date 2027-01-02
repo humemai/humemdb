@@ -226,25 +226,27 @@ fn packed(ctx: &Context<'_>, t: VectorType) -> Result<S> {
 /// vector of the same type is returned as it is.
 fn quantized(ctx: &Context<'_>, t: VectorType) -> Result<S> {
     let who = t.function();
+    let too_long = |n: usize| {
+        refuse(format!(
+            "{who}: a vector has at most {} numbers, and this one has {n}",
+            form::MAX_VECTOR_DIMENSIONS
+        ))
+    };
     let v = match ctx.get_raw(0) {
         ValueRef::Null => return Ok(S::Null),
-        ValueRef::Blob(b)
-            if VectorType::of(b) == Some(t)
-                && form::dimensions(b).is_some_and(|n| n <= form::MAX_VECTOR_DIMENSIONS) =>
-        {
-            return Ok(S::Blob(b.to_vec()));
-        }
+        // a blob is counted before it is read: its numbers can take 32 times its bytes
+        ValueRef::Blob(b) => match form::dimensions(b) {
+            Some(n) if n > form::MAX_VECTOR_DIMENSIONS => return too_long(n),
+            Some(_) if VectorType::of(b) == Some(t) => return Ok(S::Blob(b.to_vec())),
+            _ => floats(who, ValueRef::Blob(b))?,
+        },
         other => floats(who, other)?,
     };
     if v.is_empty() {
         return refuse(format!("{who}: a vector has at least one number"));
     }
     if v.len() > form::MAX_VECTOR_DIMENSIONS {
-        return refuse(format!(
-            "{who}: a vector has at most {} numbers, and this one has {}",
-            form::MAX_VECTOR_DIMENSIONS,
-            v.len()
-        ));
+        return too_long(v.len());
     }
     t.encode(&v)
         .map(S::Blob)

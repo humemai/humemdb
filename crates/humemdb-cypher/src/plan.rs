@@ -5105,19 +5105,22 @@ impl Planner<'_> {
                     if !it.aggregate && self.reads_json_column(&it.expr) {
                         self.json_values.insert(it.var);
                     }
-                    let mut lay = Layout::value(SExpr::Out(name));
+                    let mut lay = Layout::value(SExpr::Out(name.clone()));
                     lay.props.extend(carried);
                     lay.props.extend(ordering_class);
-                    // a subscript after a `WITH` reads the column as one before it does (not
-                    // beside DISTINCT or an aggregate, which would tell its forms apart)
+                    // a subscript after a `WITH` reads the column as one before it does
                     if !p.last
-                        && !p.distinct
-                        && !group_key
                         && let Some(stored) = self.stored_text(&it.expr)
                     {
-                        let n = self.name("s");
-                        items.push((stored, n.clone()));
-                        lay.props.push((STORED_TEXT.to_owned(), SExpr::Out(n)));
+                        if !p.distinct && !group_key {
+                            let n = self.name("s");
+                            items.push((stored, n.clone()));
+                            lay.props.push((STORED_TEXT.to_owned(), SExpr::Out(n)));
+                        } else if !it.aggregate && self.reads_as_stored(&it.expr) {
+                            // beside DISTINCT or an aggregate another column would tell the
+                            // forms of one value apart, and the value itself is what is stored
+                            lay.props.push((STORED_TEXT.to_owned(), SExpr::Out(name)));
+                        }
                     }
                     if let Some(Precision::PerRow(number)) = self.precision(&it.expr)? {
                         let n = self.name("h");
@@ -7769,9 +7772,34 @@ impl Planner<'_> {
         })
     }
 
-    /// Whether `e` reads a column of a node or relationship itself.
+    /// Whether `e` reads a column of a node or relationship itself, which no table declares as
+    /// boolean.
     fn is_column(&self, e: &Expr) -> bool {
-        matches!(e, Expr::Prop(v, _) if !matches!(self.b.vars[*v].kind, VarKind::Value(_)))
+        matches!(e, Expr::Prop(v, name)
+            if !matches!(self.b.vars[*v].kind, VarKind::Value(_))
+                && !self.declares(*v, name, Type::Boolean))
+    }
+
+    /// Whether a table of `v` declares the property `name` as `t`.
+    fn declares(&self, v: VarId, name: &str, t: Type) -> bool {
+        self.source_properties(v)
+            .iter()
+            .any(|p| p.name == name && Type::of(p.value_type) == t)
+    }
+
+    /// Whether the value `e` is what its column stores: no column declared `JSON`, which may
+    /// hold a string, is read into it. (A list column holds lists, and reads as it is stored.)
+    fn reads_as_stored(&self, e: &Expr) -> bool {
+        let other = |p: &crate::mapping::Property| p.value_type != crate::mapping::ValueType::Json;
+        match e {
+            Expr::Prop(v, name) => (self.source_properties(*v).into_iter())
+                .filter(|p| p.name == *name)
+                .all(other),
+            // an alias does not say which tables it came from
+            _ => (self.m.nodes.iter().flat_map(|n| &n.properties))
+                .chain(self.m.relationships.iter().flat_map(|r| &r.properties))
+                .all(other),
+        }
     }
 
     /// A value that carries its JSON type beside a column with no declared type: such a column

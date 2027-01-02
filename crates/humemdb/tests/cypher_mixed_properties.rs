@@ -166,6 +166,36 @@ fn a_subscript_reads_each_column_as_it_is_stored() {
         ),
         "1,1,true; 1,1,1; null,null,null"
     );
+    // DISTINCT and a grouping keep what a text column holds
+    for with in ["WITH DISTINCT n.l AS l", "WITH n.l AS l, count(*) AS c"] {
+        assert_eq!(
+            rows(
+                &db,
+                &format!("MATCH (n:A|B {{id: 2}}) {with} RETURN l[0], head(l)")
+            ),
+            "1,1"
+        );
+    }
+}
+
+#[test]
+fn a_boolean_beside_bytes_still_equals_a_carried_boolean() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE A(id INT64, d BOOL, PRIMARY KEY (id));
+         CREATE NODE TABLE B(id INT64, d BLOB, PRIMARY KEY (id));
+         INSERT INTO A VALUES (1, 1), (2, 0);",
+    )
+    .unwrap();
+    for (condition, want) in [("n.d = m.v", "1"), ("n.d <> m.v", "2")] {
+        assert_eq!(
+            rows(
+                &db,
+                &format!("MATCH (n:A|B) WITH n, {{v: true}} AS m WHERE {condition} {IDS}")
+            ),
+            want
+        );
+    }
 }
 
 #[test]

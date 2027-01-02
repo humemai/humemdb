@@ -2625,9 +2625,11 @@ impl Walk<'_> {
                     ));
                 };
                 let (first, last) = EPOCHS;
+                // 64 bits: a column of a subquery may have 32 in DuckDB, too few for the product of the seconds
+                let value = format!("CAST({} AS BIGINT)", node.sql);
                 Ok(Moment {
-                    usual: format!("{0} BETWEEN {first} AND {last}", node.sql),
-                    value: node.sql,
+                    usual: format!("{value} BETWEEN {first} AND {last}"),
+                    value,
                     epoch: true,
                     other: "seconds outside the years 1 to 9999",
                 })

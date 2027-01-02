@@ -117,6 +117,7 @@ fn date_functions_are_sqlites_over_the_years() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(97);
+    assert!(step > 0, "HUMEMDB_DATE_STEP is a positive number of days");
     db.execute("CREATE TABLE d (id INTEGER PRIMARY KEY, d TEXT)", &[])
         .unwrap();
     // 3652425 days from 0000-01-01 to 9999-12-31
@@ -160,6 +161,13 @@ fn date_functions_are_sqlites_over_the_years() {
     )
     .unwrap();
     same(&db, EPOCH_READ, &[]);
+    // a column that DuckDB types with 32 bits
+    same(
+        &db,
+        "SELECT date(q.s, 'unixepoch'), julianday(q.s, 'unixepoch'), strftime('%Y-%m', q.s, 'unixepoch') \
+         FROM (SELECT 1700000000 AS s) q",
+        &[],
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

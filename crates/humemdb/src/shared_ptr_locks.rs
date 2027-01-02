@@ -99,7 +99,8 @@ mod library {
     }
 }
 
-/// One address for each lock, in the order of the locks, which is the order that libstdc++ takes two in (libc++ takes one at a time). Looked for once.
+/// One address for each lock, in the order of the locks, which is the order that libstdc++ takes two in (libc++ takes
+/// one at a time). Looked for once.
 fn addresses() -> &'static [usize] {
     static FOUND: OnceLock<Vec<usize>> = OnceLock::new();
     FOUND.get_or_init(|| {

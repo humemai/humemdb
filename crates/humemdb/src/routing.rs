@@ -35,6 +35,8 @@ mod scope;
 mod types;
 mod walk;
 
+pub(crate) use types::ZeroChoice;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -923,7 +925,7 @@ pub(crate) fn whole_table(sql: &str, facts: &Facts) -> bool {
 
 /// For each text, the verdicts by the classes of the bound values: the text DuckDB gets, or the reason.
 type Verdicts = HashMap<String, Vec<(Box<[u8]>, Verdict)>>;
-type Verdict = std::result::Result<(Arc<str>, bool), Arc<str>>;
+type Verdict = std::result::Result<(Arc<str>, ZeroChoice), Arc<str>>;
 
 /// The most texts whose column names a schema version's facts keep.
 const NAMES_MAX: usize = 1024;
@@ -1679,15 +1681,14 @@ impl Database {
     }
 }
 
-/// The text DuckDB gets for a statement that means the same there, and whether a zero of a REAL in its answer
-/// sends it back to SQLite (#1407), or the reason that it runs on SQLite
+/// The text DuckDB gets for a statement that means the same there, and its [`ZeroChoice`], or the reason that it runs on SQLite
 /// (`walk.rs`, after the checks of the bound values here). Remembered in `facts` by the text and the class of
 /// each bound value, which is all of a value that the rules read.
 fn verdict(
     sql: &str,
     params: &[Value],
     facts: &Facts,
-) -> std::result::Result<(Arc<str>, bool), Cow<'static, str>> {
+) -> std::result::Result<(Arc<str>, ZeroChoice), Cow<'static, str>> {
     let class = |p: &Value| match p {
         Value::Null => 0u8,
         Value::Integer(v) if v.unsigned_abs() > (1u64 << 53) => 1,

@@ -134,9 +134,9 @@ fn a_routed_read_answers_as_sqlite_does_and_names_its_engine() {
             let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
             assert_eq!(want.engine, Engine::Sqlite);
             let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
-            // a group whose `avg` or `max` is a zero of a REAL sends its read back to SQLite (#1407)
-            assert!(
-                got.engine == Engine::DuckDb || got.reason.contains("a zero of a REAL"),
+            assert_eq!(
+                got.engine,
+                Engine::DuckDb,
                 "round {round}: {sql}: {}",
                 got.reason
             );

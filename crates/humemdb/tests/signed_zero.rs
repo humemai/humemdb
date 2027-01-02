@@ -1,6 +1,7 @@
 //! `0.0` and `-0.0` are equal, so which of them `min`, `max`, a grouping, a duplicate removal, or a sort
-//! hands out follows from the order of an engine's scan. The copy never decides it: every read here runs
-//! on both engines and the answers must have the same bits (#1407).
+//! hands out follows from the order of an engine's scan. The copy decides it only when no `-0.0` can be there
+//! (no row it has taken held one, and the read makes none): every read here runs on both engines and the
+//! answers must have the same bits (#1407).
 #![cfg(feature = "analytics")]
 
 use humemdb::{Database, Engine, Value};
@@ -121,4 +122,131 @@ fn a_zero_of_a_real_has_sqlites_sign_on_either_engine() {
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// Runs `sql` on both engines, compares by bits, and gives back whether the copy answered or gave up on a zero.
+fn gave_up(db: &Database, sql: &str, params: &[Value]) -> bool {
+    let want = db.query_on(sql, params, Engine::Sqlite).unwrap();
+    let got = db.query_on(sql, params, Engine::DuckDb).unwrap();
+    assert_eq!(text(&got.rows), text(&want.rows), "{sql} {params:?}");
+    // a repeat of a read that the copy gave up is sent to SQLite at once, while the data is the same
+    let gave_up =
+        got.reason.contains("a zero of a REAL") || got.reason.contains("the copy gave up");
+    assert_eq!(
+        gave_up,
+        got.engine == Engine::Sqlite,
+        "{sql}: {}",
+        got.reason
+    );
+    gave_up
+}
+
+/// An empty directory, and in it a database whose `z` has many rows with zeros of the sign `0.0` alone.
+fn plain_zeros(name: &str) -> (std::path::PathBuf, Database) {
+    let dir = std::env::temp_dir().join(format!("humemdb-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(dir.join("z.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, g INTEGER, r REAL);
+         CREATE INDEX z_r ON z(r);
+         INSERT INTO z(g, r) VALUES (1, 0.0), (1, 0.0), (2, 0.0), (2, 0.0);
+         INSERT INTO z(g, r) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 400000)
+             SELECT x % 5, CASE WHEN x % 1000 = 0 THEN 0.0 ELSE x % 7 + 1 END FROM c;",
+    )
+    .unwrap();
+    (dir, db)
+}
+
+/// Reads that compute no `-0.0`: the statements of [`SQL`] without `*` and a written `-0.0`, and more.
+fn bare_reads() -> impl Iterator<Item = &'static str> {
+    SQL.into_iter()
+        .filter(|sql| !sql.starts_with("SELECT -r") && !sql.starts_with("SELECT min(r * 1.0)"))
+        .chain([
+            "SELECT g, min(r), avg(r), sum(r) FROM z GROUP BY g ORDER BY g",
+            "SELECT id, r FROM z ORDER BY r, id LIMIT 5",
+            "SELECT r + r, r - r, -r FROM z ORDER BY r, id LIMIT 5",
+            "SELECT CAST(r AS REAL) FROM z ORDER BY r LIMIT 5",
+        ])
+}
+
+#[test]
+fn plain_zeros_stay_on_the_copy_until_a_minus_zero_arrives() {
+    let (dir, db) = plain_zeros("plain-zero");
+    for sql in bare_reads() {
+        assert!(!gave_up(&db, sql, &[]), "{sql}");
+    }
+    for query in CYPHER {
+        let want = db.cypher_on(query, &[], Engine::Sqlite).unwrap();
+        let got = db.cypher_on(query, &[], Engine::DuckDb).unwrap();
+        assert_eq!(text(&got.rows), text(&want.rows), "{query}");
+        assert_eq!(got.engine, Engine::DuckDb, "{query}: {}", got.reason);
+    }
+    // what a statement computes or is given can be a `-0.0`, whatever the rows hold
+    for sql in [
+        "SELECT r * -1.0 FROM z ORDER BY r, id LIMIT 5",
+        "SELECT max(r / -1.0) FROM z",
+        "SELECT DISTINCT r * -1 AS v FROM z WHERE r < 1",
+        "SELECT min(round(r - 0.4)) FROM z",
+        "SELECT min(CASE WHEN id = 3 THEN -0.0 ELSE r END) FROM z",
+        "SELECT r, -(+(0.0)) FROM z ORDER BY r, id LIMIT 2",
+        "SELECT max(a) FROM (SELECT r * -1.0 AS a FROM z) AS s",
+    ] {
+        assert!(gave_up(&db, sql, &[]), "{sql}");
+    }
+    // a bound `-0.0` never reaches the copy: a read with a REAL parameter is SQLite's
+    let sql = "SELECT min(coalesce(r, ?)) FROM z";
+    let got = db
+        .query_on(sql, &[Value::Real(-0.0)], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+
+    // the `-0.0` comes by a catch-up, after the build, by an update of a row that the index also holds
+    let before = db.copy_work();
+    db.execute_batch("UPDATE z SET r = -0.0 WHERE id = 3")
+        .unwrap();
+    for sql in bare_reads() {
+        let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(text(&got.rows), text(&want.rows), "{sql}");
+    }
+    assert!(gave_up(&db, "SELECT min(r), max(r) FROM z", &[]));
+    // a read that chooses nothing hands out the sign as it is, on the copy
+    assert!(!gave_up(&db, "SELECT r FROM z WHERE id = 3", &[]));
+    let after = db.copy_work();
+    assert!(after.read_changes > before.read_changes, "{after:?}");
+    assert_eq!(after.build_ns, before.build_ns, "a catch-up, not a build");
+
+    // the copy keeps the mark when the database is opened again, also when the row is gone
+    db.execute_batch("DELETE FROM z WHERE id = 3").unwrap();
+    assert!(gave_up(&db, "SELECT min(r), max(r) FROM z", &[]));
+    drop(db);
+    let db = Database::open(dir.join("z.db")).unwrap();
+    assert!(gave_up(&db, "SELECT min(r), max(r) FROM z", &[]));
+    assert_eq!(db.copy_work().build_ns, 0, "the copy was kept");
+    // and a new build takes it from the rows as they are: an index holds no sign that its row has lost
+    db.execute_batch(
+        "UPDATE z SET r = -0.0 WHERE id = 4; UPDATE z SET r = 0.0 WHERE id = 4;
+         ALTER TABLE z ADD COLUMN w INTEGER;",
+    )
+    .unwrap();
+    for sql in bare_reads() {
+        assert!(!gave_up(&db, sql, &[]), "{sql}");
+    }
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An `avg` of a sum that is barely below zero rounds to `-0.0`, with no `-0.0` among the rows.
+#[test]
+fn a_tiny_value_marks_the_copy_as_a_minus_zero_does() {
+    let (dir, db) = plain_zeros("tiny-zero");
+    let sql =
+        "SELECT max(a), min(a) FROM (SELECT g, avg(r) AS a FROM z WHERE id < 5 GROUP BY g) AS s";
+    assert!(!gave_up(&db, sql, &[]));
+    db.execute("UPDATE z SET r = ? WHERE id = 3", &[Value::Real(-5e-324)])
+        .unwrap();
+    assert!(gave_up(&db, sql, &[]));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -31,7 +31,7 @@ use sqlite3_parser::ast::{
 use super::{
     rules::{self, Operand},
     scope::{Alias, Catalog, Col, Scope, Seen, Source},
-    types::{Ex, T},
+    types::{Ex, T, ZeroChoice},
 };
 use crate::Value;
 use crate::exact_sum::GAVE_UP;
@@ -76,6 +76,9 @@ struct Walk<'c> {
     /// Some value of the answer may be one of several equal REALs, which the engines need not pick alike: `min`,
     /// `max`, a grouping, a duplicate removal, or a sort over a REAL. `0.0` and `-0.0` are such values (#1407).
     zero_choice: bool,
+    /// The statement can make a `-0.0` of its own: a `*` or `/` of REALs, `round`, or a written `-0.0`. A `+` and a
+    /// `-` give one only from one (`-x` is written as `0 - x`), and `sum` starts at `0.0`.
+    makes_negative_zero: bool,
     /// The expression being walked is an operand of a chain of `+ - *`, which is wrapped as a whole.
     chain: bool,
     /// The columns named so far that no aggregate has taken: the address of the scope that has the column,
@@ -112,8 +115,8 @@ struct CteDef {
     read: bool,
 }
 
-/// The text DuckDB gets for one `SELECT` and [`Walk::zero_choice`], or why it stays on SQLite.
-pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(String, bool)> {
+/// The text DuckDB gets for one `SELECT` and its [`ZeroChoice`], or why it stays on SQLite.
+pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(String, ZeroChoice)> {
     let mut walk = Walk {
         catalog,
         params,
@@ -123,6 +126,7 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(Stri
         nested: 0,
         decided_having: false,
         zero_choice: false,
+        makes_negative_zero: false,
         chain: false,
         loose: Vec::new(),
         grouping: Vec::new(),
@@ -136,7 +140,12 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(Stri
     if walk.seen.int_sum && walk.decided_having {
         return Err("a sum of integers beside a HAVING that DuckDB may decide without the groups, where SQLite adds the sum".into());
     }
-    Ok((sql, walk.zero_choice))
+    let zero = match (walk.zero_choice, walk.makes_negative_zero) {
+        (false, _) => ZeroChoice::None,
+        (true, false) => ZeroChoice::OfTheData,
+        (true, true) => ZeroChoice::OfAny,
+    };
+    Ok((sql, zero))
 }
 
 /// A term of `ORDER BY` with its direction.
@@ -1995,6 +2004,10 @@ impl Walk<'_> {
             UnaryOperator::BitwiseNot => return Err("the operator `~`".into()),
         };
         let ex = rules::unary(op, x.ex)?;
+        // a written zero is negated as it stands, by both engines
+        self.makes_negative_zero |= op == UnaryOperator::Negative
+            && ex.t == T::Real
+            && matches!(number, Expr::Literal(Literal::Numeric(n)) if n.parse() == Ok(0.0_f64));
         // SQLite negates what is not a written number as `0 - x`, which is `0.0` for a zero of either sign,
         // where DuckDB flips the sign (#1407)
         let sql = if op == UnaryOperator::Negative && ex.t == T::Real && !written {
@@ -2507,6 +2520,7 @@ impl Walk<'_> {
         };
         let x = self.expr(x, scope, depth)?;
         let ex = rules::round(x.ex, digits.is_some())?;
+        self.makes_negative_zero = true;
         Ok(Node {
             ex,
             sql: format!("humemdb_round({}, {})", x.sql, digits.unwrap_or_default()),
@@ -2547,6 +2561,8 @@ impl Walk<'_> {
     ) -> R<Node> {
         let arithmetic = matches!(op, Operator::Add | Operator::Subtract | Operator::Multiply);
         let ex = rules::binary(op, operand(l, a.ex), operand(r, b.ex))?;
+        self.makes_negative_zero |=
+            matches!(op, Operator::Multiply | Operator::Divide) && ex.t == T::Real;
         // a divisor that DuckDB may know to be zero makes the quotient a NULL that it folds, as it does `NULL`
         if op == Operator::Divide && !never_folds_as_divisor(r) {
             self.seen.folds = true;

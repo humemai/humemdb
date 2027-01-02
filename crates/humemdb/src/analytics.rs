@@ -76,6 +76,7 @@ use humemdb_cypher::mapping::ANALYTICS_PREFIX;
 use rusqlite::types::ValueRef;
 
 use crate::exact_sum::{Duck, duck_beside};
+use crate::routing::ZeroChoice;
 use crate::{Connection, Database, Error, Result, Rows, Value, lock};
 
 /// The background starts of the copy that no read repaid, in a row, after which the next one drops the capture instead
@@ -113,7 +114,7 @@ const LOG: &str = "humemdb_analytics_log";
 const POSITION: &str = "max(coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = 'humemdb_analytics_log'), 0), \
                         coalesce((SELECT max(seq) FROM main.humemdb_analytics_log), 0))";
 const STATE: &str = "humemdb_analytics_state";
-const FORMAT: &str = "4";
+const FORMAT: &str = "5";
 /// The DuckDB schema of the bookkeeping, and the table of rowids to delete: names no user table takes.
 const META: &str = "humemdb_analytics.meta";
 const RIDS: &str = "humemdb_analytics_rids";
@@ -621,6 +622,18 @@ struct Sidecar {
     /// The rows of all the tables in the copy, as DuckDB estimates them (its own bookkeeping, no scan):
     /// the size that a catch-up is weighed against a rebuild by (`worth::cost::rebuild_is_cheaper`).
     rows: i64,
+    /// Some REAL that the copy has taken since its build [`can_sign_a_zero`] (#1407). It is kept in the copy, and
+    /// written in the transaction that takes the row; only a rebuild clears it.
+    signed_zero: bool,
+}
+
+/// Whether reads that compute no `-0.0` of their own can give one with this value among their input: it is `-0.0`
+/// itself, or so small that an `avg` of sums with it can round to `-0.0`. A sum of doubles of at least 2^-500 in
+/// magnitude is zero or far above the range where a division by a count rounds to zero, also through `avg` of `avg`.
+fn can_sign_a_zero(f: f64) -> bool {
+    /// 2^-500, about 3e-151.
+    const SMALL: f64 = f64::from_bits((1023 - 500) << 52);
+    f.is_sign_negative() && f == 0.0 || f != 0.0 && f.abs() < SMALL
 }
 
 /// The type a SQLite column has in the copy, by SQLite's rules for the declared type.
@@ -938,7 +951,7 @@ impl Database {
         params: &[Value],
         gate: Option<Gate<'_>>,
     ) -> Result<Gated> {
-        self.analytical_gated_at(sql, params, gate, None, false)
+        self.analytical_gated_at(sql, params, gate, None, ZeroChoice::None)
     }
 
     /// The database's file, when a copy can be kept beside it, else why there is none.
@@ -1052,7 +1065,7 @@ impl Database {
         params: &[Value],
         gate: Option<Gate<'_>>,
         join: Option<u64>,
-        zero_choice: bool,
+        zero_choice: ZeroChoice,
     ) -> Result<Gated> {
         let word: String = sql
             .trim_start()
@@ -1193,7 +1206,14 @@ impl Database {
             return Ok(Gated::Refused(why));
         }
         let side = slot.as_mut().expect("sync leaves a copy");
-        match self.run_duck_stoppable(&mut side.duck, sql, params, zero_choice) {
+        // which of `0.0` and `-0.0` SQLite hands out follows from the order of its scan (#1407): with no `-0.0`
+        // in the rows or made by the statement, every zero is `0.0` (a REAL parameter never gets here: `params_kept`)
+        let zero_gives_up = match zero_choice {
+            ZeroChoice::None => false,
+            ZeroChoice::OfTheData => side.signed_zero,
+            ZeroChoice::OfAny => true,
+        };
+        match self.run_duck_stoppable(&mut side.duck, sql, params, zero_gives_up) {
             Ok(rows) => {
                 // a routed read used the copy: it is kept current for a while (#941)
                 if gate.is_some() {
@@ -1262,10 +1282,10 @@ impl Database {
         duck: &mut Duck,
         sql: &str,
         params: &[Value],
-        zero_choice: bool,
+        zero_gives_up: bool,
     ) -> Result<Rows> {
         if !self.stoppable() {
-            return run_duck(duck, sql, params, zero_choice);
+            return run_duck(duck, sql, params, zero_gives_up);
         }
         let handle = duck.interrupt_handle();
         let (done, ended) = crate::fork_safe::done();
@@ -1277,7 +1297,7 @@ impl Database {
                 // dropped when the statement has ended, whatever way: it wakes the caller
                 let _done = done;
                 crate::limits::cut_as(limits);
-                run_duck(conn, sql, params, zero_choice)
+                run_duck(conn, sql, params, zero_gives_up)
             });
             while !ended.wait(STOP_TICK) {
                 stopped = stopped || self.stop_asked();
@@ -3197,10 +3217,12 @@ fn open_existing(path: &Path, locked: bool, memory: Option<u64>) -> Result<Optio
             meta(&duck, "schema_version")?.parse().ok()?,
             meta(&duck, "watermark")?.parse().ok()?,
             meta(&duck, "token")?,
+            meta(&duck, "signed_zero")?.parse().ok()?,
         ))
     })();
     match read {
-        Some((epoch, schema_version, watermark, token)) => Ok(Some(Sidecar {
+        Some((epoch, schema_version, watermark, token, signed_zero)) => Ok(Some(Sidecar {
+            signed_zero,
             epoch,
             schema_version,
             watermark,
@@ -3274,6 +3296,7 @@ fn catch_up(
         Err(e) => return Ok(Caught::NoLock(e)),
     };
     side.duck.execute_batch("BEGIN").map_err(duck_error)?;
+    let mut signed_zero = false;
     let out = (|| -> Result<()> {
         for (name, rids) in &changed {
             // a table that is gone: the schema version would have changed
@@ -3285,8 +3308,16 @@ fn catch_up(
             for chunk in rids.chunks(CHUNK) {
                 let list: Vec<String> = chunk.iter().map(i64::to_string).collect();
                 let filter = format!("AND {} IN ({})", t.key, list.join(", "));
-                copy_rows(c, &side.duck, t, &filter, go_on)?;
+                signed_zero |= copy_rows(c, &side.duck, t, &filter, go_on)?;
             }
+        }
+        if signed_zero && !side.signed_zero {
+            side.duck
+                .execute(
+                    &format!("UPDATE {META} SET v = 'true' WHERE k = 'signed_zero'"),
+                    [],
+                )
+                .map_err(duck_error)?;
         }
         crate::failpoints::hit("consumer.mid_apply")?;
         side.duck
@@ -3309,6 +3340,7 @@ fn catch_up(
             side.duck.execute_batch("COMMIT").map_err(duck_error)?;
             side.watermark = high;
             side.token = token;
+            side.signed_zero |= signed_zero;
             side.rows = copy_rows_total(&side.duck);
             crate::failpoints::hit("consumer.after_apply")?;
             Ok(Caught::Applied)
@@ -3428,7 +3460,8 @@ fn counts_agree(
     Ok(true)
 }
 
-/// Read `t`'s rows that `filter` selects from SQLite, a page at a time, and append them to the copy.
+/// Read `t`'s rows that `filter` selects from SQLite, a page at a time, and append them to the copy. This is the only
+/// way a row gets into the copy. Whether some REAL among them [`can_sign_a_zero`].
 fn copy_rows(
     c: &Connection,
     duck: &duckdb::Connection,
@@ -3436,11 +3469,11 @@ fn copy_rows(
     filter: &str,
     // asked before each page: an error ends the copying
     go_on: &dyn Fn() -> Result<()>,
-) -> Result<u64> {
+) -> Result<bool> {
     let mut st = c.conn.prepare(&t.select(filter))?;
     let mut app = duck.appender_to_db(&t.name, "hdb").map_err(duck_error)?;
     // `>=` from the smallest rowid there is, then past the last one read
-    let (mut next, mut n) = (Some(i64::MIN), 0u64);
+    let (mut next, mut signed_zero) = (Some(i64::MIN), false);
     while let Some(from) = next {
         go_on()?;
         let mut rows = st.query([from])?;
@@ -3451,13 +3484,14 @@ fn copy_rows(
             let mut cells = Vec::with_capacity(t.columns.len() + 1);
             cells.push(D::BigInt(last));
             for (i, (col, ty)) in t.columns.iter().enumerate() {
-                cells.push(convert(r.get_ref(i + 1)?, *ty, &t.name, col)?);
+                let v = r.get_ref(i + 1)?;
+                signed_zero |= matches!(v, ValueRef::Real(f) if can_sign_a_zero(f));
+                cells.push(convert(v, *ty, &t.name, col)?);
             }
             app.append_row(appender_params_from_iter(cells))
                 .map_err(duck_error)?;
             page += 1;
         }
-        n += page as u64;
         next = if page < PAGE {
             None
         } else {
@@ -3465,7 +3499,7 @@ fn copy_rows(
         };
     }
     app.flush().map_err(duck_error)?;
-    Ok(n)
+    Ok(signed_zero)
 }
 
 fn convert(v: ValueRef<'_>, ty: Ty, table: &str, column: &str) -> Result<D> {
@@ -3562,7 +3596,8 @@ fn rebuild(
     // a staging file of this build that is left unfinished (an error, or a stop when the database closes or the
     // process ends, #777) goes now: before its format row it is not shown to be ours, and the next build would refuse it
     let making = with_suffix(path, ".making");
-    let staged = (|| -> Result<String> {
+    let staged = (|| -> Result<(String, bool)> {
+        let mut signed_zero = false;
         // The mark is written in a file under a name that only this code uses, and the file takes the staging name after
         // it: a file under the staging name always shows itself to be ours, and one under the private name, left by a
         // process that died between creating it and writing the mark, is ours by that name and goes here (#787).
@@ -3596,7 +3631,7 @@ fn rebuild(
                 comma = if defs.is_empty() { "" } else { ", " },
             ))
             .map_err(duck_error)?;
-            copy_rows(c, &duck, t, "", go_on)?;
+            signed_zero |= copy_rows(c, &duck, t, "", go_on)?;
             crate::failpoints::hit("rebuild.mid")?;
         }
         // SQLite's new token first, with no earlier one beside it: the copy that is replaced is
@@ -3605,15 +3640,15 @@ fn rebuild(
         // the format row last: before it, the file is a build that did not finish
         duck.execute_batch(&format!(
             "BEGIN; DELETE FROM {META}; INSERT INTO {META} VALUES ('epoch', '{}'), ('schema_version', '{schema_version}'), \
-             ('watermark', '{high}'), ('token', '{token}'), ('format', '{FORMAT}'); COMMIT",
+             ('watermark', '{high}'), ('token', '{token}'), ('signed_zero', '{signed_zero}'), ('format', '{FORMAT}'); COMMIT",
             epoch.replace('\'', "''")
         ))
         .map_err(duck_error)?;
         duck.execute_batch("CHECKPOINT").map_err(duck_error)?;
-        Ok(token)
+        Ok((token, signed_zero))
     })();
-    let token = match staged {
-        Ok(token) => token,
+    let (token, signed_zero) = match staged {
+        Ok(staged) => staged,
         Err(e) => {
             remove_copy(&making);
             remove_copy(&new);
@@ -3642,18 +3677,18 @@ fn rebuild(
         // built from this snapshot of SQLite: its rows are the copy's rows
         counted: Some(high),
         rows: copy_rows_total(&duck),
+        signed_zero,
         duck,
     });
     Ok(())
 }
 
-/// `zero_choice`: give up on a zero of a REAL, as an exact aggregate that cannot prove SQLite's bits does: which of
-/// `0.0` and `-0.0` SQLite hands out follows from the order of its scan (#1407).
+/// `zero_gives_up`: give up on a zero of a REAL, as an exact aggregate that cannot prove SQLite's bits does (#1407).
 fn run_duck(
     duck: &duckdb::Connection,
     sql: &str,
     params: &[Value],
-    zero_choice: bool,
+    zero_gives_up: bool,
 ) -> Result<Rows> {
     let bound = params
         .iter()
@@ -3689,7 +3724,7 @@ fn run_duck(
             for i in 0..width {
                 let v: D = row.get(i).map_err(duck_error)?;
                 let v = from_duck(v);
-                if zero_choice && matches!(v, Value::Real(z) if z == 0.0) {
+                if zero_gives_up && matches!(v, Value::Real(z) if z == 0.0) {
                     return Err(Error::Statement {
                         code: "DuckDB".into(),
                         message: format!(

@@ -11,11 +11,15 @@ use sqlite3_parser::{
     },
 };
 
-use super::{scope::Catalog, walk};
+use super::{scope::Catalog, types::ZeroChoice, walk};
 use crate::Value;
 
 /// Parse one statement and check it. `Ok` is the text DuckDB gets, `Err` the reason to stay on SQLite.
-pub fn rewritten(sql: &str, params: &[Value], catalog: &Catalog) -> Result<(String, bool), String> {
+pub fn rewritten(
+    sql: &str,
+    params: &[Value],
+    catalog: &Catalog,
+) -> Result<(String, ZeroChoice), String> {
     // the walk names a subquery without a name `_hdb_src1` and so on
     if sql.to_ascii_lowercase().contains(walk::GENERATED) {
         return Err(format!(

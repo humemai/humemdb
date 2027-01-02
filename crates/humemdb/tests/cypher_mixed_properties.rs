@@ -298,3 +298,41 @@ fn an_alias_and_a_picked_value_read_as_what_they_name() {
         "1"
     );
 }
+
+#[test]
+fn an_element_and_a_container_keep_their_types() {
+    let db = db();
+    db.execute_batch(
+        "CREATE TABLE C(id INTEGER PRIMARY KEY, x);
+         INSERT INTO C VALUES (1, '[1]');
+         INSERT INTO A(id, l) VALUES (7, '[ 1 ]');
+         UPDATE A SET flag = 2 WHERE id = 1;",
+    )
+    .unwrap();
+    // the list of node 7, and not the text '[1]' of node 2
+    assert_eq!(
+        rows(&db, &format!("MATCH (n:A|B) WHERE [1] IN n.l {IDS}")),
+        ""
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (n:A|B {id: 7}), (m:C) RETURN n.l = m.x, n.l <> m.x"
+        ),
+        "false,true"
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (n:A|B {id: 1}) RETURN (CASE WHEN n.id = 1 THEN n.flag ELSE 1 END) IN [true]"
+        ),
+        "true"
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (n:A|B {id: 2}) WITH n.s AS s, n.l AS l RETURN s, l[0]"
+        ),
+        "1,1"
+    );
+}

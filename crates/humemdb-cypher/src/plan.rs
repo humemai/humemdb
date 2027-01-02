@@ -1638,7 +1638,7 @@ fn json_strings(items: &[String]) -> String {
 /// carried beside it, so that a later clause tells true from 1 as the `RETURN` of the key does.
 const OPEN_JSON_TYPE: &str = "\0jtype";
 const VECTOR_ROUNDING: &str = "\0rounding";
-/// Beside a property of mixed kinds with a column of JSON among them: what the column holds, as
+/// Beside a property of mixed kinds with a column of text or JSON among them: what the column holds, as
 /// a subscript reads it.
 const STORED_TEXT: &str = "\0stored";
 /// Beside a result column of the last projection: its JSON type where it is a boolean, a list, or
@@ -3386,7 +3386,7 @@ impl Planner<'_> {
                 )
                 .chain(
                     self.mixed_properties(v)
-                        .filter(|name| self.holds_json(v, name))
+                        .filter(|name| self.holds_text(v, name))
                         .map(|name| format!("{STORED_TEXT}{name}")),
                 )
                 .collect();
@@ -4160,11 +4160,11 @@ impl Planner<'_> {
             })
     }
 
-    /// Whether a table of `v` holds the property `name` in a column of JSON or of a list.
-    fn holds_json(&self, v: VarId, name: &str) -> bool {
+    /// Whether a table of `v` holds the property `name` in a column of text, JSON, or a list.
+    fn holds_text(&self, v: VarId, name: &str) -> bool {
         self.source_properties(v)
             .iter()
-            .any(|p| p.name == name && Type::of(p.value_type) == Type::Json)
+            .any(|p| p.name == name && matches!(Type::of(p.value_type), Type::Json | Type::String))
     }
 
     /// In the branch of one table, makes each property of mixed kinds the value that SQL compares
@@ -4243,7 +4243,7 @@ impl Planner<'_> {
                 };
             }
             props.push((format!("{OPEN_JSON_TYPE}{name}"), kind));
-            if self.holds_json(v, &name) {
+            if self.holds_text(v, &name) {
                 as_stored.push((format!("{STORED_TEXT}{name}"), stored));
             }
         }
@@ -6561,8 +6561,19 @@ impl Planner<'_> {
                 Ok(Some(or(terms)))
             }
             _ => {
-                let Some(ka) = ka else {
-                    return Ok(None);
+                let typed = matches!(
+                    self.b.type_of(self.m, a),
+                    Type::Boolean
+                        | Type::Integer
+                        | Type::Float
+                        | Type::String
+                        | Type::List(_)
+                        | Type::Map
+                );
+                let ka = match ka {
+                    Some(ka) => ka,
+                    None if typed && self.b.is_open_key(self.m, b) => self.branch_kind(a)?,
+                    None => return Ok(None),
                 };
                 Ok(Some(self.kinded_member(ka, x, b)?))
             }
@@ -6570,19 +6581,17 @@ impl Planner<'_> {
     }
 
     /// `x IN [literals]` where `x` carries its JSON type `ka`: one `IN` for the literals of each
-    /// class, so that a long list stays flat, or `None` when an item is not a literal. A null `x`
+    /// class, so that a long list stays flat, or `None` when an item is not a number, a text, or null. A null `x`
     /// passes the test of the class, and stays null: a branch of a `CASE` may give a kind for it.
     fn in_literals(&mut self, ka: &SExpr, x: &SExpr, items: &[Expr]) -> Option<SExpr> {
-        let mut classes: [(&str, Vec<SExpr>); 3] =
-            [("b", Vec::new()), ("n", Vec::new()), ("text", Vec::new())];
+        let mut classes: [(&str, Vec<SExpr>); 2] = [("n", Vec::new()), ("text", Vec::new())];
         let mut null = false;
         for item in items {
             match item {
                 Expr::Null => null = true,
-                Expr::Bool(b) => classes[0].1.push(SExpr::Bool(*b)),
-                Expr::Int(i) => classes[1].1.push(SExpr::Int(*i)),
-                Expr::Float(f) => classes[1].1.push(SExpr::Float(*f)),
-                Expr::Str(t) => classes[2].1.push(SExpr::Str(t.clone())),
+                Expr::Int(i) => classes[0].1.push(SExpr::Int(*i)),
+                Expr::Float(f) => classes[0].1.push(SExpr::Float(*f)),
+                Expr::Str(t) => classes[1].1.push(SExpr::Str(t.clone())),
                 _ => return None,
             }
         }
@@ -7777,7 +7786,7 @@ impl Planner<'_> {
         };
         let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));
         let null = |not: bool, e: &SExpr| SExpr::IsNull(not, Box::new(e.clone()));
-        let own = column_class(column.clone(), &kind, Some(SExpr::Bool(true)));
+        let own = column_class(column.clone(), &kind, Some(SExpr::Bool(false)));
         Ok(Some(if op == BinaryOp::Eq {
             let either = bin(SqlOp::Or, null(false, x), null(false, y));
             bin(

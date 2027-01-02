@@ -370,6 +370,8 @@ pub fn aggregate_name(raw: &str) -> R<&'static str> {
 pub fn aggregate(name: &str, args: &[Ex], distinct: bool) -> R<Ex> {
     match (name, args) {
         ("count", _) => Ok(Ex::new(T::Integer)),
+        // a condition adds as the 0 or 1 it is
+        ("sum", [a]) if !distinct && a.cond => Ok(Ex::new(T::Integer)),
         // the exact aggregates give SQLite's bits, or raise, for any order of the values (#678, #627), so it is
         // enough that each row's value has SQLite's bits, which the rules of its expression see to
         ("sum" | "avg", [a]) if !distinct && a.number() => {

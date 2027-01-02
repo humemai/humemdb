@@ -1406,8 +1406,10 @@ fn moved_away(conn: &Connection, meta: &Meta, coder: &Coder) -> Result<bool> {
     ))?;
     let mut seen = 0;
     let (mut mean, mut squares, mut n) = (vec![0.0f64; meta.dimensions], 0.0f64, 0usize);
+    // in u64: a row's number times the slots can be more than a usize of 32 bits holds
+    let bound = |i: usize| (i as u64 * slots as u64 / take as u64) as usize;
     for i in 0..take {
-        let (from, to) = (i * slots / take, (i + 1) * slots / take);
+        let (from, to) = (bound(i), bound(i + 1));
         let slot = first + (from + (i.wrapping_mul(2_654_435_761) >> 16) % (to - from)) as i64;
         let next: Option<(i64, i64)> = named
             .query_row([slot], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -1644,6 +1646,13 @@ fn first_apart(conn: &Connection, meta: &Meta) -> Result<Apart> {
     Ok(apart)
 }
 
+/// Whether the row at `at` is the one that a quantizer is trained on of its interval of `every` rows. Its place in the interval
+/// differs from one interval to the next, so that rows which come at a stride are not all passed over, and is the same each time.
+fn taken(at: usize, every: usize) -> bool {
+    let (at, every) = (at as u64, every as u64);
+    ((at / every).wrapping_mul(2_654_435_761) >> 16) % every == at % every
+}
+
 /// Before the graph has started: counts `vector`, a row that was just written, or looks at the table; starts the graph once the table
 /// holds [`START_AT`] vectors that are apart. The vectors counted so far are kept in `first`, so that a write compares with them and
 /// looks at the table only when they are enough.
@@ -1700,12 +1709,18 @@ fn start(
     let every = rows_held.div_ceil(wanted).max(1);
     let mut q = conn.prepare(&meta.rows_sql())?;
     let mut rows = q.query([])?;
+    let trained = meta.bits.trained();
     let mut at = 0usize;
     while let Some(r) = rows.next()? {
         let Some(v) = meta.floats(r.get_ref(1)?)? else {
             continue;
         };
-        if at.is_multiple_of(every) {
+        let take = if trained {
+            taken(at, every)
+        } else {
+            at.is_multiple_of(every)
+        };
+        if take {
             let v = prepare(v, meta.cosine());
             if seen.insert(hash(&v)) {
                 sample.extend(v);
@@ -1858,4 +1873,27 @@ fn keep(conn: &Connection, p: &str, id: i64, v: &[f32]) -> Result<()> {
     conn.prepare_cached(&format!("INSERT INTO main.{p}_first(id, v) VALUES(?1, ?2)"))?
         .execute(params![id, form::float32(v)])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::taken;
+
+    #[test]
+    fn one_row_of_each_interval_is_taken_at_every_place_in_it() {
+        for every in [1usize, 2, 3, 4, 7, 16] {
+            let mut places = vec![0; every];
+            for interval in 0..1_000 {
+                let mut rows =
+                    (interval * every..(interval + 1) * every).filter(|&at| taken(at, every));
+                places[rows.next().unwrap() % every] += 1;
+                assert_eq!(rows.next(), None, "{every}");
+            }
+            // no place is passed over, and none gets much less than its share
+            assert!(
+                places.iter().all(|&n| n > 500 / every),
+                "{every}: {places:?}"
+            );
+        }
+    }
 }

@@ -430,3 +430,26 @@ fn rows_of_two_places_in_turn_are_no_drift() {
     .unwrap();
     assert_eq!(saved(&c).0, before);
 }
+
+/// A saved quantizer that was cut short is not read: every row is compared, and the nearest are found.
+#[test]
+fn a_saved_quantizer_cut_short_compares_every_row() {
+    let dir = Dir::new("sph-cut");
+    let (c, mut r) = filled(&dir, Metric::L2, 2, 600);
+    c.execute(
+        "UPDATE humemdb_vector_i_meta SET v = substr(v, 1, 3) WHERE k = 'quantizer'",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let c = open(&dir.db());
+    let q = vector(&mut r, HERE);
+    let before = compared_all();
+    let got: Vec<i64> = search(&c, &q, 10)
+        .unwrap()
+        .into_iter()
+        .map(|g| g.0)
+        .collect();
+    assert_eq!(compared_all(), before + 1);
+    assert_eq!(got, nearest(&c, &q, 10, Metric::L2));
+}

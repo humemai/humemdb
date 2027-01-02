@@ -112,6 +112,10 @@ impl Spherical {
     }
 
     pub(crate) fn load(saved: &[u8], bits: usize, dim: usize) -> ANNResult<Self> {
+        // the deserializer panics on fewer bytes than its identifier takes
+        if saved.len() < 8 {
+            return Err(err("a saved quantizer that is cut short"));
+        }
         let quantizer =
             iface::try_deserialize::<GlobalAllocator, _>(saved, GlobalAllocator).map_err(err)?;
         Self::of(quantizer, bits, dim)
@@ -176,6 +180,19 @@ impl Spherical {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A saved quantizer that was cut short, at any length, is an error and no panic.
+    #[test]
+    fn a_saved_quantizer_cut_short_is_an_error() {
+        let rows: Vec<f32> = (0..1000 * 7)
+            .map(|i| (i * 7919 % 1000) as f32 / 500.0 - 1.0)
+            .collect();
+        let saved = Spherical::train(&rows, 2, 7).unwrap().save().unwrap();
+        assert!(Spherical::load(&saved, 2, 7).is_ok());
+        for len in (0..16).chain([saved.len() / 2]) {
+            assert!(Spherical::load(&saved[..len], 2, 7).is_err(), "{len}");
+        }
+    }
 
     /// Whatever the numbers of a query are after the turn of the quantizer, all the same ones too, its distances are numbers
     /// and tell a near row from a far one.

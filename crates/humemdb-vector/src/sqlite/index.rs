@@ -1394,15 +1394,22 @@ fn moved_away(conn: &Connection, meta: &Meta, coder: &Coder) -> Result<bool> {
     let first = i64::from(START) + 1;
     let slots = (last - i64::from(START)).max(0) as usize;
     let take = slots.min(SAMPLE);
-    let mut named =
-        conn.prepare_cached(&format!("SELECT id FROM main.{p}_code WHERE slot = ?1"))?;
+    // the next slot that holds a node: after deletes many hold none, and those can be every one that a fixed stride names
+    let mut named = conn.prepare_cached(&format!(
+        "SELECT slot, id FROM main.{p}_code WHERE slot >= ?1 ORDER BY slot LIMIT 1"
+    ))?;
+    let mut seen = 0;
     let (mut mean, mut squares, mut n) = (vec![0.0f64; meta.dimensions], 0.0f64, 0usize);
     for i in 0..take {
         let slot = first + (i * slots / take) as i64;
-        let id: Option<i64> = named.query_row([slot], |r| r.get(0)).optional()?;
-        if let Some(id) = id
+        let next: Option<(i64, i64)> = named
+            .query_row([slot], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((slot, id)) = next
+            && slot > seen
             && let Some(v) = meta.row(conn, id)?
         {
+            seen = slot;
             for (sum, x) in mean.iter_mut().zip(coder.moved(&prepare(v, meta.cosine()))) {
                 *sum += f64::from(x);
                 squares += f64::from(x).powi(2);

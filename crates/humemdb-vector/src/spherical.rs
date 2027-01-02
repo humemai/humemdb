@@ -11,6 +11,7 @@ use diskann_quantization::algorithms::transforms::{TargetDim, TransformKind};
 use diskann_quantization::alloc::{GlobalAllocator, Poly, ScopedAllocator};
 use diskann_quantization::spherical::{PreScale, SphericalQuantizer, SupportedMetric, iface};
 use diskann_utils::views::rowmajor;
+use diskann_vector::PreprocessedDistanceFunction;
 use rand::{SeedableRng, rngs::StdRng};
 
 /// Seed of the quantizer's random signs: the same rows give the same codes.
@@ -124,14 +125,23 @@ impl Spherical {
 
     /// A query, which is [`within`], ready to be compared with the codes of rows.
     pub(crate) fn query(&self, v: &[f32]) -> ANNResult<iface::QueryComputer> {
+        let computer = self.computer(v, self.layout)?;
+        if self.layout == iface::QueryLayout::FullPrecision {
+            return Ok(computer);
+        }
+        // a query of 4 bits is spread over the range of its turned numbers, which is nothing where they are all the same: in one
+        // dimension, and at the mean of the training rows. Every distance from it is then no number
+        let mut code = vec![0; self.quantizer.bytes()];
+        self.encode(&mut code, v)?;
+        match computer.evaluate_similarity(iface::Opaque::new(&code)) {
+            Ok(far) if far.is_finite() => Ok(computer),
+            _ => self.computer(v, iface::QueryLayout::FullPrecision),
+        }
+    }
+
+    fn computer(&self, v: &[f32], layout: iface::QueryLayout) -> ANNResult<iface::QueryComputer> {
         self.quantizer
-            .fused_query_computer(
-                v,
-                self.layout,
-                false,
-                GlobalAllocator,
-                ScopedAllocator::global(),
-            )
+            .fused_query_computer(v, layout, false, GlobalAllocator, ScopedAllocator::global())
             .map_err(err)
     }
 
@@ -151,5 +161,42 @@ impl Spherical {
             .centroid_squared_distance(v)
             .map(f64::from)
             .map_err(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever the numbers of a query are after the turn of the quantizer, all the same ones too, its distances are numbers
+    /// and tell a near row from a far one.
+    #[test]
+    fn every_query_is_at_a_distance_from_every_row() {
+        for dim in [1usize, 2, 3, 7, 64] {
+            let rows: Vec<f32> = (0..1000 * dim)
+                .map(|i| (i * 7919 % 1000) as f32 / 500.0 - 1.0)
+                .collect();
+            for bits in [1, 2] {
+                let s = Spherical::train(&rows, bits, dim).unwrap();
+                let far = |q: &[f32], x: f32| {
+                    let mut code = vec![0; code_bytes(bits, dim)];
+                    s.encode(&mut code, &vec![x; dim]).unwrap();
+                    let computer = s.query(q).unwrap();
+                    computer
+                        .evaluate_similarity(iface::Opaque::new(&code))
+                        .unwrap()
+                };
+                // the last is at the mean of the training rows
+                for at in [0.4f32, -0.8, 0.0, -0.001] {
+                    let q = vec![at; dim];
+                    let (near, off) = (far(&q, at), far(&q, at + 1.5));
+                    assert!(
+                        near.is_finite() && off.is_finite(),
+                        "{dim} {bits} {at}: {near} {off}"
+                    );
+                    assert!(near < off, "{dim} {bits} {at}: {near} {off}");
+                }
+            }
+        }
     }
 }

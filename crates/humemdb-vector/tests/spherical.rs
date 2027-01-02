@@ -371,3 +371,23 @@ fn few_dimensions() {
         }
     }
 }
+
+/// Rows of two places in turn, so that every other slot holds one of either. Where the rows of one place go, every other slot
+/// is empty, and the drift must still be seen.
+#[test]
+fn drift_is_seen_where_every_other_slot_is_empty() {
+    let dir = Dir::new("sph-holes");
+    let c = open(&dir.db());
+    let mut r = Rng(1419);
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB); BEGIN")
+        .unwrap();
+    for id in 1..=2_000 {
+        let at = if id % 2 == 1 { HERE } else { -THERE };
+        insert(&c, id, &vector(&mut r, at));
+    }
+    create_index_with(&c, "i", "t", "v", WIDE, Metric::L2, settings(2)).unwrap();
+    c.execute_batch("COMMIT").unwrap();
+    let before = saved(&c).0;
+    c.execute("DELETE FROM t WHERE id % 2 = 1", []).unwrap();
+    assert_ne!(saved(&c).0, before);
+}

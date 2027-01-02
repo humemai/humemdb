@@ -6662,6 +6662,12 @@ impl Planner<'_> {
             (Class::Stored, Class::Known(w)) => Some(is_class(l.clone(), w)),
             (Class::Known(w), Class::Stored) => Some(is_class(r.clone(), w)),
             (Class::Stored, Class::Stored) => Some(eq(is_number(l.clone()), is_number(r.clone()))),
+            (Class::Stored, Class::Json(k)) if self.b.is_stored(self.m, a) => {
+                Some(column_class(l.clone(), &k, None))
+            }
+            (Class::Json(k), Class::Stored) if self.b.is_stored(self.m, b) => {
+                Some(column_class(r.clone(), &k, None))
+            }
             (Class::Stored, Class::Json(k)) => Some(same_class(l.clone(), &k)),
             (Class::Json(k), Class::Stored) => Some(same_class(r.clone(), &k)),
             _ => None,
@@ -7717,6 +7723,43 @@ impl Planner<'_> {
         })
     }
 
+    /// A value that carries its JSON type beside a column with no declared type, or a value that
+    /// an earlier `WITH` read from one: such a column holds no boolean, so a carried `true` is not
+    /// its 1. `None` for other operands.
+    #[inline(never)]
+    fn column_equality(
+        &mut self,
+        op: BinaryOp,
+        (a, b): (&Expr, &Expr),
+        (ta, tb): (&Type, &Type),
+        x: &SExpr,
+        y: &SExpr,
+    ) -> Result<Option<SExpr>, Error> {
+        let (kind, column) = match (self.json_kind(a)?, self.json_kind(b)?) {
+            (Some(k), None) if *tb == Type::Any && self.b.is_stored(self.m, b) => (k, y),
+            (None, Some(k)) if *ta == Type::Any && self.b.is_stored(self.m, a) => (k, x),
+            _ => return Ok(None),
+        };
+        let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));
+        let null = |not: bool, e: &SExpr| SExpr::IsNull(not, Box::new(e.clone()));
+        let own = column_class(column.clone(), &kind, Some(SExpr::Bool(true)));
+        Ok(Some(if op == BinaryOp::Eq {
+            let either = bin(SqlOp::Or, null(false, x), null(false, y));
+            bin(
+                SqlOp::And,
+                bin(SqlOp::Eq, x.clone(), y.clone()),
+                bin(SqlOp::Or, either, own),
+            )
+        } else {
+            let both = bin(SqlOp::And, null(true, x), null(true, y));
+            bin(
+                SqlOp::Or,
+                bin(SqlOp::Ne, x.clone(), y.clone()),
+                bin(SqlOp::And, SExpr::Not(Box::new(own)), both),
+            )
+        }))
+    }
+
     /// An operator over its two planned sides, apart from `binary_plain` for its stack frame (see
     /// `operand`).
     fn operator(
@@ -7764,6 +7807,11 @@ impl Planner<'_> {
         // never equals it, and a boolean equals only a boolean. The test is a conjunct beside
         // the comparison, so that an index on the key still serves it, and a null on either
         // side stays null.
+        if matches!(op, B::Eq | B::Ne)
+            && let Some(e) = self.column_equality(op, (a, b), (&ta, &tb), &x, &y)?
+        {
+            return Ok(e);
+        }
         if matches!(op, B::Eq | B::Ne)
             && let Some(e) = Self::json_equality(
                 op,
@@ -9360,6 +9408,20 @@ fn same_class(v: SExpr, kind: &SExpr) -> SExpr {
         subject: Some(Box::new(json_class(kind))),
         branches: vec![branch("n"), branch("b"), branch("text")],
         otherwise: None,
+    }
+}
+
+/// [`same_class`] for a value `v` of a column with no declared type, which holds no boolean.
+fn column_class(v: SExpr, kind: &SExpr, otherwise: Option<SExpr>) -> SExpr {
+    let word = |w: &str| SExpr::Str(w.into());
+    SExpr::Case {
+        subject: Some(Box::new(json_class(kind))),
+        branches: vec![
+            (word("b"), SExpr::Bool(false)),
+            (word("n"), is_class(v.clone(), "n")),
+            (word("text"), is_class(v, "text")),
+        ],
+        otherwise: otherwise.map(Box::new),
     }
 }
 

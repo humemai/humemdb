@@ -248,3 +248,24 @@ fn a_json_column_may_hold_json5_or_jsonb() {
         "1; 7; 9"
     );
 }
+
+/// A column with no declared type holds no boolean, so a `true` of a column of JSON is not its 1.
+#[test]
+fn a_carried_boolean_is_not_the_number_of_an_untyped_column() {
+    let db = db();
+    db.execute_batch(
+        "CREATE TABLE C(id INTEGER PRIMARY KEY, x);
+         INSERT INTO C VALUES (1, 1);
+         INSERT INTO A(id, l) VALUES (7, 'true');",
+    )
+    .unwrap();
+    let ids = |test: &str| {
+        let q = format!("MATCH (n:A|B), (m:C) WHERE {test} {IDS}");
+        rows(&db, &q)
+    };
+    assert_eq!(ids("n.l = m.x"), "");
+    assert_eq!(ids("m.x = n.l"), "");
+    assert_eq!(ids("n.flag = m.x"), "2");
+    assert_eq!(ids("n.l >= m.x"), "");
+    assert_eq!(ids("n.id = 7 AND n.l <> m.x"), "7");
+}

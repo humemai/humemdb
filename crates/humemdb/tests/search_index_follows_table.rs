@@ -453,3 +453,147 @@ fn a_record_without_a_column_refuses_the_index() {
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A declared table with a search index is dropped with its record, so the graph still loads
+/// (#1380).
+#[test]
+fn drop_of_a_declared_table_with_an_index_leaves_the_graph_whole() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE z(id INT64, b STRING, PRIMARY KEY (id)); \
+         CREATE NODE TABLE city(id INT64, PRIMARY KEY (id))",
+    )
+    .unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    let before = objects(&db);
+    let tx = db.begin().unwrap();
+    tx.execute("DROP TABLE z", &[]).unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(objects(&db), before);
+    db.execute("DROP TABLE main.z;", &[]).unwrap();
+    assert!(
+        db.cypher("MATCH (c:city) RETURN c.id", &[])
+            .unwrap()
+            .to_values()
+            .is_empty()
+    );
+    assert!(
+        objects(&db).iter().all(|o| o.contains("objects")),
+        "{:?}",
+        objects(&db)
+    );
+    let rows = db
+        .query("SELECT name FROM humemdb_objects WHERE tbl = 'z'", &[])
+        .unwrap();
+    assert!(rows.to_values().is_empty());
+}
+
+/// A refusal of the graph schema, here of a node table that a relationship table ends at, leaves
+/// the search index as it was.
+#[test]
+fn a_refused_drop_keeps_the_index() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE z(id INT64, b STRING, PRIMARY KEY (id)); \
+         CREATE REL TABLE r(FROM z TO z)",
+    )
+    .unwrap();
+    db.cypher("CREATE (:z {id: 1, b: 'kiwi'})", &[]).unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    let e = db.execute("DROP TABLE z", &[]).unwrap_err().to_string();
+    assert!(e.contains("DROP TABLE r"), "{e}");
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+}
+
+/// The full-text table of a table of SQL reads the renamed table, not the old name (#1380).
+#[test]
+fn rename_of_an_sql_table_moves_the_content_of_its_fulltext_index() {
+    let db = Database::open_in_memory().unwrap();
+    make(&db);
+    let tx = db.begin().unwrap();
+    tx.execute("ALTER TABLE z RENAME TO y", &[]).unwrap();
+    tx.commit().unwrap();
+    // FTS5 reads its content table for this
+    let rows = db
+        .query("SELECT b FROM humemdb_fts_zf ORDER BY rowid", &[])
+        .unwrap();
+    assert_eq!(
+        rows.to_values(),
+        [[Value::Text("kiwi".into())], [Value::Text("fig".into())]]
+    );
+    db.execute(
+        "INSERT INTO humemdb_fts_zf(humemdb_fts_zf, rank) VALUES ('integrity-check', 1)",
+        &[],
+    )
+    .unwrap();
+}
+
+/// A broken index, here one that lost a trigger, does not stop the rename of its table or column,
+/// and is left as it is.
+#[test]
+fn a_table_with_a_broken_index_is_still_renamed() {
+    let (db, path, dir) = file("broken-rename");
+    make(&db);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TRIGGER humemdb_fts_zf_delete")
+        .unwrap();
+    db.execute("ALTER TABLE z RENAME COLUMN b TO c", &[])
+        .unwrap();
+    db.execute("ALTER TABLE z RENAME TO y", &[]).unwrap();
+    let e = ids(&db, "kiwi").unwrap_err();
+    assert!(e.contains("of the table y does not fit"), "{e}");
+    db.cypher("DROP INDEX zf", &[]).unwrap();
+    db.execute("DROP TABLE y", &[]).unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A rename of a column of a table of SQL, the text or the key, is followed by the full-text index
+/// (#1380), with the analyzer it was made with.
+#[test]
+fn rename_of_a_column_is_followed_by_the_fulltext_index() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE `my notes`(id INTEGER PRIMARY KEY, body TEXT); \
+         INSERT INTO `my notes` VALUES (1, 'kiwi fruit')",
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX zf IF NOT EXISTS FOR (n:`my notes`) ON EACH [n.body] \
+         OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}",
+        &[],
+    )
+    .unwrap();
+    let read = |column: &str| {
+        db.query(&format!("SELECT {column} FROM humemdb_fts_zf"), &[])
+            .unwrap()
+            .to_values()
+    };
+    let search = |key: &str| {
+        db.cypher(
+            &format!("CALL db.index.fulltext.queryNodes('zf', 'iwi') YIELD node RETURN node.{key}"),
+            &[],
+        )
+        .unwrap()
+        .to_values()
+    };
+    db.execute(
+        "ALTER TABLE `my notes` RENAME COLUMN body TO `the text`",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(read("`the text`"), [[Value::Text("kiwi fruit".into())]]);
+    // a trigram index finds the middle of a word
+    assert_eq!(search("id"), [[Value::Integer(1)]]);
+    db.execute("ALTER TABLE `my notes` RENAME COLUMN id TO nid", &[])
+        .unwrap();
+    assert_eq!(read("`the text`"), [[Value::Text("kiwi fruit".into())]]);
+    assert_eq!(search("nid"), [[Value::Integer(1)]]);
+    db.execute("ALTER TABLE `my notes` RENAME TO memo", &[])
+        .unwrap();
+    db.execute("INSERT INTO memo VALUES (2, 'kiwi')", &[])
+        .unwrap();
+    assert_eq!(read("`the text`").len(), 2);
+    assert_eq!(search("nid").len(), 2);
+}

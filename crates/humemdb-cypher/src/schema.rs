@@ -154,19 +154,19 @@ fn fail(code: &str, message: &str) -> Step {
 /// A traversal index (#510) is not an index that the user made: it never stands in the way.
 fn index_check(table: &str, columns: &[String]) -> String {
     let mut keys = format!(
-        "(SELECT count(*) FROM pragma_index_info(l.name, 'main')) = {}",
+        "(SELECT count(*) FROM temp.pragma_index_info(l.name, 'main')) = {}",
         columns.len()
     );
     for (i, c) in columns.iter().enumerate() {
         keys.push_str(&format!(
-            " AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = {i}) = {}",
+            " AND (SELECT name FROM temp.pragma_index_info(l.name, 'main') WHERE seqno = {i}) = {}",
             literal(c)
         ));
     }
     format!(
         "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an \
          index ' || l.name || ' on these keys of ' || {table} || '; a constraint cannot be \
-         created until the index has been dropped' AS message FROM pragma_index_list({table}, 'main') AS l \
+         created until the index has been dropped' AS message FROM temp.pragma_index_list({table}, 'main') AS l \
          WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' \
          ESCAPE '!' AND {keys} LIMIT 1",
         table = literal(table)
@@ -178,15 +178,15 @@ fn index_check(table: &str, columns: &[String]) -> String {
 /// constraint must not report success for the other one.
 fn name_check(name: &str, table: &str, columns: &[String]) -> String {
     let mut same = format!(
-        "s.type = 'index' AND s.tbl_name = {} AND (SELECT \"unique\" FROM pragma_index_list({}, 'main') \
-         WHERE name = s.name) = 1 AND (SELECT count(*) FROM pragma_index_info(s.name, 'main')) = {}",
+        "s.type = 'index' AND s.tbl_name = {} AND (SELECT \"unique\" FROM temp.pragma_index_list({}, 'main') \
+         WHERE name = s.name) = 1 AND (SELECT count(*) FROM temp.pragma_index_info(s.name, 'main')) = {}",
         literal(table),
         literal(table),
         columns.len()
     );
     for (i, c) in columns.iter().enumerate() {
         same.push_str(&format!(
-            " AND (SELECT name FROM pragma_index_info(s.name, 'main') WHERE seqno = {i}) = {}",
+            " AND (SELECT name FROM temp.pragma_index_info(s.name, 'main') WHERE seqno = {i}) = {}",
             literal(c)
         ));
     }
@@ -1411,13 +1411,16 @@ mod tests {
         let Step::Check { sql, .. } = &p.steps[0] else {
             panic!("{:?}", p.steps)
         };
-        assert!(sql.contains("pragma_index_list('Person', 'main')"), "{sql}");
+        assert!(
+            sql.contains("temp.pragma_index_list('Person', 'main')"),
+            "{sql}"
+        );
         assert!(
             sql.contains("seqno = 0) = 'name'") && sql.contains("seqno = 1) = 'age'"),
             "{sql}"
         );
         assert!(
-            sql.contains("count(*) FROM pragma_index_info(l.name, 'main')) = 2"),
+            sql.contains("count(*) FROM temp.pragma_index_info(l.name, 'main')) = 2"),
             "{sql}"
         );
     }

@@ -174,11 +174,11 @@ struct Writing<'c> {
 }
 
 /// Whether a table can be asked for a column's values by an index, or has no rows to ask.
-const INDEXED: &str = "SELECT EXISTS (SELECT 1 FROM pragma_index_list(?1, 'main') AS il, \
-    pragma_index_info(il.name, 'main') AS ii WHERE NOT il.partial AND ii.seqno = 0 \
-    AND ii.name = ?2 COLLATE NOCASE) OR EXISTS (SELECT 1 FROM pragma_table_info(?1, 'main') \
+const INDEXED: &str = "SELECT EXISTS (SELECT 1 FROM temp.pragma_index_list(?1, 'main') AS il, \
+    temp.pragma_index_info(il.name, 'main') AS ii WHERE NOT il.partial AND ii.seqno = 0 \
+    AND ii.name = ?2 COLLATE NOCASE) OR EXISTS (SELECT 1 FROM temp.pragma_table_info(?1, 'main') \
     WHERE pk = 1 AND name = ?2 COLLATE NOCASE AND upper(type) = 'INTEGER' \
-    AND (SELECT count(*) FROM pragma_table_info(?1, 'main') WHERE pk > 0) = 1)";
+    AND (SELECT count(*) FROM temp.pragma_table_info(?1, 'main') WHERE pk > 0) = 1)";
 
 impl Connection {
     /// Whether a table that refers to the nodes of a batch has rows, and then whether an index

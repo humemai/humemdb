@@ -1541,7 +1541,7 @@ struct Col {
 
 fn table_columns<H: Host>(h: &H, table: &str) -> Result<Vec<Col>> {
     let rows = h.query(
-        "SELECT name, type, pk, dflt_value FROM pragma_table_info(?1, 'main')",
+        "SELECT name, type, pk, dflt_value FROM temp.pragma_table_info(?1, 'main')",
         &[Value::Text(table.to_owned())],
     )?;
     Ok(rows
@@ -2004,7 +2004,7 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             }
             if exists {
                 let fks = h.query(
-                    "SELECT \"table\", \"from\" FROM pragma_foreign_key_list(?1, 'main')",
+                    "SELECT \"table\", \"from\" FROM temp.pragma_foreign_key_list(?1, 'main')",
                     &[Value::Text(name.to_owned())],
                 )?;
                 let found = fks.to_values();
@@ -2473,7 +2473,7 @@ fn row_error<H: Host>(
     if let Kind::Relationship { .. } = o.kind
         && text.contains("FOREIGN KEY")
         && let Ok(fks) = h.query(
-            "SELECT \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1, 'main')",
+            "SELECT \"table\", \"from\", \"to\" FROM temp.pragma_foreign_key_list(?1, 'main')",
             &[Value::Text(table.to_owned())],
         )
     {

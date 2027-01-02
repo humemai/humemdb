@@ -570,13 +570,13 @@ fn a_drop_of_an_attached_table_and_a_pragma_name_leave_the_graph_alone() {
          CREATE NODE TABLE list(id INT64, PRIMARY KEY (id));",
     )
     .unwrap();
-    refused(
-        db.cypher(
-            "CREATE REL TABLE pragma(FROM `table` TO list, FROM list TO `table`)",
-            &[],
-        ),
-        "hides the SQLite pragma",
-    );
+    // the pair tables are pragma_table_list and pragma_list_table
+    db.cypher(
+        "CREATE REL TABLE pragma(FROM `table` TO list, FROM list TO `table`)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(count(&db, "MATCH ()-[l:LIKES]->() RETURN count(l)"), 2);
 }
 
 #[test]

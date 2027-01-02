@@ -827,21 +827,6 @@ fn a_table_that_a_search_index_of_the_given_mapping_names_is_not_renamed() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_table_is_not_renamed_to_the_name_of_a_pragma() {
-    let db = db();
-    let before = dump(&db);
-    for to in ["pragma_table_list", "PRAGMA_x"] {
-        let e = db
-            .cypher(&format!("ALTER TABLE city RENAME TO {to}"), &[])
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("starts with pragma_"), "{e}");
-    }
-    assert_eq!(dump(&db), before);
-    assert_eq!(rows(&db, "MATCH (p:person) RETURN p.id").len(), 2);
-}
-
 /// A table of that name takes the place of the table-valued form of the pragma.
 #[test]
 fn a_table_named_as_the_legacy_alter_pragma_does_not_hide_the_setting() {

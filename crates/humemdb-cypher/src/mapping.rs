@@ -322,24 +322,24 @@ pub struct ColumnFacts {
 
 /// The query that reads the facts of the table `?1`: its rows go to [`Mapping::describe`] as
 /// they come, one [`FactRow`] each.
-pub const FACTS_READ: &str = "SELECT 'table', type, wr, strict, 0, NULL FROM pragma_table_list(?1) \
+pub const FACTS_READ: &str = "SELECT 'table', type, wr, strict, 0, NULL FROM temp.pragma_table_list(?1) \
 WHERE schema = 'main' \
 UNION ALL SELECT 'number', x.name, 0, 0, 0, NULL \
-FROM pragma_table_list(?1) AS t, pragma_table_xinfo(?1, 'main') AS x \
+FROM temp.pragma_table_list(?1) AS t, temp.pragma_table_xinfo(?1, 'main') AS x \
 WHERE t.schema = 'main' AND t.name = ?1 AND x.hidden = 0 AND ((t.strict AND upper(x.type) IN ('INT', 'INTEGER', 'REAL')) \
 OR (t.type = 'table' AND NOT t.wr AND x.pk = 1 AND upper(x.type) = 'INTEGER' \
-AND (SELECT count(*) FROM pragma_table_xinfo(?1, 'main') WHERE pk > 0) = 1)) \
+AND (SELECT count(*) FROM temp.pragma_table_xinfo(?1, 'main') WHERE pk > 0) = 1)) \
 UNION ALL SELECT 'column', name, \"notnull\", hidden, pk, dflt_value \
-FROM pragma_table_xinfo(?1, 'main') \
-UNION ALL SELECT 'decl', name, 0, 0, 0, type FROM pragma_table_xinfo(?1, 'main') \
+FROM temp.pragma_table_xinfo(?1, 'main') \
+UNION ALL SELECT 'decl', name, 0, 0, 0, type FROM temp.pragma_table_xinfo(?1, 'main') \
 UNION ALL SELECT 'index', il.name, ix.seqno, il.origin = 'pk', ix.cid, ix.name \
-FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
+FROM temp.pragma_index_list(?1, 'main') AS il, temp.pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE il.\"unique\" AND NOT il.partial AND ix.key \
 UNION ALL SELECT 'lookup', ix.name, 0, 0, il.origin = 'pk', il.name \
-FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
+FROM temp.pragma_index_list(?1, 'main') AS il, temp.pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE NOT il.partial AND ix.key AND ix.seqno = 0 AND ix.cid >= 0 AND ix.coll = 'BINARY' \
 UNION ALL SELECT 'collation', il.name, ix.seqno, 0, 0, ix.coll \
-FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
+FROM temp.pragma_index_list(?1, 'main') AS il, temp.pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE il.\"unique\" AND NOT il.partial AND ix.key";
 
 /// One row of [`FACTS_READ`], its columns in order.
@@ -410,6 +410,33 @@ pub struct Packed {
     /// `None`: any number
     pub dimensions: Option<i64>,
     pub vector_type: VectorType,
+}
+
+/// The Cypher statement that makes the full-text index of the record `r` on `label` and `columns`.
+pub(crate) fn fulltext_statement(r: &Recorded, label: &str, columns: &[String]) -> String {
+    // quoted where Cypher needs it
+    let name = |n: &str| {
+        let plain = !n.starts_with(|c: char| c.is_ascii_digit())
+            && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if plain {
+            n.to_owned()
+        } else {
+            format!("`{}`", n.replace('`', "``"))
+        }
+    };
+    let each: Vec<String> = columns.iter().map(|c| format!("n.{}", name(c))).collect();
+    // the one analyzer that is not the default one
+    let options = if r.tokenizer.as_deref() == Some("trigram") {
+        " OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}"
+    } else {
+        ""
+    };
+    format!(
+        "CREATE FULLTEXT INDEX `{}` IF NOT EXISTS FOR (n:{}) ON EACH [{}]{options}",
+        r.name.replace('`', "``"),
+        name(label),
+        each.join(", ")
+    )
 }
 
 /// A JSON array of strings, as the record keeps columns.
@@ -1425,11 +1452,7 @@ impl Mapping {
                 .find(|n| n.table.eq_ignore_ascii_case(&r.table))
                 .and_then(|n| n.labels.first().cloned())
                 .unwrap_or_else(|| r.table.clone());
-            let each: Vec<String> = columns.iter().map(|c| format!("n.{c}")).collect();
-            format!(
-                "CREATE FULLTEXT INDEX {quoted} FOR (n:{label}) ON EACH [{}]",
-                each.join(", ")
-            )
+            fulltext_statement(r, &label, &columns)
         };
         format!("run DROP INDEX {quoted}, then {make}")
     }

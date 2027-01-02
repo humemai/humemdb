@@ -1628,17 +1628,6 @@ fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Er
     }
     if !eq(&old, to) {
         check_names(q, "table", &[to])?;
-        // such a table is read in place of the pragma of the name, which HumemDB reads the
-        // schema with
-        if to.to_ascii_lowercase().starts_with("pragma_") {
-            return Err(fail(
-                q,
-                format!(
-                    "the table name {to} is not allowed: a table that starts with pragma_ hides \
-                     the SQLite pragma of that name: use another name"
-                ),
-            ));
-        }
         let label = w
             .mapping
             .nodes
@@ -1749,9 +1738,59 @@ fn rename_table(q: &str, w: &World, table: &str, to: &str) -> Result<Program, Er
         )));
     }
     for r in &rows {
-        rename_index(&mut steps, r, &old, to);
+        rename_index(&mut steps, w.mapping, r, &old, to);
     }
     Ok(program(steps))
+}
+
+/// The steps that make the search indexes of `old`, a table of SQL that was renamed to `to`,
+/// follow it: the same that a rename of a declared table takes for them.
+pub fn rename_search_indexes(mapping: &Mapping, old: &str, to: &str) -> Program {
+    let mut steps = Vec::new();
+    for r in mapping
+        .record
+        .iter()
+        .filter(|r| eq(&r.table, old) && matches!(r.kind.as_str(), "FULLTEXT" | "VECTOR"))
+    {
+        rename_index(&mut steps, mapping, r, old, to);
+    }
+    program(steps)
+}
+
+/// The full-text indexes of `table`, a table of SQL, that a rename of its column `from` to `to`
+/// makes again, each as its name and the statement that creates it: an FTS5 table names the
+/// columns it indexes, and the key it reads them by, and SQLite leaves those names alone. A broken
+/// index is not among them.
+pub fn fulltext_indexes_of_column(
+    mapping: &Mapping,
+    table: &str,
+    from: &str,
+    to: &str,
+) -> Vec<(String, String)> {
+    let key = format!("content_rowid={}", lit(from)).to_ascii_lowercase();
+    mapping
+        .record
+        .iter()
+        .filter(|r| {
+            eq(&r.table, table)
+                && r.kind == "FULLTEXT"
+                && r.object_type == "table"
+                && !r.object.starts_with(crate::schema::KEY_PREFIX)
+                && !mapping.broken.contains_key(&r.name)
+        })
+        .filter_map(|r| {
+            let mut columns = parse_json_strings(&r.columns)?;
+            let mut named = r.sql.to_ascii_lowercase().contains(&key);
+            for c in columns.iter_mut().filter(|c| eq(c, from)) {
+                *c = to.to_owned();
+                named = true;
+            }
+            named.then(|| {
+                let create = crate::mapping::fulltext_statement(r, &r.entity, &columns);
+                (r.name.clone(), create)
+            })
+        })
+        .collect()
 }
 
 fn names_table(m: &Mapping, table: &str) -> bool {
@@ -1790,7 +1829,9 @@ fn content_option(sql: &str, option: &str) -> Option<usize> {
 /// `to`. The index of a constraint or a lookup that the user named, and a search index, keep
 /// their names, which statements use. An index that HumemDB named after the table is made again
 /// under the new name: a new table of the old name would otherwise find the name taken.
-fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
+fn rename_index(steps: &mut Vec<Step>, mapping: &Mapping, r: &Recorded, old: &str, to: &str) {
+    // a broken search index is refused when used: only its record follows the table
+    let fits = !mapping.broken.contains_key(&r.name);
     let entity = if eq(&r.entity, old) { to } else { &r.entity };
     let on = |sql: &str| {
         sql.replacen(
@@ -1876,7 +1917,7 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
             }
             None => sql = on(&r.sql),
         }
-    } else if r.kind == "FULLTEXT" && r.object_type == "table" {
+    } else if fits && r.kind == "FULLTEXT" && r.object_type == "table" {
         // an FTS5 table over the table itself names it, and SQLite leaves that text alone
         let content = format!("content={}", lit(&r.table));
         if let Some(at) = content_option(&r.sql, &content) {
@@ -1903,7 +1944,10 @@ fn rename_index(steps: &mut Vec<Step>, r: &Recorded, old: &str, to: &str) {
     )));
     steps.append(&mut after);
     let index = crate::schema::vector_index_name(&r.name);
-    if r.kind == "VECTOR" && r.object == format!("{}{index}_meta", crate::schema::VECTOR_PREFIX) {
+    if fits
+        && r.kind == "VECTOR"
+        && r.object == format!("{}{index}_meta", crate::schema::VECTOR_PREFIX)
+    {
         steps.push(Step::RenameVectorIndex {
             index,
             to: to.to_owned(),
@@ -2466,20 +2510,6 @@ fn create_rel(
             ));
         }
         tables.push(table);
-    }
-    // such a table is read in place of the pragma of the name, as `rename_table` says
-    if let Some(table) = tables
-        .iter()
-        .filter(|_| pairs.len() > 1)
-        .find(|t| t.to_ascii_lowercase().starts_with("pragma_"))
-    {
-        return Err(fail(
-            q,
-            format!(
-                "the table name {table} is not allowed: a table that starts with pragma_ hides \
-                 the SQLite pragma of that name: use another name"
-            ),
-        ));
     }
     let mut steps = Vec::new();
     // queries read a table without `main.`, so a temp table of the name would take its place

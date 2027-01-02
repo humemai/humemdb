@@ -85,7 +85,7 @@ mod failpoints;
 #[cfg(feature = "analytics")]
 mod routing;
 mod rows;
-#[cfg(all(feature = "analytics", target_os = "linux"))]
+#[cfg(all(feature = "analytics", any(target_os = "linux", target_os = "macos")))]
 mod shared_ptr_locks;
 mod statements;
 mod value;
@@ -592,7 +592,7 @@ pub struct ForkLocks {
     _vectors: humemdb_vector::ForkLock,
     /// Last: the C++ library's, which DuckDB takes under any of the above. Only in a process that has used DuckDB: these
     /// are the locks of every C++ library in it, and one of those may use them in a fork handler of its own.
-    #[cfg(all(feature = "analytics", target_os = "linux"))]
+    #[cfg(all(feature = "analytics", any(target_os = "linux", target_os = "macos")))]
     _shared_ptrs: Option<shared_ptr_locks::AllLocks>,
 }
 
@@ -607,7 +607,7 @@ pub fn lock_for_fork() -> ForkLocks {
     let _duckdb = exact_sum::fork_entry();
     ForkLocks {
         _vectors: humemdb_vector::lock_for_fork(),
-        #[cfg(all(feature = "analytics", target_os = "linux"))]
+        #[cfg(all(feature = "analytics", any(target_os = "linux", target_os = "macos")))]
         _shared_ptrs: _duckdb.then(shared_ptr_locks::lock_all),
         #[cfg(feature = "analytics")]
         _copy_threads,

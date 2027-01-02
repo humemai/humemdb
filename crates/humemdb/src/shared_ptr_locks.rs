@@ -1,21 +1,22 @@
-//! The locks behind `std::atomic_load` and `std::atomic_store` of a C++ `shared_ptr` (feature `analytics`, Linux, #1137).
+//! The locks behind `std::atomic_load` and `std::atomic_store` of a C++ `shared_ptr` (feature `analytics`, Linux and
+//! macOS, #1137).
 //!
-//! The C++ standard library, here libstdc++, keeps a few of them for the whole process and picks one by the address of the
-//! pointer. DuckDB takes one at every open, bind, and file lookup, with no lock of HumemDB's around most of that.
-//! A child forked while a thread held one inherited it locked, and waited for ever at the first `shared_ptr` of
-//! its own that picked the same one. A fork therefore holds them all. Whoever holds one only copies or swaps
-//! a pointer, and takes no other lock meanwhile, so they are taken after every other lock.
+//! The C++ standard library, libstdc++ on Linux and libc++ on macOS, keeps a few of them (16 or 32) for the whole
+//! process and picks one by the address of the pointer. DuckDB takes one at every open, bind, and file lookup, with no
+//! lock of HumemDB's around most of that. A child forked while a thread held one inherited it locked, and waited for
+//! ever at the first `shared_ptr` of its own that picked the same one. A fork therefore holds them all. Whoever holds
+//! one only copies or swaps a pointer, and takes no other lock meanwhile, so they are taken after every other lock.
 //!
-//! The library has no function for this in its interface, so these are the ones that its headers call. Other systems have
-//! other libraries, and `fork` without `exec` is rare there: nothing is held.
+//! Neither library has a function for this in its interface, so these are the ones that its headers call.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
-/// Far more addresses than it takes to meet all the locks, of which there are 16.
+/// Far more addresses than it takes to meet all the locks, of which there are at most 32.
 const ADDRESSES: usize = 10_000;
 
 /// libstdc++: `std::_Sp_locker` holds the lock of an address from its constructor to its destructor.
+#[cfg(target_os = "linux")]
 mod library {
     use std::ffi::c_void;
 
@@ -53,7 +54,53 @@ mod library {
     }
 }
 
-/// One address for each lock, in the order of the locks, which is the order that libstdc++ takes two in. Looked for once.
+/// libc++: `std::__get_sp_mut` gives the `__sp_mut` of an address, with a `lock` and an `unlock`.
+#[cfg(target_os = "macos")]
+mod library {
+    use std::ffi::c_void;
+
+    /// An object of the library's, which lives as long as the process.
+    #[repr(C)]
+    struct SpMut {
+        _private: [u8; 0],
+    }
+
+    unsafe extern "C" {
+        #[link_name = "_ZNSt3__112__get_sp_mutEPKv"]
+        fn get(address: *const c_void) -> *mut SpMut;
+        #[link_name = "_ZNSt3__18__sp_mut4lockEv"]
+        fn acquire(this: *mut SpMut);
+        #[link_name = "_ZNSt3__18__sp_mut6unlockEv"]
+        fn release(this: *mut SpMut);
+    }
+
+    /// A lock that is held.
+    pub(super) struct Held(*mut SpMut);
+
+    pub(super) fn lock(address: *const c_void) -> Held {
+        // SAFETY: the address is hashed and never read; what comes back is a static object of the library
+        unsafe {
+            let mutex = get(address);
+            acquire(mutex);
+            Held(mutex)
+        }
+    }
+
+    /// Which lock is held.
+    pub(super) fn number(held: &Held) -> usize {
+        held.0 as usize
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            // SAFETY: locked in `lock`, and unlocked once
+            unsafe { release(self.0) };
+        }
+    }
+}
+
+/// One address for each lock, in the order of the locks, which is the order that libstdc++ takes two in (libc++ takes
+/// one at a time). Looked for once.
 fn addresses() -> &'static [usize] {
     static FOUND: OnceLock<Vec<usize>> = OnceLock::new();
     FOUND.get_or_init(|| {
@@ -86,12 +133,33 @@ mod tests {
 
     use super::*;
 
+    // The library's locks are no use held unless a fork holds them.
+    #[test]
+    fn a_fork_holds_the_locks_once_duckdb_was_used() {
+        drop(crate::exact_sum::Duck::open(None, false, None).unwrap());
+        let address = addresses()[0];
+        let held = crate::lock_for_fork();
+        let (taken, takes) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            drop(library::lock(address as *const c_void));
+            taken.send(()).unwrap();
+        });
+        assert!(takes.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(held);
+        thread.join().unwrap();
+    }
+
     #[test]
     fn all_the_locks_are_held_until_the_guard_is_dropped() {
         // links DuckDB, and with it the C++ standard library
         drop(crate::exact_sum::Duck::open(None, false, None).unwrap());
         let addresses = addresses();
-        assert_eq!(addresses.len(), 16);
+        // libstdc++ has 16; libc++ has had 16 and 32
+        if cfg!(target_os = "linux") {
+            assert_eq!(addresses.len(), 16);
+        } else {
+            assert!(matches!(addresses.len(), 16 | 32), "{}", addresses.len());
+        }
         let all = lock_all();
         let (taken, takes) = mpsc::channel();
         let threads: Vec<_> = addresses

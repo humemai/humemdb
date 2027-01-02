@@ -601,6 +601,8 @@ pub struct Bound {
     /// each is an integer of 0 or more ([`crate::ParameterCheck::NonNegativeInteger`]).
     pub count_parameters: Vec<String>,
     pub notices: Vec<Notice>,
+    /// The variables whose values are, or may hold, a node or a relationship.
+    entity_vars: BTreeSet<VarId>,
 }
 
 impl Clause {
@@ -613,6 +615,11 @@ impl Clause {
 }
 
 impl Bound {
+    /// Whether the value of `e` is, or may hold, a node or a relationship.
+    pub(crate) fn carries_entity(&self, e: &Expr) -> bool {
+        carries_entity(&self.vars, &self.entity_vars, e)
+    }
+
     /// Clauses in reading order, including all branches of each CALL.
     pub(crate) fn read_clauses(&self) -> impl Iterator<Item = &Clause> {
         self.clauses.iter().flat_map(Clause::reads)
@@ -1118,6 +1125,35 @@ fn measure_of(e: &ast::Expr) -> Option<(&'static str, &ast::Expr, &ast::Expr)> {
     }
 }
 
+/// Whether the value of `e` is, or may hold, a node or a relationship.
+fn carries_entity(vars: &[Var], entity_vars: &BTreeSet<VarId>, e: &Expr) -> bool {
+    let inside = |e: &Expr| carries_entity(vars, entity_vars, e);
+    match e {
+        Expr::Call(Func::PathList, _) => true,
+        Expr::Var(v) => {
+            matches!(
+                vars[*v].kind,
+                VarKind::Node { .. } | VarKind::Relationship { .. }
+            ) || entity_vars.contains(v)
+        }
+        Expr::List(xs) => xs.iter().any(inside),
+        Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
+            entries.iter().any(|(_, v)| inside(v))
+        }
+        Expr::Case(_, branches, otherwise) => {
+            branches.iter().any(|(_, v)| inside(v)) || otherwise.as_deref().is_some_and(inside)
+        }
+        Expr::Call(Func::Coalesce | Func::Head | Func::Last | Func::Apoc(_), args) => {
+            args.iter().any(inside)
+        }
+        Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => inside(x),
+        Expr::Index(base, _) | Expr::Field(base, _) => inside(base),
+        Expr::Comprehension(_, _, _, item) => inside(item),
+        Expr::Binary(BinaryOp::Add, a, b) => inside(a) || inside(b),
+        _ => false,
+    }
+}
+
 fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
     let t = |x: &Expr| type_of(m, vars, x);
     match e {
@@ -1292,8 +1328,24 @@ pub fn resolve_with(
     mapping: &Mapping,
     param_types: &BTreeMap<String, Type>,
 ) -> Result<Bound, Error> {
+    // `labels()` and `type()` of a value come last: a statement that reads them from what can stay
+    // a node or relationship keeps that form, which builds no list
+    resolve_unwound(text, query, mapping, param_types, false)
+        .or_else(|_| resolve_unwound(text, query, mapping, param_types, true))
+}
+
+/// [`resolve_clauses`], with as few of the `collect()` and `UNWIND` pairs giving nodes and
+/// relationships as the statement allows.
+fn resolve_unwound(
+    text: &str,
+    query: &ast::Query,
+    mapping: &Mapping,
+    param_types: &BTreeMap<String, Type>,
+    item_tags: bool,
+) -> Result<Bound, Error> {
+    let resolve = |unwound| resolve_clauses(text, query, mapping, param_types, unwound, item_tags);
     // what runs with the elements of a list as values keeps its answer, and the order of its list
-    let mut bound = resolve_clauses(text, query, mapping, param_types, 0);
+    let mut bound = resolve(0);
     for (i, c) in query
         .read_clauses()
         .zip(query.read_clauses().skip(1))
@@ -1303,22 +1355,25 @@ pub fn resolve_with(
             break;
         }
         if matches!(c, (ast::Clause::With(_), ast::Clause::Unwind(_))) {
-            bound = resolve_clauses(text, query, mapping, param_types, i + 1);
+            bound = resolve(i + 1);
         }
     }
     bound
 }
 
 /// `unwound`: among how many of the first clauses an `UNWIND` right after its `collect()` gives nodes and
-/// relationships (see [`Resolver::unwound_collect`]) instead of values.
+/// relationships (see [`Resolver::unwound_collect`]) instead of values. `item_tags`: whether
+/// `labels()` and `type()` read a value.
 fn resolve_clauses(
     text: &str,
     query: &ast::Query,
     mapping: &Mapping,
     param_types: &BTreeMap<String, Type>,
     unwound: usize,
+    item_tags: bool,
 ) -> Result<Bound, Error> {
     let mut r = Resolver {
+        item_tags,
         text,
         tree: query,
         m: mapping,
@@ -1459,6 +1514,7 @@ fn resolve_clauses(
         parameters: r.params.into_iter().collect(),
         count_parameters: r.count_params.into_iter().collect(),
         notices: r.notices,
+        entity_vars: r.entity_vars,
     };
     if let Some(span) = union_at {
         for (name, types) in bound.union_columns(mapping) {
@@ -1780,6 +1836,8 @@ struct Resolver<'a> {
     /// elements are), which their type `Any` does not say (#966).
     dated_vars: BTreeSet<VarId>,
     /// The value variables that hold a node or a relationship, in a list or a map.
+    /// See [`resolve_clauses`].
+    item_tags: bool,
     entity_vars: BTreeSet<VarId>,
     /// The value variables that hold a date or datetime in a list beside other values, which
     /// the list does not tell from its text.
@@ -4718,33 +4776,9 @@ impl Resolver<'_> {
         )
     }
 
-    /// Whether the value of `e` is, or may hold, a node or a relationship.
+    /// [`carries_entity`] of what is bound so far.
     fn carries_entity(&self, e: &Expr) -> bool {
-        let inside = |e: &Expr| self.carries_entity(e);
-        match e {
-            Expr::Call(Func::PathList, _) => true,
-            Expr::Var(v) => {
-                matches!(
-                    self.vars[*v].kind,
-                    VarKind::Node { .. } | VarKind::Relationship { .. }
-                ) || self.entity_vars.contains(v)
-            }
-            Expr::List(xs) => xs.iter().any(inside),
-            Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
-                entries.iter().any(|(_, v)| inside(v))
-            }
-            Expr::Case(_, branches, otherwise) => {
-                branches.iter().any(|(_, v)| inside(v)) || otherwise.as_deref().is_some_and(inside)
-            }
-            Expr::Call(Func::Coalesce | Func::Head | Func::Last | Func::Apoc(_), args) => {
-                args.iter().any(inside)
-            }
-            Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => inside(x),
-            Expr::Index(base, _) | Expr::Field(base, _) => inside(base),
-            Expr::Comprehension(_, _, _, item) => inside(item),
-            Expr::Binary(BinaryOp::Add, a, b) => inside(a) || inside(b),
-            _ => false,
-        }
+        carries_entity(&self.vars, &self.entity_vars, e)
     }
 
     /// Follow the selected field or element even through WITH and UNWIND.
@@ -6459,6 +6493,27 @@ impl Resolver<'_> {
         };
         self.arity(name, args, 1, span)?;
         let arg = self.expr(&args[0], agg)?;
+        // `labels()` and `type()` also read a node or relationship that is a value, such as an
+        // item of a list; one that is only known to be one when the query runs is tested then
+        if self.item_tags
+            && let Some(f @ (Func::Labels | Func::Type)) = graph
+            && !matches!(&arg, Expr::Var(v) if !matches!(self.vars[*v].kind, VarKind::Value(_)))
+        {
+            let takes = if f == Func::Labels {
+                Type::Node
+            } else {
+                Type::Relationship
+            };
+            let t = type_of(self.m, &self.vars, &arg);
+            if t == takes || matches!(t, Type::Any | Type::Json | Type::Null) {
+                return Ok(Expr::Call(f, vec![arg]));
+            }
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("{} does not take this argument", name.text),
+                span,
+            ));
+        }
         let Expr::Var(v) = arg else {
             return Err(self.refuse(
                 "read.functions.graph",

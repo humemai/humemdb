@@ -5252,6 +5252,100 @@ impl Planner<'_> {
         })
     }
 
+    /// `labels()` or `type()` of a value, such as an item of a list: read from the JSON object
+    /// that [`Planner::entity`] makes, null for null, and a `TypeError` for any other value.
+    #[inline(never)]
+    fn item_tag(&mut self, f: Func, item: &Expr) -> Result<SExpr, Error> {
+        let (key, read, message) = if f == Func::Type {
+            (
+                crate::TYPE_KEY,
+                SqlFn::JsonGet,
+                "type() takes a relationship",
+            )
+        } else {
+            (crate::LABELS_KEY, SqlFn::JsonSub, "labels() takes a node")
+        };
+        let v = self.value(item)?;
+        let path = || SExpr::Str(key_path(key));
+        let fail = || SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(message.into())]);
+        let tagged = SExpr::Call(SqlFn::JsonType, vec![v.clone(), path()]);
+        let mut null = SExpr::IsNull(false, Box::new(v.clone()));
+        // a column of JSON holds a null as JSON: the text, with any spaces, or JSONB
+        if self.holds_stored(item) && self.b.is_stored(self.m, item) {
+            let word = SExpr::Str("null".into());
+            let json = SExpr::Case {
+                subject: None,
+                branches: vec![(
+                    SExpr::Call(SqlFn::JsonValid, vec![v.clone(), SExpr::Int(5)]),
+                    eq(SExpr::Call(SqlFn::JsonType, vec![v.clone()]), word),
+                )],
+                otherwise: Some(Box::new(SExpr::Int(0))),
+            };
+            null = SExpr::Binary(SqlOp::Or, Box::new(null), Box::new(json));
+        }
+        let tag = SExpr::Case {
+            subject: None,
+            branches: vec![(
+                SExpr::IsNull(true, Box::new(tagged)),
+                SExpr::Call(read, vec![v.clone(), path()]),
+            )],
+            otherwise: Some(Box::new(fail())),
+        };
+        Ok(SExpr::Case {
+            subject: None,
+            branches: vec![
+                (null, SExpr::Null),
+                // json_type() raises on a text that is not JSON: test that first
+                (SExpr::Call(SqlFn::JsonValid, vec![v]), tag),
+            ],
+            otherwise: Some(Box::new(fail())),
+        })
+    }
+
+    /// Whether `e` is a value that only the run of the query shows to be a node or a
+    /// relationship, as an item of a list of mixed values: its SQL is the JSON text then.
+    fn may_be_entity(&self, e: &Expr) -> bool {
+        self.b.type_of(self.m, e) == Type::Any && self.b.carries_entity(e)
+    }
+
+    /// `v`, the value of `e`, with Neo4j's `TypeError` where it is a node or a relationship,
+    /// whose JSON text would else be read as a string.
+    #[inline(never)]
+    fn not_entity(&self, e: &Expr, v: SExpr, message: &str) -> SExpr {
+        if !self.may_be_entity(e) {
+            return v;
+        }
+        Self::not_entity_call(v, message, SExpr::Int(0))
+    }
+
+    /// `functions::NOT_ENTITY`, which names `v` once: a test in SQL names it several times, and a
+    /// chain of `+` would then multiply its text at every step.
+    fn not_entity_call(v: SExpr, message: &str, other: SExpr) -> SExpr {
+        SExpr::Call(
+            SqlFn::Registered(crate::functions::NOT_ENTITY),
+            vec![v, SExpr::Str(message.into()), other],
+        )
+    }
+
+    /// [`Planner::not_entity`] for an operand of `+`, which takes a node or a relationship beside
+    /// a list, and gives null beside a null. A list that only the run shows to be one is refused
+    /// too: `+` would join the two texts.
+    #[inline(never)]
+    fn not_entity_beside(&self, e: &Expr, v: SExpr, other: &Expr, w: &SExpr) -> SExpr {
+        if !self.may_be_entity(e) || matches!(self.b.type_of(self.m, other), Type::List(_)) {
+            return v;
+        }
+        // a sum is not named again to see whether it is null: a chain of them would double its
+        // text at every step
+        let w = match other {
+            Expr::Binary(..) => SExpr::Int(0),
+            _ => w.clone(),
+        };
+        let message =
+            "+ does not join a node or a relationship to a value that is not written as a list";
+        Self::not_entity_call(v, message, w)
+    }
+
     /// A node or relationship as the SQL columns of [`crate::Column::entity`]: its tag, then each
     /// property as the mapping stores it.
     fn entity_columns(
@@ -6913,6 +7007,10 @@ impl Planner<'_> {
             }
             // a boolean is added to nothing; a text, a list, and a number may be
             B::Add => {
+                // a node or relationship is added to a list only
+                let plain = x.clone();
+                let x = self.not_entity_beside(a, x, b, &y);
+                let y = self.not_entity_beside(b, y, a, &plain);
                 // next to a string, a boolean is written out as text: 'a' + true is 'atrue', however
                 // the boolean is held
                 let string = |p: &mut Self, e: &Expr| p.b.type_of(p.m, e) == Type::String;
@@ -7560,11 +7658,17 @@ impl Planner<'_> {
                     SExpr::Call(SqlFn::Coalesce, a)
                 }
             }
-            Func::ToLower => one(SqlFn::Lower, self)?,
-            Func::ToUpper => one(SqlFn::Upper, self)?,
-            Func::Trim => one(SqlFn::Trim, self)?,
-            Func::LTrim => one(SqlFn::LTrim, self)?,
-            Func::RTrim => one(SqlFn::RTrim, self)?,
+            Func::ToLower | Func::ToUpper | Func::Trim | Func::LTrim | Func::RTrim => {
+                let (f, message) = match f {
+                    Func::ToLower => (SqlFn::Lower, "toLower() takes a string"),
+                    Func::ToUpper => (SqlFn::Upper, "toUpper() takes a string"),
+                    Func::Trim => (SqlFn::Trim, "trim() takes a string"),
+                    Func::LTrim => (SqlFn::LTrim, "ltrim() takes a string"),
+                    _ => (SqlFn::RTrim, "rtrim() takes a string"),
+                };
+                let v = self.value(&args[0])?;
+                SExpr::Call(f, vec![self.not_entity(&args[0], v, message)])
+            }
             Func::Abs => one(SqlFn::Abs, self)?,
             Func::ToInteger | Func::ToFloat => {
                 // a text is read as Neo4j reads it (`humemdb_to_integer`), not as SQLite's CAST
@@ -7625,7 +7729,15 @@ impl Planner<'_> {
             Func::ToString if self.b.type_of(self.m, &args[0]) == Type::Boolean => {
                 one(SqlFn::BoolText, self)?
             }
-            Func::ToString => one(SqlFn::CastText, self)?,
+            Func::ToString => {
+                let v = self.value(&args[0])?;
+                let v = self.not_entity(
+                    &args[0],
+                    v,
+                    "toString() does not take a node or a relationship",
+                );
+                SExpr::Call(SqlFn::CastText, vec![v])
+            }
             Func::Size if self.b.type_of(self.m, &args[0]) == Type::String => {
                 // length() stops at a NUL character: a text that is written in the statement or
                 // sent as a parameter is counted with each NUL read as another character
@@ -7647,11 +7759,18 @@ impl Planner<'_> {
                 SqlFn::JsonGet,
                 vec![self.container(&args[0])?, SExpr::Str(end_path(f).into())],
             ),
-            Func::Labels => {
-                let (_, lay) = var(self)?;
-                null_if_absent(&lay.id, SExpr::Call(SqlFn::Json, vec![lay.label.clone()]))
-            }
-            Func::Type => var(self)?.1.label,
+            Func::Labels | Func::Type => match &args[0] {
+                Expr::Var(v) if !matches!(self.b.vars[*v].kind, VarKind::Value(_)) => {
+                    let (_, lay) = var(self)?;
+                    if f == Func::Type {
+                        lay.label
+                    } else {
+                        let labels = SExpr::Call(SqlFn::Json, vec![lay.label.clone()]);
+                        null_if_absent(&lay.id, labels)
+                    }
+                }
+                item => self.item_tag(f, item)?,
+            },
             Func::Id => {
                 let (v, lay) = var(self)?;
                 self.canonical_id(v, &lay)

@@ -1034,6 +1034,8 @@ A value of unknown type keeps its type in every operator, so these read as Neo4j
 | `sum()`, `avg()` over a text | `TypeError` |
 | `toInteger(text)`, `toFloat(text)` | what Neo4j reads: `' 42 '`, `'+5'`, `'1e3'`, `'0x1A'`, `'1.'`, `'.5'` are numbers (`toInteger('42.9')` is 42), `'12abc'`, `''`, `'NaN'` for an integer are null; a text outside the integers is a `TypeError` |
 | `toInteger(list)`, `toFloat(map)`, `toInteger(node)` | `TypeError` |
+| `type(r)` and `labels(n)` of an item of a list, as in `[r IN relationships(p) \| type(r)]` or `labels(collect(n)[0])` (from 0.14.0) | the type or the labels, and null for null. An item of another kind is a `TypeError`, or a `SyntaxError` when the types show it before the query runs |
+| `toString()`, `toUpper()`, `toLower()`, `trim()`, `ltrim()`, `rtrim()`, and `+` over a node or a relationship from a list of mixed values (from 0.14.0) | `TypeError`. `+` with a null gives null. `+` also refuses one beside a list that is itself an item of a list, where Neo4j appends to that list |
 | `toString(list)`, `size(5)`, `size(node)`, `size(map)`, `head('x')`, `head(node)`, `last(map)`, `abs(list)` | `SyntaxError` |
 | `UNWIND $x AS y` where `x` is no list | one row holding `x` |
 | `size('a\u0000b')` and a text literal with a NUL | 3, the NUL is a character |

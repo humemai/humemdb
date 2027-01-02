@@ -487,5 +487,17 @@ fn a_group_concat_at_the_length_limit_is_sqlites_error() {
     // one byte less fits
     let sql = "SELECT group_concat(s, ':' ORDER BY id) FROM t";
     same(&db, sql, &[]);
+    // the record of a row holds a sort key beside the value: 65 MiB twice is too big, the text of it is not
+    db.execute("DELETE FROM t", &[]).unwrap();
+    db.execute(
+        "INSERT INTO t (s) VALUES (?)",
+        &[Value::from("a".repeat(65 << 20))],
+    )
+    .unwrap();
+    let sql = "SELECT group_concat(s, ',' ORDER BY s) FROM t";
+    for engine in [Engine::Sqlite, Engine::DuckDb] {
+        let error = db.query_on(sql, &[], engine).unwrap_err().to_string();
+        assert!(error.contains("too big"), "{error}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

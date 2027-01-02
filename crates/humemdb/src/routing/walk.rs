@@ -2191,6 +2191,17 @@ impl Walk<'_> {
                 " WHEN count(DISTINCT row({keys})){given} < count(DISTINCT row({keys}, {x})){given} THEN error('{GAVE_UP}rows tie in the ORDER BY of an aggregate')"
             ));
         }
+        // SQLite also puts the sort keys and the value of a row into one record of that limit, a key as often as
+        // it is written: `ORDER BY s` holds `s` twice. 9 bytes are room for a number and its place in the header.
+        let record: Vec<String> = keys
+            .iter()
+            .chain([x])
+            .map(|t| format!("coalesce(strlen(CAST({t} AS VARCHAR)), 0) + 9"))
+            .collect();
+        sql.push_str(&format!(
+            " WHEN max({} + strlen({separator})) >= {MAX_CONCAT} - 1024 THEN error('{GAVE_UP}a text longer than SQLite may take')",
+            record.join(" + ")
+        ));
         sql.push_str(&format!(
             " WHEN strlen({joined}) >= {MAX_CONCAT} THEN error('{GAVE_UP}a text longer than SQLite may take') ELSE {joined} END"
         ));

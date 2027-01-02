@@ -144,3 +144,47 @@ fn a_write_touches_only_the_rows_that_match() {
         .unwrap();
     assert_eq!(rows(&db, "MATCH ()-[r:RA|RB]->() RETURN type(r)"), "'RB'");
 }
+
+/// A subscript reads each column as it is stored: a text column may hold a list, and a string in a
+/// column of JSON is no list.
+#[test]
+fn a_subscript_reads_each_column_as_it_is_stored() {
+    let db = db();
+    // (text that is not JSON has no element to read)
+    db.cypher("MATCH (n:B {id: 4}) DETACH DELETE n", &[])
+        .unwrap();
+    db.execute_batch("INSERT INTO A(id, l) VALUES (7, '\"[1]\"')")
+        .unwrap();
+    assert_eq!(
+        rows(&db, &format!("MATCH (n:A|B) WHERE n.l[0] = 1 {IDS}")),
+        "1; 2"
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (n:A|B) WHERE n.id IN [1, 2, 7] RETURN n.l[0], head(n.l), n.flag ORDER BY n.id"
+        ),
+        "1,1,true; 1,1,1; null,null,null"
+    );
+}
+
+#[test]
+fn bytes_beside_another_type_stay_bytes() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE A(id INT64, d BLOB, PRIMARY KEY (id));
+         CREATE NODE TABLE B(id INT64, d STRING, PRIMARY KEY (id));
+         CREATE TABLE C(id INTEGER PRIMARY KEY, d);
+         CREATE NODE TABLE E(id INT64, d BOOL, PRIMARY KEY (id));
+         INSERT INTO A VALUES (1, x'01');
+         INSERT INTO B VALUES (2, 'x');
+         INSERT INTO C VALUES (3, x'01');",
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&db, "MATCH (n:A|B) RETURN n.d ORDER BY n.id"),
+        "Blob([1]); 'x'"
+    );
+    let got = rows(&db, "MATCH (n:C|E) RETURN n.d");
+    assert!(got.contains("holds bytes"), "{got}");
+}

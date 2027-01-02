@@ -1603,6 +1603,9 @@ fn json_strings(items: &[String]) -> String {
 /// carried beside it, so that a later clause tells true from 1 as the `RETURN` of the key does.
 const OPEN_JSON_TYPE: &str = "\0jtype";
 const VECTOR_ROUNDING: &str = "\0rounding";
+/// Beside a property of mixed kinds with a column of JSON among them: what the column holds, as
+/// a subscript reads it.
+const STORED_TEXT: &str = "\0stored";
 /// Beside a result column of the last projection: its JSON type where it is a boolean, a list, or
 /// a map, else null, for `ORDER BY` of that column.
 const RESULT_CLASS: &str = "\0jclass";
@@ -3346,6 +3349,11 @@ impl Planner<'_> {
                     self.mixed_properties(v)
                         .map(|name| format!("{OPEN_JSON_TYPE}{name}")),
                 )
+                .chain(
+                    self.mixed_properties(v)
+                        .filter(|name| self.holds_json(v, name))
+                        .map(|name| format!("{STORED_TEXT}{name}")),
+                )
                 .collect();
             // the analytical copy has no stored type to read
             if self.strict && self.mixed_properties(v).next().is_some() {
@@ -4117,6 +4125,13 @@ impl Planner<'_> {
             })
     }
 
+    /// Whether a table of `v` holds the property `name` in a column of JSON or of a list.
+    fn holds_json(&self, v: VarId, name: &str) -> bool {
+        self.source_properties(v)
+            .iter()
+            .any(|p| p.name == name && Type::of(p.value_type) == Type::Json)
+    }
+
     /// In the branch of one table, makes each property of mixed kinds the value that SQL compares
     /// and adds its JSON type beside it: a boolean column holds `true`, not `1`, and a column of
     /// JSON is read as the value it holds.
@@ -4126,6 +4141,9 @@ impl Planner<'_> {
         properties: &[crate::mapping::Property],
         props: &mut Vec<(String, SExpr)>,
     ) {
+        // in the order of the columns of [`Planner::match_relation`]: every kind, then every
+        // column as it is stored
+        let mut as_stored = Vec::new();
         for name in self.mixed_properties(v) {
             let t = properties
                 .iter()
@@ -4166,8 +4184,24 @@ impl Planner<'_> {
                 }
                 _ => call(SqlFn::TypeOf, &stored),
             };
+            // an untyped column may hold bytes, which the JSON of a result cannot
+            if t == Type::Any {
+                let blob = eq(call(SqlFn::TypeOf, &stored), word("blob"));
+                let fail = word(
+                    "a column with no declared type holds bytes where another table gives the property another type: match one label at a time",
+                );
+                *value = SExpr::Case {
+                    subject: None,
+                    branches: vec![(blob, SExpr::Call(SqlFn::TypeFail, vec![fail]))],
+                    otherwise: Some(Box::new(stored.clone())),
+                };
+            }
             props.push((format!("{OPEN_JSON_TYPE}{name}"), kind));
+            if self.holds_json(v, &name) {
+                as_stored.push((format!("{STORED_TEXT}{name}"), stored));
+            }
         }
+        props.extend(as_stored);
     }
 
     /// Only a property with both precisions needs a hidden column in each MATCH branch.
@@ -4242,8 +4276,8 @@ impl Planner<'_> {
                 (name, e)
             })
             .collect();
-        self.stored_kinds(v, &n.properties, &mut props);
         props.extend(self.vector_flags(v, &n.table, &n.properties));
+        self.stored_kinds(v, &n.properties, &mut props);
         // the labels as JSON text, which `json()` turns back into a list
         let label = SExpr::Str(json_strings(&sorted(&n.labels)));
         Layout { id, label, props }
@@ -4330,8 +4364,8 @@ impl Planner<'_> {
                 (name, e)
             })
             .collect();
-        self.stored_kinds(v, &s.properties, &mut props);
         props.extend(self.vector_flags(v, table, &s.properties));
+        self.stored_kinds(v, &s.properties, &mut props);
         Layout {
             id,
             label: type_of_row(),
@@ -5762,6 +5796,17 @@ impl Planner<'_> {
     /// [`Planner::list`] where a value is taken out of it: a stored value that carries its JSON
     /// type is read as JSON text, so that a string gives null and not `malformed JSON`.
     fn container(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        // a column is read as it is stored: a text column may hold a map or a list, and a string
+        // in a column of JSON is no list
+        if let Expr::Prop(v, name) = e
+            && let Some((_, stored)) = self
+                .layout(*v)?
+                .props
+                .iter()
+                .find(|(n, _)| n.strip_prefix(STORED_TEXT) == Some(name.as_str()))
+        {
+            return Ok(stored.clone());
+        }
         // (the JSON text of a subscript asks for its base twice: a chain would take `2^n` steps)
         if matches!(e, Expr::Var(_)) && self.b.is_open_key(self.m, e) {
             self.json(e)

@@ -932,7 +932,8 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
 /// Whether the tables that `v` may stand for hold the property `name` as kinds of value that
 /// SQL does not tell apart: a boolean reads as a number, a list or a map as text, and a union of
 /// columns converts a number and a text into each other. Integers and floats are one kind, and a
-/// date mixed with another type is refused where it is compared.
+/// date mixed with another type is refused where it is compared. Bytes stay as they are: SQL
+/// tells a blob from every other value, and JSON text cannot hold one.
 fn mixed_kinds(m: &Mapping, vars: &[Var], v: VarId, name: &str) -> bool {
     let lists: Vec<&Vec<Property>> = match &vars[v].kind {
         VarKind::Node { labels } => labels.iter().map(|&i| &m.nodes[i].properties).collect(),
@@ -955,7 +956,7 @@ fn mixed_kinds(m: &Mapping, vars: &[Var], v: VarId, name: &str) -> bool {
         })
         .collect();
     types.windows(2).any(|w| w[0] != w[1])
-        && !types.iter().any(Type::is_temporal)
+        && !types.iter().any(|t| t.is_temporal() || *t == Type::Bytes)
         && types
             .iter()
             .any(|t| matches!(t, Type::Boolean | Type::String | Type::Json))

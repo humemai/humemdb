@@ -1386,6 +1386,7 @@ codes.close()
 [(11, '[0,0.5,1,1.5]')]
 ```
 
+- **The bytes** are in [stored vector formats](vector-formats.md), with the exact rules for another program that writes or reads them.
 - **Stored once.** The stored bytes are the vector. An index build, a rebuild, and a copy of the file leave them as they are, and a vector that is read back and written again is stored as the same bytes. A conversion from one of these types to another rounds again.
 - **Search.** The query can be float32, and is not rounded: `ORDER BY vector_distance(v, ?, 'cosine')` compares it with the numbers that the column holds. The index makes its own codes from those numbers, as `quantization_bits` says. The operator classes are `sq8vec_cosine_ops`, `sq8vec_l2_ops`, and the same for `sq4vec` and `sq2vec`.
 - **Cypher** writes a list into a column that has a vector index of the type, and rounds it. In `n.v = $list`, `IN`, and `CASE`, the list is rounded the same way, by the column of each row.

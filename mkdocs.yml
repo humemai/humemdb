@@ -107,6 +107,7 @@ nav:
       - Using each data model: data-models.md
       - Tables as a graph: mapping.md
       - Cypher support: cypher.md
+      - Stored vector formats: vector-formats.md
       - Dates and datetimes: dates.md
       - Transactions and concurrency: transactions.md
       - Errors: errors.md

@@ -4204,7 +4204,8 @@ impl Planner<'_> {
                     otherwise: Some(Box::new(word("false"))),
                 },
                 Type::Json => {
-                    let valid = call(SqlFn::JsonValid, &stored);
+                    // JSON5 text and JSONB too, as `json_each` takes them
+                    let valid = SExpr::Call(SqlFn::JsonValid, vec![stored.clone(), SExpr::Int(10)]);
                     let read = SExpr::Call(SqlFn::JsonGet, vec![stored.clone(), word("$")]);
                     *value = SExpr::Case {
                         subject: None,
@@ -6539,7 +6540,7 @@ impl Planner<'_> {
 
     /// `x IN [literals]` where `x` carries its JSON type `ka`: one `IN` for the literals of each
     /// class, so that a long list stays flat, or `None` when an item is not a literal. A null `x`
-    /// passes the test of the class, and stays null.
+    /// passes the test of the class, and stays null: a branch of a `CASE` may give a kind for it.
     fn in_literals(&mut self, ka: &SExpr, x: &SExpr, items: &[Expr]) -> Option<SExpr> {
         let mut classes: [(&str, Vec<SExpr>); 3] =
             [("b", Vec::new()), ("n", Vec::new()), ("text", Vec::new())];
@@ -6558,10 +6559,10 @@ impl Planner<'_> {
             .into_iter()
             .filter(|(_, values)| !values.is_empty())
             .map(|(class, values)| {
-                let words = [class, "null"].map(|w| SExpr::Str(w.into()));
+                let same = eq(json_class(ka), SExpr::Str(class.into()));
                 and(vec![
                     SExpr::InValues(Box::new(x.clone()), values),
-                    SExpr::InValues(Box::new(json_class(ka)), words.into()),
+                    or(vec![SExpr::IsNull(false, Box::new(x.clone())), same]),
                 ])
             })
             .collect();
@@ -8269,15 +8270,18 @@ impl Planner<'_> {
         Ok(match a {
             // DISTINCT tells true from 1, and a list from its text
             Agg::Count => {
-                let carried = if distinct && self.b.is_open_key(self.m, x) {
-                    self.carried_json(x)?
-                } else {
-                    None
-                };
-                let v = match carried {
-                    Some(v) => v,
-                    None => self.value(x)?,
-                };
+                let mut v = self.value(x)?;
+                if distinct
+                    && self.b.is_open_key(self.m, x)
+                    && let Some(carried) = self.carried_json(x)?
+                {
+                    // a null is not counted, though the JSON of its text is `null`
+                    v = SExpr::Case {
+                        subject: None,
+                        branches: vec![(SExpr::IsNull(false, Box::new(v)), SExpr::Null)],
+                        otherwise: Some(Box::new(carried)),
+                    };
+                }
                 agg(SqlAgg::Count, Some(v), None)
             }
             // sum() of no rows is 0 in Cypher and null in SQL, and so is a sum that is NaN
@@ -9921,7 +9925,9 @@ fn type_rank(e: SExpr) -> SExpr {
 /// numbers, and then null. Where `kind` does not tell, the value does.
 fn kind_rank(kind: SExpr, value: SExpr) -> SExpr {
     let word = |w: &str| SExpr::Str(w.into());
-    let branches = [
+    // (a branch of a CASE may give a kind for a null)
+    let null = (SExpr::IsNull(false, Box::new(value.clone())), SExpr::Null);
+    let kinds = [
         ("object", 0),
         ("array", 1),
         ("text", 2),
@@ -9931,12 +9937,11 @@ fn kind_rank(kind: SExpr, value: SExpr) -> SExpr {
         ("real", 4),
     ]
     .into_iter()
-    .map(|(w, rank)| (eq(kind.clone(), word(w)), SExpr::Int(rank)))
-    .chain([
-        (SExpr::IsNull(false, Box::new(value.clone())), SExpr::Null),
-        (is_number(value), SExpr::Int(4)),
-    ])
-    .collect();
+    .map(|(w, rank)| (eq(kind.clone(), word(w)), SExpr::Int(rank)));
+    let branches = std::iter::once(null)
+        .chain(kinds)
+        .chain([(is_number(value), SExpr::Int(4))])
+        .collect();
     SExpr::Case {
         subject: None,
         branches,

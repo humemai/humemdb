@@ -221,3 +221,30 @@ fn a_boolean_is_written_as_text_by_its_name() {
         "'true'; '1'; 'false'; '0'; null",
     )]);
 }
+
+/// A `CASE` may declare a type for a branch whose column is null.
+#[test]
+fn a_null_from_a_branch_stays_null() {
+    let case = "CASE WHEN n.id = 5 THEN n.s ELSE 1 END";
+    check(&[
+        (
+            &format!("MATCH (n:A|B {{id: 5}}) RETURN ({case}) IN [1], count(DISTINCT {case})"),
+            "null,0",
+        ),
+        (
+            "MATCH (n:A) RETURN n.id ORDER BY CASE WHEN n.id = 5 THEN n.s ELSE n.id END",
+            "1; 3; 5",
+        ),
+    ]);
+}
+
+#[test]
+fn a_json_column_may_hold_json5_or_jsonb() {
+    let db = db();
+    db.execute_batch("INSERT INTO A(id, l) VALUES (7, '[1,]'), (9, jsonb('[1]'))")
+        .unwrap();
+    assert_eq!(
+        rows(&db, &format!("MATCH (n:A|B) WHERE 1 IN n.l {IDS}")),
+        "1; 7; 9"
+    );
+}

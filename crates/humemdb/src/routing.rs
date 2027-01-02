@@ -35,6 +35,8 @@ mod scope;
 mod types;
 mod walk;
 
+pub(crate) use types::ZeroChoice;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -860,7 +862,7 @@ fn mask_equalities(sql: &str, out: &mut String) {
 
 /// The reason of a read that a remembered give-up sent to SQLite (#719).
 const GAVE_UP_REMEMBERED: &str =
-    "SQLite: remembered, the exact aggregate gave up on this read and the data has not changed";
+    "SQLite: remembered, the copy gave up on this read and the data has not changed";
 
 /// The reason of a read that a remembered verdict sent to SQLite.
 const REMEMBERED: &str =
@@ -923,7 +925,7 @@ pub(crate) fn whole_table(sql: &str, facts: &Facts) -> bool {
 
 /// For each text, the verdicts by the classes of the bound values: the text DuckDB gets, or the reason.
 type Verdicts = HashMap<String, Vec<(Box<[u8]>, Verdict)>>;
-type Verdict = std::result::Result<Arc<str>, Arc<str>>;
+type Verdict = std::result::Result<(Arc<str>, ZeroChoice), Arc<str>>;
 
 /// The most texts whose column names a schema version's facts keep.
 const NAMES_MAX: usize = 1024;
@@ -1111,7 +1113,7 @@ impl Database {
                 .sqlite_columns(sql, &facts)
                 .map_err(|e| format!("SQLite does not take the statement: {e}"))?
                 .ok_or("SQLite does not take the statement as a read")?;
-            let duck_sql = verdict(sql, params, &facts)?;
+            let (duck_sql, zero_choice) = verdict(sql, params, &facts)?;
             // these pragmas are settings of SQLite's connections, which the copy does not follow
             if self.reverses_unordered_selects() {
                 return Err(
@@ -1195,6 +1197,7 @@ impl Database {
                 params,
                 est.as_ref().map(|_| &gate as Gate<'_>),
                 join,
+                zero_choice,
             );
             // a read of DuckDB that had nothing to catch up: its own time is what DuckDB takes for this shape (#748)
             // (a read that joined a catch-up waited for it: its time says nothing of DuckDB's)
@@ -1232,7 +1235,7 @@ impl Database {
                     }
                     Gated::Refused(why) => return Err(why.into()),
                     Gated::GaveUp(e, watermark, answered) => {
-                        // the aggregate of exact_sum.rs could not prove SQLite's bits; SQLite answers, and
+                        // the copy's answer could not be proven to have SQLite's bits (exact_sum.rs, #1407); SQLite answers, and
                         // the repeat of this read does not try the copy while the data is the same. A
                         // schema change since the facts (the first call sets up the triggers) is tried
                         // once more, as for rows
@@ -1678,14 +1681,14 @@ impl Database {
     }
 }
 
-/// The text DuckDB gets for a statement that means the same there, or the reason that it runs on SQLite
+/// The text DuckDB gets for a statement that means the same there, and its [`ZeroChoice`], or the reason that it runs on SQLite
 /// (`walk.rs`, after the checks of the bound values here). Remembered in `facts` by the text and the class of
 /// each bound value, which is all of a value that the rules read.
 fn verdict(
     sql: &str,
     params: &[Value],
     facts: &Facts,
-) -> std::result::Result<Arc<str>, Cow<'static, str>> {
+) -> std::result::Result<(Arc<str>, ZeroChoice), Cow<'static, str>> {
     let class = |p: &Value| match p {
         Value::Null => 0u8,
         Value::Integer(v) if v.unsigned_abs() > (1u64 << 53) => 1,
@@ -1707,7 +1710,7 @@ fn verdict(
     }
     let made: Verdict = params_kept(params)
         .and_then(|()| parse::rewritten(sql, params, &facts.catalog))
-        .map(Arc::from)
+        .map(|(text, zero_choice)| (Arc::from(text), zero_choice))
         .map_err(Arc::from);
     let out = known(&made);
     let mut all = lock(&facts.verdicts);
@@ -2153,7 +2156,7 @@ mod tests {
 
     fn duck(sql: &str, params: &[Value], facts: &Facts) -> std::result::Result<String, String> {
         verdict(sql, params, facts)
-            .map(|d| d.to_string())
+            .map(|(text, _)| text.to_string())
             .map_err(|why| why.into_owned())
     }
 
@@ -2236,7 +2239,7 @@ mod tests {
             )
             .unwrap(),
             format!(
-                r#"SELECT {}, (- "t"."r") FROM "t" WHERE ({} > 1) ORDER BY {}, ("t"."i" * 2)"#,
+                r#"SELECT {}, (0 - "t"."r") FROM "t" WHERE ({} > 1) ORDER BY {}, ("t"."i" * 2)"#,
                 w(r#""t"."s" * (("t"."i" * "t"."r"))"#),
                 w(r#""t"."r" - "t"."s""#),
                 w(r#""t"."r" + 1"#)
@@ -2251,7 +2254,7 @@ mod tests {
             )
             .unwrap(),
             format!(
-                r#"SELECT max({}), (SELECT min({}) FROM "t") FROM "t" WHERE ((- ({})) < 0)"#,
+                r#"SELECT max({}), (SELECT min({}) FROM "t") FROM "t" WHERE ((0 - ({})) < 0)"#,
                 w(r#""t"."r" * "t"."s""#),
                 w(r#""t"."r" - "t"."s""#),
                 w(r#""t"."r" * "t"."s""#)
@@ -2262,8 +2265,8 @@ mod tests {
             duck("SELECT r * -s + 1, s - -r FROM t", &[], &f).unwrap(),
             format!(
                 r#"SELECT {}, {} FROM "t""#,
-                w(r#"("t"."r" * (- "t"."s")) + 1"#),
-                w(r#""t"."s" - (- "t"."r")"#)
+                w(r#"("t"."r" * (0 - "t"."s")) + 1"#),
+                w(r#""t"."s" - (0 - "t"."r")"#)
             )
         );
         // a literal chain may overflow too (1e14 * 1e14 ... * 0): it is wrapped, and DuckDB folds it

@@ -1,6 +1,7 @@
 # Changes in 0.14.0
 
 - Cypher: `CALL page_rank('knows') YIELD node, rank` and `CALL weakly_connected_components('knows') YIELD node, group_id` rank nodes and group connected ones over one or more relationship types, by LadybugDB's names, computed from the tables with nothing stored ([PageRank and connected components](docs/cypher.md#pagerank-and-connected-components), [#1369](https://github.com/humemai/humemdb/issues/1369)).
+- Cypher and SQL: a read that DuckDB answered could give `-0.0` where SQLite gives `0.0`, or `0.0` for `-0.0`, from `min` and `max` of a `REAL`, and from a grouping, `DISTINCT`, `UNION`, or `ORDER BY` over one. The DuckDB copy now notes whether it has taken a `-0.0` (or a nonzero `REAL` below about 3e-151 in magnitude) since it was built. Such a read is answered by SQLite when a zero `REAL` is in the result, and the copy has that note or the statement uses `*` or `/` on a `REAL`, `round`, or a written `-0.0`. A copy made by an earlier version is built again once ([#1407](https://github.com/humemai/humemdb/issues/1407)).
 
 # Changes in 0.13.0
 

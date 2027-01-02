@@ -31,7 +31,7 @@ use sqlite3_parser::ast::{
 use super::{
     rules::{self, Operand},
     scope::{Alias, Catalog, Col, Scope, Seen, Source},
-    types::{Ex, T},
+    types::{Ex, T, ZeroChoice},
 };
 use crate::Value;
 use crate::exact_sum::GAVE_UP;
@@ -73,6 +73,14 @@ struct Walk<'c> {
     nested: usize,
     /// Some `HAVING` that DuckDB may decide without the groups.
     decided_having: bool,
+    /// Some value of the answer may be one of several equal REALs, which the engines need not pick alike: `min`,
+    /// `max`, a grouping, a duplicate removal, or a sort over a REAL. `0.0` and `-0.0` are such values (#1407).
+    zero_choice: bool,
+    /// The statement can make a `-0.0` of its own: a `*` or `/` of REALs, `round`, or a written `-0.0`. A `+` and a
+    /// `-` give one only from one (`-x` is written as `0 - x`), and `sum` starts at `0.0`.
+    makes_negative_zero: bool,
+    /// The `avg`s written in the statement: one over another divides a tiny value again (see [`AVERAGES_MAX`]).
+    averages: usize,
     /// The expression being walked is an operand of a chain of `+ - *`, which is wrapped as a whole.
     chain: bool,
     /// The columns named so far that no aggregate has taken: the address of the scope that has the column,
@@ -109,8 +117,12 @@ struct CteDef {
     read: bool,
 }
 
-/// The text DuckDB gets for one `SELECT`, or why it stays on SQLite.
-pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<String> {
+/// The most `avg`s of a statement through which a value of at least 2^-500 in magnitude cannot be divided down to
+/// `-0.0` (`analytics.rs`, `can_sign_a_zero`). With more, the read counts as one that may compute a `-0.0`.
+const AVERAGES_MAX: usize = 4;
+
+/// The text DuckDB gets for one `SELECT` and its [`ZeroChoice`], or why it stays on SQLite.
+pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(String, ZeroChoice)> {
     let mut walk = Walk {
         catalog,
         params,
@@ -119,6 +131,9 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<Strin
         seen: Seen::default(),
         nested: 0,
         decided_having: false,
+        zero_choice: false,
+        makes_negative_zero: false,
+        averages: 0,
         chain: false,
         loose: Vec::new(),
         grouping: Vec::new(),
@@ -132,7 +147,13 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<Strin
     if walk.seen.int_sum && walk.decided_having {
         return Err("a sum of integers beside a HAVING that DuckDB may decide without the groups, where SQLite adds the sum".into());
     }
-    Ok(sql)
+    let makes = walk.makes_negative_zero || walk.averages > AVERAGES_MAX;
+    let zero = match (walk.zero_choice, makes) {
+        (false, _) => ZeroChoice::None,
+        (true, false) => ZeroChoice::OfTheData,
+        (true, true) => ZeroChoice::OfAny,
+    };
+    Ok((sql, zero))
 }
 
 /// A term of `ORDER BY` with its direction.
@@ -347,6 +368,15 @@ fn unbracketed<'a, 'b>(mut e: &'a Expr<'b>) -> &'a Expr<'b> {
         e = &v[0];
     }
     e
+}
+
+/// Whether the result column that a sort term names by its number is a REAL; `None` for another term.
+fn real_column(term: &Expr<'_>, cols: &[Col]) -> Option<bool> {
+    let Expr::Literal(Literal::Numeric(n)) = unbracketed(term) else {
+        return None;
+    };
+    let at = n.parse::<usize>().ok()?.checked_sub(1)?;
+    cols.get(at).map(|c| c.ex.t == T::Real)
 }
 
 /// The expression without brackets around it and signs before it.
@@ -802,6 +832,8 @@ impl Walk<'_> {
         let (mut cols, first) = self.part_of_compound(&s.body.select, outer, depth)?;
         let mut later: Vec<Vec<String>> = vec![Vec::new(); cols.len()];
         let mut sql = format!("({first})");
+        // an operator that keeps one of equal rows
+        let mut removes = false;
         // an operator that DuckDB binds after `INTERSECT` is in the text
         let mut looser = false;
         for part in rest {
@@ -828,6 +860,7 @@ impl Walk<'_> {
                 }
             };
             looser |= part.operator != CompoundOperator::Intersect;
+            removes |= part.operator != CompoundOperator::UnionAll;
             sql.push_str(&format!(" {op} ({text})"));
         }
         // a text of the copy begins with a word, and here `ORDER BY` and `LIMIT` are those of the whole
@@ -845,6 +878,7 @@ impl Walk<'_> {
                 if lone_name(&t.expr).is_some_and(|n| under_another_alias(&s.body.select, &n)) {
                     return Err("`ORDER BY` of a compound SELECT by a column that the first part also has under another alias: SQLite sorts by the first of them".into());
                 }
+                self.zero_choice |= cols.get(at - 1).is_some_and(|c| c.ex.t == T::Real);
                 terms.push(sorted(at.to_string(), t));
             }
             sql.push_str(" ORDER BY ");
@@ -861,6 +895,8 @@ impl Walk<'_> {
             sql.push_str(&self.count(&limit.expr)?);
         }
         self.seen.compound = true;
+        // `UNION ALL` keeps every row, so it chooses none (#1407)
+        self.zero_choice |= removes && cols.iter().any(|c| c.ex.t == T::Real);
         Ok((cols, sql))
     }
 
@@ -1077,13 +1113,19 @@ impl Walk<'_> {
                 terms.push(match alias {
                     Some(a) => {
                         self.seen.add(a.seen);
+                        self.zero_choice |= a.ex.t == T::Real;
                         a.position.to_string()
                     }
-                    None => self.expr(e, &scope, depth)?.sql,
+                    None => {
+                        let node = self.expr(e, &scope, depth)?;
+                        self.zero_choice |= node.ex.t == T::Real;
+                        node.sql
+                    }
                 });
                 let term = terms.last().cloned().unwrap_or_default();
                 // a column number stands for the result column
                 by_number.extend(number);
+                self.zero_choice |= real_column(e, &cols) == Some(true);
                 let text = number
                     .and_then(|n| named.iter().find(|(at, ..)| at + 1 == n))
                     .map_or(term.as_str(), |(_, text, _)| text);
@@ -1123,10 +1165,13 @@ impl Walk<'_> {
                     let term = match alias {
                         Some(a) => {
                             w.seen.add(a.seen);
+                            w.zero_choice |= a.ex.t == T::Real;
                             a.position.to_string()
                         }
                         None => {
                             let (node, seen) = w.part(|w| w.expr(&t.expr, &scope, depth))?;
+                            w.zero_choice |=
+                                real_column(&t.expr, &cols).unwrap_or(node.ex.t == T::Real);
                             // DuckDB drops a sort key that cannot change the order, and its sum with it
                             if seen.int_sum && named.iter().all(|(_, text, _)| *text != node.sql) {
                                 return Err("a sum of integers only in `ORDER BY`, which DuckDB may never add".into());
@@ -1168,6 +1213,8 @@ impl Walk<'_> {
         }
         outward.extend(loose.into_iter().filter(|(of, _)| *of != own));
         self.loose.extend(outward);
+        self.zero_choice |= matches!(distinctness, Some(Distinctness::Distinct))
+            && cols.iter().any(|c| c.ex.t == T::Real);
         // SQLite runs an `EXISTS` without its `OFFSET`, and DuckDB 2.0.1 can skip the wrong rows of a sorted read
         // (duckdb/duckdb#29016, fixed in 2.0.2.dev: that half can be looked at again with 2.0.2)
         if limit.is_some_and(|l| l.offset.is_some()) {
@@ -1738,6 +1785,7 @@ impl Walk<'_> {
             }
             Some([x]) if !ranking && !shifted => {
                 let x = self.expr(x, scope, depth)?;
+                self.averages += usize::from(name == "avg");
                 let ex = rules::aggregate(rules::aggregate_name(raw)?, &[x.ex], false)?;
                 let call = match (name.as_str(), x.ex.t) {
                     ("sum", T::Integer) => {
@@ -1758,6 +1806,7 @@ impl Walk<'_> {
         }
         let filtered = self.filter(filter, scope, depth)?;
         self.seen.extreme |= matches!(name.as_str(), "min" | "max");
+        self.zero_choice |= matches!(name.as_str(), "min" | "max") && ex.t == T::Real;
 
         // the terms of `PARTITION BY` and `ORDER BY`, which the check for ties writes a second time
         let (inside, seen) = self.part(|this| {
@@ -1950,6 +1999,12 @@ impl Walk<'_> {
         scope: &Scope<'_>,
         depth: usize,
     ) -> R<Node> {
+        // SQLite sees a written number through brackets and `+`, and through no other `-`
+        let mut number = unbracketed(x);
+        while let Expr::Unary(UnaryOperator::Positive, inner) = number {
+            number = unbracketed(inner);
+        }
+        let written = matches!(number, Expr::Literal(Literal::Numeric(_)));
         let x = self.expr(x, scope, depth)?;
         let sign = match op {
             UnaryOperator::Not => "NOT",
@@ -1957,10 +2012,19 @@ impl Walk<'_> {
             UnaryOperator::Positive => "+",
             UnaryOperator::BitwiseNot => return Err("the operator `~`".into()),
         };
-        Ok(Node {
-            ex: rules::unary(op, x.ex)?,
-            sql: format!("({sign} {})", x.sql),
-        })
+        let ex = rules::unary(op, x.ex)?;
+        // a written zero is negated as it stands, by both engines
+        self.makes_negative_zero |= op == UnaryOperator::Negative
+            && ex.t == T::Real
+            && matches!(number, Expr::Literal(Literal::Numeric(n)) if n.parse() == Ok(0.0_f64));
+        // SQLite negates what is not a written number as `0 - x`, which is `0.0` for a zero of either sign,
+        // where DuckDB flips the sign (#1407)
+        let sql = if op == UnaryOperator::Negative && ex.t == T::Real && !written {
+            format!("(0 - {})", x.sql)
+        } else {
+            format!("({sign} {})", x.sql)
+        };
+        Ok(Node { ex, sql })
     }
 
     fn between(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
@@ -2114,6 +2178,7 @@ impl Walk<'_> {
             };
         }
         let f = rules::aggregate_name(name.0)?;
+        self.averages += usize::from(f == "avg");
         self.seen.aggregate = true;
         self.seen.extreme |= matches!(f, "min" | "max");
         let args = args.unwrap_or_default();
@@ -2164,6 +2229,7 @@ impl Walk<'_> {
         }
         let distinct = *distinctness == Some(Distinctness::Distinct);
         let ex = rules::aggregate(f, &types, distinct)?;
+        self.zero_choice |= matches!(f, "min" | "max") && ex.t == T::Real;
         let call = match (f, types.first().map(|a| a.t)) {
             ("sum", Some(T::Integer)) => {
                 self.seen.int_sum = true;
@@ -2464,6 +2530,7 @@ impl Walk<'_> {
         };
         let x = self.expr(x, scope, depth)?;
         let ex = rules::round(x.ex, digits.is_some())?;
+        self.makes_negative_zero = true;
         Ok(Node {
             ex,
             sql: format!("humemdb_round({}, {})", x.sql, digits.unwrap_or_default()),
@@ -2504,6 +2571,8 @@ impl Walk<'_> {
     ) -> R<Node> {
         let arithmetic = matches!(op, Operator::Add | Operator::Subtract | Operator::Multiply);
         let ex = rules::binary(op, operand(l, a.ex), operand(r, b.ex))?;
+        self.makes_negative_zero |=
+            matches!(op, Operator::Multiply | Operator::Divide) && ex.t == T::Real;
         // a divisor that DuckDB may know to be zero makes the quotient a NULL that it folds, as it does `NULL`
         if op == Operator::Divide && !never_folds_as_divisor(r) {
             self.seen.folds = true;

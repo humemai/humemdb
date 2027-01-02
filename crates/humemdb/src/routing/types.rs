@@ -11,6 +11,19 @@ pub enum T {
     Unknown,
 }
 
+/// Whether some value of a read's answer may be one of several equal REALs, which the engines need not pick alike
+/// (a `min`, a grouping, a duplicate removal, a sort), and where a `-0.0` among them can come from. SQLite answers a
+/// read whose answer from the copy holds a zero REAL when one can be there (#1407).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroChoice {
+    /// No such choice is made.
+    None,
+    /// The read computes no `-0.0`: one comes only from the rows of the copy.
+    OfTheData,
+    /// The read may compute one.
+    OfAny,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ex {
     pub t: T,

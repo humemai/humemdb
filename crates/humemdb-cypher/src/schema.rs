@@ -364,7 +364,7 @@ pub(crate) fn compile(
         }
         SchemaKind::DropIndex { if_exists } => drop(s, mapping, false, if_exists),
         SchemaKind::DropConstraint { if_exists } => drop(s, mapping, true, if_exists),
-        SchemaKind::FullText | SchemaKind::Vector => search(query, s, mapping, None)?,
+        SchemaKind::FullText | SchemaKind::Vector => search(query, s, mapping)?,
         SchemaKind::Index | SchemaKind::Unique => range(query, s, mapping)?,
     };
     Ok(Program::new(
@@ -599,53 +599,10 @@ fn indexed<'a>(
     Ok(n)
 }
 
-/// The program that makes the full-text index of the record `r` again, on the table and columns
-/// that `r` names and with its tokenizer, which a command can ask for only if it is one of today's.
-/// `mapping` may give the table another label than the one the index was made under.
-pub fn remake_fulltext(mapping: &Mapping, r: &Recorded) -> Result<Program, Error> {
-    let node = mapping
-        .nodes
-        .iter()
-        .find(|n| n.table.eq_ignore_ascii_case(&r.table));
-    let label = node
-        .and_then(|n| {
-            let kept = n.labels.iter().find(|l| **l == r.entity);
-            kept.or_else(|| n.labels.first())
-        })
-        .map_or(r.table.as_str(), String::as_str);
-    let properties: Vec<String> = crate::mapping::parse_json_strings(&r.columns)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|column| {
-            node.and_then(|n| n.properties.iter().find(|p| p.column == column))
-                .map_or(column, |p| p.name.clone())
-        })
-        .collect();
-    let query = crate::mapping::fulltext_statement(r, label, &properties);
-    let crate::syntax::ast::Statement::Schema(s) = crate::syntax::parse_statement(&query)? else {
-        unreachable!("CREATE FULLTEXT INDEX is a schema command");
-    };
-    let steps = search(&query, &s, mapping, r.tokenizer.as_deref())?;
-    Ok(Program::new(
-        steps,
-        Vec::new(),
-        Vec::new(),
-        Access::Schema,
-        Vec::new(),
-    ))
-}
-
 /// `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX`: the FTS5 table, filled once, and the three
 /// triggers that keep it in sync with the mapped table, or the index of `humemdb-vector`, and the
 /// record of all of them.
-/// `kept` is the tokenizer of a full-text index that is made again, in place of the one the command
-/// asks for.
-fn search(
-    query: &str,
-    s: &Schema,
-    mapping: &Mapping,
-    kept: Option<&str>,
-) -> Result<Vec<Step>, Error> {
+fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error> {
     let fulltext = s.kind == SchemaKind::FullText;
     let (SchemaTarget::Label(label) | SchemaTarget::RelationshipType(label)) = &s.target;
     if fulltext && matches!(s.target, SchemaTarget::RelationshipType(_)) {
@@ -752,7 +709,6 @@ fn search(
         .iter()
         .find(|p| p.column == n.key[0])
         .is_none_or(|p| matches!(p.value_type, ValueType::Integer));
-    let tokenizer = kept.unwrap_or(tokenizer);
     // a vector index reads the row itself by its id, so the key must be that id
     let direct = if fulltext {
         integer

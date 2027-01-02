@@ -4356,7 +4356,16 @@ impl Connection {
             match change {
                 TableChange::Drop { table, .. } => {
                     for name in names {
-                        self.drop_search_index(sh, name)?;
+                        let quoted = format!("`{}`", name.replace('`', "``"));
+                        self.internally(|| {
+                            self.cypher(
+                                sh,
+                                &format!("DROP INDEX {quoted} IF EXISTS"),
+                                &[],
+                                false,
+                                None,
+                            )
+                        })?;
                     }
                     // the graph schema drops a table that it declared, and its record with it
                     if self.is_declared(table)? {
@@ -4375,20 +4384,18 @@ impl Connection {
                 }
                 TableChange::RenameColumn { table, from, to } => {
                     let indexes = catalog::search_record(&self.conn)?;
-                    let again = humemdb_cypher::graph_schema::fulltext_indexes_of_column(
-                        &indexes, table, from, to,
-                    );
-                    // SQLite reads the views again as it renames, and one may read an FTS5 table:
-                    // the indexes are dropped after it
+                    if let Some(name) = humemdb_cypher::graph_schema::fulltext_index_of_column(
+                        &indexes, table, from,
+                    ) {
+                        return Err(Error::Misuse(crate::Message::with_fix(
+                            format!("the column {from} is covered by {name}: "),
+                            format!(
+                                "run DROP INDEX `{}` first, and create it again after the rename",
+                                name.replace('`', "``")
+                            ),
+                        )));
+                    }
                     self.execute(sql, &[])?;
-                    // what makes an index again names the table without `main.`
-                    if let Some(r) = again.first() {
-                        let under = format!("RENAME COLUMN under the index {}", r.name);
-                        self.refuse_hidden(table, &under)?;
-                    }
-                    for r in &again {
-                        self.drop_search_index(sh, &r.name)?;
-                    }
                     self.each_vector_index(names, |index| {
                         humemdb_vector::column_renamed(&self.conn, index, from, to)
                     })?;
@@ -4403,21 +4410,6 @@ impl Connection {
                             .map(|_| ())
                             .map_err(Error::from)
                     })?;
-                    for r in &again {
-                        let mapping = self.current_mapping(sh)?;
-                        let program = humemdb_cypher::remake_fulltext(&mapping, r)?;
-                        self.internally(|| self.run(&program, &[]))?;
-                    }
-                    // A view may read a column that the FTS5 table no longer has, which SQLite
-                    // did not see as it renamed. It reads every view again at any rename of a
-                    // column, here of a table made for that, and refuses with the view's name.
-                    if !again.is_empty() {
-                        bracket(
-                            "CREATE TABLE main.humemdb_view_check(x); \
-                             ALTER TABLE main.humemdb_view_check RENAME COLUMN x TO y; \
-                             DROP TABLE main.humemdb_view_check",
-                        )?;
-                    }
                 }
             }
             Ok(())
@@ -4432,25 +4424,6 @@ impl Connection {
         let ended = bracket(end);
         out?;
         ended
-    }
-
-    /// Refuse `statement`, which makes an index of `table`, where a temp table or view of the name
-    /// would take the place of the table in what fills the index and feeds it (#583, #1380).
-    fn refuse_hidden(&self, table: &str, statement: &str) -> Result<()> {
-        if !self.shadowed_by_temp(table)? {
-            return Ok(());
-        }
-        Err(Error::Misuse(crate::Message::with_fix(
-            format!("{statement}: a temp table or view named {table} hides the table to index: "),
-            "drop it, or rename it, and run the statement again",
-        )))
-    }
-
-    /// `DROP INDEX` of the search index `name`, if it is there.
-    fn drop_search_index(&self, sh: &Shared, name: &str) -> Result<()> {
-        let text = format!("DROP INDEX `{}` IF EXISTS", name.replace('`', "``"));
-        self.internally(|| self.cypher(sh, &text, &[], false, None))?;
-        Ok(())
     }
 
     /// Call `f` with each vector index of `names` by its name in `humemdb-vector`. A full-text index
@@ -4518,7 +4491,16 @@ impl Connection {
         let mut c = parsed.map_err(Error::Misuse)?;
         // the backfill and the triggers name the table unqualified, which a temp table of the name
         // would take: the index is of `main`'s table, so the statement is refused (#583)
-        self.refuse_hidden(&c.table, &format!("CREATE VECTOR INDEX {}", c.name))?;
+        if self.shadowed_by_temp(&c.table)? {
+            return Err(Error::Misuse(crate::Message::with_fix(
+                format!(
+                    "CREATE VECTOR INDEX {}: a temp table or view named {} hides the table to index: \
+                 ",
+                    c.name, c.table
+                ),
+                "drop it, or rename it, and run the statement again",
+            )));
+        }
         let mapping = self.current_mapping(sh)?;
         // triggers have a namespace of their own, so only tables, views and indexes take a name
         let generated = c.generated_name;

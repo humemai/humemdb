@@ -1757,17 +1757,16 @@ pub fn rename_search_indexes(mapping: &Mapping, old: &str, to: &str) -> Program 
     program(steps)
 }
 
-/// The records of the full-text indexes of `table`, a table of SQL, that a rename of its column
-/// `from` to `to` makes again, with the columns that they have after it: an FTS5 table names the
-/// columns it indexes, and the key it reads them by, and SQLite leaves those names alone. A broken
-/// index is not among them.
-pub fn fulltext_indexes_of_column(
-    mapping: &Mapping,
+/// The full-text index of `table`, a table of SQL, that names `column`, if one does: as a column
+/// that it indexes, or as the key that its FTS5 table reads the rows by. SQLite renames neither
+/// name in the FTS5 table. A broken index is not one: it is refused when used as it is.
+pub fn fulltext_index_of_column<'a>(
+    mapping: &'a Mapping,
     table: &str,
-    from: &str,
-    to: &str,
-) -> Vec<Recorded> {
-    let key = format!("content_rowid={}", lit(from));
+    column: &str,
+) -> Option<&'a str> {
+    // SQLite names compare without regard to case
+    let key = format!("content_rowid={}", lit(column)).to_ascii_lowercase();
     mapping
         .record
         .iter()
@@ -1778,21 +1777,12 @@ pub fn fulltext_indexes_of_column(
                 && !r.object.starts_with(crate::schema::KEY_PREFIX)
                 && !mapping.broken.contains_key(&r.name)
         })
-        .filter_map(|r| {
-            let mut columns = parse_json_strings(&r.columns)?;
-            // SQLite names compare without regard to case
-            let mut named =
-                content_option(&r.sql.to_ascii_lowercase(), &key.to_ascii_lowercase()).is_some();
-            for c in columns.iter_mut().filter(|c| eq(c, from)) {
-                *c = to.to_owned();
-                named = true;
-            }
-            named.then(|| Recorded {
-                columns: crate::mapping::json_strings(&columns),
-                ..r.clone()
-            })
+        .find(|r| {
+            content_option(&r.sql.to_ascii_lowercase(), &key).is_some()
+                || parse_json_strings(&r.columns)
+                    .is_some_and(|columns| columns.iter().any(|c| eq(c, column)))
         })
-        .collect()
+        .map(|r| r.name.as_str())
 }
 
 fn names_table(m: &Mapping, table: &str) -> bool {

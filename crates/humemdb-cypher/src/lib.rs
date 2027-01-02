@@ -37,7 +37,7 @@ pub use message::Message;
 
 pub use humemdb_vector_form::{GraphSettings, VectorType};
 pub use render::Dialect;
-pub use schema::{remake_fulltext, vector_index_name};
+pub use schema::vector_index_name;
 
 /// The crate name, so that the workspace has something to build and test.
 pub const NAME: &str = "humemdb-cypher";

@@ -352,7 +352,7 @@ fn a_search_after_a_rename_outside_never_panics() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A rename of the table or column of a full-text index `a-b` leaves a vector index of another table alone,
+/// A rename of the table of a full-text index `a-b` leaves a vector index of another table alone,
 /// whose name is how `humemdb-vector` would write the first.
 #[test]
 fn a_rename_leaves_the_vector_index_of_another_table_alone() {
@@ -372,8 +372,6 @@ fn a_rename_leaves_the_vector_index_of_another_table_alone() {
         &[],
     )
     .unwrap();
-    db.execute("ALTER TABLE w RENAME COLUMN e TO body", &[])
-        .unwrap();
     db.execute("ALTER TABLE w RENAME TO w2", &[]).unwrap();
     db.execute("INSERT INTO z VALUES (2, vector_from_json('[0, 1]'))", &[])
         .unwrap();
@@ -549,118 +547,14 @@ fn a_table_with_a_broken_index_is_still_renamed() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A rename of a column of a table of SQL, the text or the key, is followed by the full-text index
-/// (#1380), with the analyzer it was made with.
+/// A column that a full-text index covers, its text or the integer key it reads the rows by, is not
+/// renamed while the index is there (#1380): SQLite would leave the old name in the FTS5 table.
+/// The same under a temp table or view of the name.
 #[test]
-fn rename_of_a_column_is_followed_by_the_fulltext_index() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE `my notes`(id INTEGER PRIMARY KEY, body TEXT); \
-         INSERT INTO `my notes` VALUES (1, 'kiwi fruit')",
-    )
-    .unwrap();
-    db.cypher(
-        "CREATE FULLTEXT INDEX zf IF NOT EXISTS FOR (n:`my notes`) ON EACH [n.body] \
-         OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}",
-        &[],
-    )
-    .unwrap();
-    let read = |column: &str| {
-        db.query(&format!("SELECT {column} FROM humemdb_fts_zf"), &[])
-            .unwrap()
-            .to_values()
-    };
-    let search = |key: &str| {
-        db.cypher(
-            &format!("CALL db.index.fulltext.queryNodes('zf', 'iwi') YIELD node RETURN node.{key}"),
-            &[],
-        )
-        .unwrap()
-        .to_values()
-    };
-    db.execute(
-        "ALTER TABLE `my notes` RENAME COLUMN body TO `the text`",
-        &[],
-    )
-    .unwrap();
-    assert_eq!(read("`the text`"), [[Value::Text("kiwi fruit".into())]]);
-    // a trigram index finds the middle of a word
-    assert_eq!(search("id"), [[Value::Integer(1)]]);
-    db.execute("ALTER TABLE `my notes` RENAME COLUMN id TO nid", &[])
-        .unwrap();
-    assert_eq!(read("`the text`"), [[Value::Text("kiwi fruit".into())]]);
-    assert_eq!(search("nid"), [[Value::Integer(1)]]);
-    db.execute("ALTER TABLE `my notes` RENAME TO memo", &[])
-        .unwrap();
-    db.execute("INSERT INTO memo VALUES (2, 'kiwi')", &[])
-        .unwrap();
-    assert_eq!(read("`the text`").len(), 2);
-    assert_eq!(search("nid").len(), 2);
-}
-
-/// With a key of text the FTS5 table holds a copy of the text, and its column is renamed all the
-/// same. A view that reads the FTS5 table does not stop the rename.
-#[test]
-fn a_column_rename_is_followed_with_a_text_key_and_under_a_view() {
-    for key in ["TEXT", "INTEGER"] {
-        let db = Database::open_in_memory().unwrap();
-        db.execute_batch(&format!(
-            "CREATE TABLE z(id {key} PRIMARY KEY, b TEXT); INSERT INTO z VALUES (1, 'kiwi')"
-        ))
-        .unwrap();
-        db.cypher(FULLTEXT, &[]).unwrap();
-        db.execute("CREATE VIEW v AS SELECT rowid FROM humemdb_fts_zf", &[])
-            .unwrap();
-        db.execute("ALTER TABLE z RENAME COLUMN b TO title", &[])
-            .unwrap();
-        let rows = db
-            .cypher(SEARCH, &[("q", Value::Text("title:kiwi".into()))])
-            .unwrap();
-        assert_eq!(rows.to_values().len(), 1, "{key}");
-        assert_eq!(
-            db.query("SELECT count(*) FROM v", &[]).unwrap().to_values(),
-            [[Value::Integer(1)]]
-        );
-    }
-}
-
-/// An index with a tokenizer that no command asks for today keeps it when it is made again.
-#[test]
-fn a_column_rename_keeps_the_tokenizer_of_the_index() {
-    let (db, path, dir) = file("old-tokenizer");
-    db.execute_batch(
-        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT); INSERT INTO z VALUES (1, 'running')",
-    )
-    .unwrap();
-    db.cypher(FULLTEXT, &[]).unwrap();
-    drop(db);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("UPDATE humemdb_objects SET tokenizer = 'unicode61' WHERE name = 'zf'")
-        .unwrap();
-    let db = Database::open(&path).unwrap();
-    db.execute("ALTER TABLE z RENAME COLUMN b TO c", &[])
-        .unwrap();
-    // without the porter stemmer, `run` is not `running`
-    assert!(ids(&db, "run").unwrap().is_empty());
-    assert_eq!(ids(&db, "running").unwrap(), [1]);
-    let sql = db
-        .query(
-            "SELECT sql FROM sqlite_schema WHERE name = 'humemdb_fts_zf'",
-            &[],
-        )
-        .unwrap();
-    assert!(format!("{:?}", sql.to_values()).contains("tokenize='unicode61'"));
-    drop(db);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// A full-text index is not made again while a temp table or view hides its table, which it would
-/// be filled and fed from (#1380). What renames no indexed text or key goes through.
-#[test]
-fn a_column_rename_is_refused_while_a_temp_object_hides_the_table() {
+fn a_column_of_a_fulltext_index_is_not_renamed() {
     let hiding = [
-        "CREATE TEMP TABLE z(id, b, title); INSERT INTO temp.z VALUES (1, 'fig', 'fig')",
+        "",
+        "CREATE TEMP TABLE z(id, b, title)",
         "CREATE TEMP VIEW z AS SELECT 1 AS x",
     ];
     for (key, temp) in ["INTEGER", "TEXT"]
@@ -669,130 +563,56 @@ fn a_column_rename_is_refused_while_a_temp_object_hides_the_table() {
     {
         let db = Database::open_in_memory().unwrap();
         db.execute_batch(&format!(
-            "CREATE TABLE z(id {key} PRIMARY KEY, b TEXT, e BLOB); \
-             INSERT INTO z VALUES (1, 'kiwi', vector_from_json('[1,0]'))"
+            "CREATE TABLE z(id {key} PRIMARY KEY, b TEXT, e BLOB, other TEXT); \
+             INSERT INTO z VALUES (1, 'kiwi', vector_from_json('[1,0]'), 'x')"
         ))
         .unwrap();
         db.cypher(FULLTEXT, &[]).unwrap();
         db.execute(VECTOR, &[]).unwrap();
         db.execute_batch(temp).unwrap();
         let before = objects(&db);
-        let e = db
-            .execute("ALTER TABLE main.z RENAME COLUMN b TO title", &[])
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("named z hides the table to index"),
-            "{key} {temp}: {e}"
-        );
+        let refused = |column: &str| {
+            let e = db
+                .execute(
+                    &format!("ALTER TABLE main.z RENAME COLUMN {column} TO title"),
+                    &[],
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("run DROP INDEX `zf` first"), "{key} {temp}: {e}");
+        };
+        refused("B");
+        // a key of text is not named by the FTS5 table
+        if key == "INTEGER" {
+            refused("id");
+        } else {
+            db.execute("ALTER TABLE main.z RENAME COLUMN id TO nid", &[])
+                .unwrap();
+        }
         assert_eq!(objects(&db), before);
-        // the vector index follows its column, and both follow the table
-        db.execute("ALTER TABLE main.z RENAME COLUMN e TO v", &[])
-            .unwrap();
-        db.execute("ALTER TABLE main.z RENAME TO y", &[]).unwrap();
+        // another column, the vector column, and the table are renamed
+        for change in [
+            "RENAME COLUMN other TO another",
+            "RENAME COLUMN e TO v",
+            "RENAME TO y",
+        ] {
+            db.execute(&format!("ALTER TABLE main.z {change}"), &[])
+                .unwrap();
+        }
+        let found = |q: &str| {
+            db.cypher(SEARCH, &[("q", Value::Text(q.into()))])
+                .unwrap()
+                .to_values()
+                .len()
+        };
         db.execute(
-            if temp.contains("VIEW") {
-                "DROP VIEW temp.z"
-            } else {
-                "DROP TABLE temp.z"
-            },
+            "INSERT INTO y VALUES (2, 'plum', vector_from_json('[0,1]'), 'x')",
             &[],
         )
         .unwrap();
-        db.execute("ALTER TABLE y RENAME COLUMN b TO title", &[])
+        assert_eq!((found("kiwi"), found("plum")), (1, 1), "{key} {temp}");
+        db.cypher("DROP INDEX zf", &[]).unwrap();
+        db.execute("ALTER TABLE main.y RENAME COLUMN b TO title", &[])
             .unwrap();
-        let rows = db
-            .cypher(SEARCH, &[("q", Value::Text("title:kiwi".into()))])
-            .unwrap();
-        assert_eq!(rows.to_values().len(), 1, "{key} {temp}");
-        db.execute(
-            "INSERT INTO y VALUES (2, 'plum', vector_from_json('[0,1]'))",
-            &[],
-        )
-        .unwrap();
-        let rows = db
-            .cypher(SEARCH, &[("q", Value::Text("plum".into()))])
-            .unwrap();
-        assert_eq!(rows.to_values().len(), 1, "{key} {temp}");
     }
-}
-
-/// An index is made again on the table it is recorded for, whatever the label it was made under
-/// names now (#1380).
-#[test]
-fn a_column_rename_keeps_the_index_on_its_table_whatever_its_label_was() {
-    let (db, path, dir) = file("old-label");
-    db.execute_batch(
-        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT); INSERT INTO z VALUES (1, 'kiwi'); \
-         CREATE TABLE note(id INTEGER PRIMARY KEY, c TEXT); INSERT INTO note VALUES (7, 'fig')",
-    )
-    .unwrap();
-    db.cypher(FULLTEXT, &[]).unwrap();
-    drop(db);
-    // as after a mapping that was given at open, with a label of its own for z
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("UPDATE humemdb_objects SET entity = 'note' WHERE name = 'zf'")
-        .unwrap();
-    let db = Database::open(&path).unwrap();
-    db.execute("ALTER TABLE z RENAME COLUMN b TO c", &[])
-        .unwrap();
-    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
-    assert!(ids(&db, "fig").unwrap().is_empty());
-    let rows = db
-        .query("SELECT DISTINCT tbl, entity FROM humemdb_objects", &[])
-        .unwrap();
-    assert_eq!(
-        rows.to_values(),
-        [[Value::Text("z".into()), Value::Text("z".into())]]
-    );
-    drop(db);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// A view that reads a column of the FTS5 table would be left broken by the new column name, and
-/// SQLite would then refuse every later rename: the rename is refused, naming the view (#1380).
-#[test]
-fn a_column_rename_that_would_break_a_view_of_the_fts_table_is_refused() {
-    let db = Database::open_in_memory().unwrap();
-    make(&db);
-    db.execute("CREATE VIEW reads_b AS SELECT b FROM humemdb_fts_zf", &[])
-        .unwrap();
-    let before = objects(&db);
-    let e = db
-        .execute("ALTER TABLE z RENAME COLUMN b TO title", &[])
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("reads_b"), "{e}");
-    assert_eq!(objects(&db), before);
-    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
-    assert_eq!(
-        db.query("SELECT count(*) FROM reads_b", &[])
-            .unwrap()
-            .to_values(),
-        [[Value::Integer(2)]]
-    );
-    db.execute("DROP VIEW reads_b", &[]).unwrap();
-    db.execute("ALTER TABLE z RENAME COLUMN b TO title", &[])
-        .unwrap();
-    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
-}
-
-/// The key that an FTS5 table reads by is its option, not the same text in the name of a column.
-#[test]
-fn a_column_named_as_the_key_option_does_not_make_the_index_again() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE z(id INTEGER PRIMARY KEY, `content_rowid='tag'` TEXT, tag TEXT)",
-    )
-    .unwrap();
-    db.cypher(
-        "CREATE FULLTEXT INDEX zf IF NOT EXISTS FOR (n:z) ON EACH [n.`content_rowid='tag'`]",
-        &[],
-    )
-    .unwrap();
-    // an index that is made again would be refused here
-    db.execute_batch("CREATE TEMP TABLE z(x)").unwrap();
-    db.execute("ALTER TABLE main.z RENAME COLUMN tag TO label", &[])
-        .unwrap();
 }

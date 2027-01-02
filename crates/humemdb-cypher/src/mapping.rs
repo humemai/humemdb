@@ -412,33 +412,6 @@ pub struct Packed {
     pub vector_type: VectorType,
 }
 
-/// The Cypher statement that makes the full-text index of the record `r` on `label` and `columns`.
-pub(crate) fn fulltext_statement(r: &Recorded, label: &str, columns: &[String]) -> String {
-    // quoted where Cypher needs it
-    let name = |n: &str| {
-        let plain = !n.starts_with(|c: char| c.is_ascii_digit())
-            && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if plain {
-            n.to_owned()
-        } else {
-            format!("`{}`", n.replace('`', "``"))
-        }
-    };
-    let each: Vec<String> = columns.iter().map(|c| format!("n.{}", name(c))).collect();
-    // the one analyzer that is not the default one
-    let options = if r.tokenizer.as_deref() == Some("trigram") {
-        " OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}"
-    } else {
-        ""
-    };
-    format!(
-        "CREATE FULLTEXT INDEX `{}` IF NOT EXISTS FOR (n:{}) ON EACH [{}]{options}",
-        r.name.replace('`', "``"),
-        name(label),
-        each.join(", ")
-    )
-}
-
 /// A JSON array of strings, as the record keeps columns.
 pub(crate) fn json_strings(items: &[String]) -> String {
     let mut out = String::from("[");
@@ -1452,7 +1425,11 @@ impl Mapping {
                 .find(|n| n.table.eq_ignore_ascii_case(&r.table))
                 .and_then(|n| n.labels.first().cloned())
                 .unwrap_or_else(|| r.table.clone());
-            fulltext_statement(r, &label, &columns)
+            let each: Vec<String> = columns.iter().map(|c| format!("n.{c}")).collect();
+            format!(
+                "CREATE FULLTEXT INDEX {quoted} FOR (n:{label}) ON EACH [{}]",
+                each.join(", ")
+            )
         };
         format!("run DROP INDEX {quoted}, then {make}")
     }

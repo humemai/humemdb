@@ -361,3 +361,63 @@ fn a_call_on_its_own_and_one_that_yields_no_node() {
     let q = "MATCH (:person) MATCH (:post) CALL page_rank('link') YIELD rank RETURN rank LIMIT 1";
     assert_eq!(values(&db, q).len(), 1);
 }
+
+#[test]
+fn the_relationships_that_plain_sql_tables_give_are_followed() {
+    let db = Database::open_in_memory().unwrap();
+    // `boss_id` is a foreign key of one column, `friendship` a join table with an `id` and a
+    // unique pair, and `team_id` one type from two node tables
+    db.execute_batch(
+        "CREATE TABLE team(id INTEGER PRIMARY KEY);
+         CREATE TABLE person(
+             id INTEGER PRIMARY KEY, boss_id INTEGER REFERENCES person(id),
+             team_id INTEGER REFERENCES team(id));
+         CREATE TABLE robot(id INTEGER PRIMARY KEY, team_id INTEGER REFERENCES team(id));
+         CREATE TABLE friendship(
+             id INTEGER PRIMARY KEY,
+             a INTEGER NOT NULL REFERENCES person(id), b INTEGER NOT NULL REFERENCES person(id),
+             UNIQUE (a, b));
+         INSERT INTO team VALUES (1), (2);
+         INSERT INTO person VALUES (1, NULL, 1), (2, 1, NULL), (3, NULL, 2), (4, NULL, NULL);
+         INSERT INTO robot VALUES (7, 2), (8, NULL);
+         INSERT INTO friendship(a, b) VALUES (3, 4);",
+    )
+    .unwrap();
+    for (types, want) in [
+        ("boss_id", vec![vec![1, 2], vec![3], vec![4]]),
+        ("friendship", vec![vec![1], vec![2], vec![3, 4]]),
+        ("boss_id|friendship", vec![vec![1, 2], vec![3, 4]]),
+        // person 1 and team 1; person 3, robot 7, and team 2; the ids of the tables overlap
+        (
+            "team_id",
+            vec![vec![1, 1], vec![2], vec![2, 3, 7], vec![4], vec![8]],
+        ),
+    ] {
+        let q = format!(
+            "CALL weakly_connected_components('{types}') YIELD node, group_id \
+             RETURN group_id, node.id"
+        );
+        let mut groups = std::collections::BTreeMap::<i64, Vec<i64>>::new();
+        for r in values(&db, &q) {
+            let [Value::Integer(group), Value::Integer(id)] = r[..] else {
+                panic!("{r:?}");
+            };
+            groups.entry(group).or_default().push(id);
+        }
+        let mut found: Vec<Vec<i64>> = groups.into_values().collect();
+        let mut want = want;
+        for g in found.iter_mut().chain(want.iter_mut()) {
+            g.sort_unstable();
+        }
+        found.sort();
+        want.sort();
+        assert_eq!(found, want, "{types}");
+        // the score flows along the same relationships: the end of one gets more than its start
+        let q = format!("CALL page_rank('{types}') YIELD rank RETURN max(rank), min(rank)");
+        let rows = values(&db, &q);
+        assert!(
+            matches!(rows[0][..], [Value::Real(a), Value::Real(b)] if a > b),
+            "{types}: {rows:?}"
+        );
+    }
+}

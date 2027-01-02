@@ -514,7 +514,7 @@ The relationships are those that `shortestPath()` can follow: the whole key of b
 
 ## PageRank and connected components
 
-`CALL page_rank(types) YIELD node, rank` scores each node by the relationships that point to it, and `CALL weakly_connected_components(types) YIELD node, group_id` numbers the groups of nodes that relationships connect. The names and the columns are LadybugDB's. Where LadybugDB takes the name of a projected graph, HumemDB takes the relationship types, and reads the tables each time, so there is nothing to project and nothing stored.
+From 0.14.0. `CALL page_rank(types) YIELD node, rank` scores each node by the relationships that point to it, and `CALL weakly_connected_components(types) YIELD node, group_id` numbers the groups of nodes that relationships connect. The names and the columns are LadybugDB's. Where LadybugDB takes the name of a projected graph, HumemDB takes the relationship types, and reads the tables each time, so there is nothing to project and nothing stored.
 
 ```python
 notes = humemdb.connect(":memory:")

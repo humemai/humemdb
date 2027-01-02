@@ -12,8 +12,9 @@ page. A `text` block holds the exact standard output of the block just before it
 fails when they differ; it reports every page that failed, with what the code printed. Rust blocks run as doctests of the `humemdb` crate (`cargo test`), so a
 page that has one must be included in crates/humemdb/src/lib.rs. A `console`, `http`, `json`, or
 `toml` block is shown and not run: a server that stays up, a request to it, or a settings file of
-another program (the tests of crates/humemdb-server cover those). A fence in any other language, or
-without one, fails.
+another program (the tests of crates/humemdb-server cover those). A `pseudocode` block (a byte
+layout or a formula of a specification) is shown too. A fence in any other language, or without
+one, fails.
 """
 
 import contextlib
@@ -29,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 # docs/README.md and docs/components.md are not pages of the site (mkdocs.yml, exclude_docs)
 NOT_PAGES = {"README.md", "components.md"}
-SHOWN = {"console", "http", "json", "toml"}
+SHOWN = {"console", "http", "json", "pseudocode", "toml"}
 LANGUAGES = {"python", "bash", "rust", "text"} | SHOWN
 FENCE = re.compile(r"^(\s*)(```+|~~~+)\s*(.*?)\s*$")
 

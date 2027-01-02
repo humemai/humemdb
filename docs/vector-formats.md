@@ -66,7 +66,7 @@ Examples: `int8` of `[-128, 127]` is `80 7f 06`, `int8` of `[-1]` is `ff 00 07`,
 
 Each vector has a range of its own, from `low` to `high`, and a code of `w` bits for each number: `w` is 8, 4, or 2, and `top = 2^w - 1` is 255, 15, or 3.
 
-```text
+```pseudocode
 codes                          low (float32)  high (float32)  tail
 n, n / 2, or n / 4 bytes       4 bytes        4 bytes         1 or 2 bytes
 ```
@@ -88,7 +88,7 @@ The steps below say where a value is `float32` (a Java `float`) and where it is 
 
 The **number of a code** `c`, a `float32`:
 
-```text
+```pseudocode
 if c == top:  high
 else:         f32(low + c * ((high - low) / top))
 ```
@@ -97,7 +97,7 @@ else:         f32(low + c * ((high - low) / top))
 
 The **code of a number** `x` for the range from `low` to `high`:
 
-```text
+```pseudocode
 width = high - low
 if width > 0:  round((x - low) / width * top), clamped to 0..top
 else:          0
@@ -107,7 +107,7 @@ else:          0
 
 A range is close when its step is not well over the gap between `float32` numbers, so that several codes can stand for one number:
 
-```text
+```pseudocode
 far = max(|low|, |high|)                  (float32)
 gap = nextUp(far) - far                   (float32; infinite if far is the largest float32)
 close = (high - low) / top < 2 * gap      (float64)
@@ -139,7 +139,7 @@ These choose a range that may have less squared error than the whole one. The sq
 
 The search is least squares in turns: round each number to a code, then fit the range to the codes, and again. It runs on the numbers moved to `0..1`, all in `float64`:
 
-```text
+```pseudocode
 W = max - min
 u[i] = (x[i] - min) / W
 share = 0.02 for sq2, 0.01 for sq4
@@ -158,7 +158,7 @@ The search needs three things: `S`, the sum of the numbers; `q`; and a function 
 
 `sums(a, b)` is in `float32`, with `a`, `b`, and `top` converted first:
 
-```text
+```pseudocode
 size = (b - a) / top
 per  = size > 0 ? 1 / size : 0
 four arrays of 8 sums, all 0: E, C, Q, P
@@ -187,7 +187,7 @@ The numbers go into a histogram of `B` bins, where `B` is the smallest power of 
 
 `sums(a, b)` is in `float64`. Where `trunc` gives less than 0, take 0.
 
-```text
+```pseudocode
 size = (b - a) / top
 E = U;  C = Q = P = 0;  count = 0;  total = 0;  doubtful = 0
 for c = 0 .. top:
@@ -211,7 +211,7 @@ over = doubtful * size / B
 
 #### The rounds
 
-```text
+```pseudocode
 least = +infinity;  best = (0, 1);  whole = not set
 
 if sq2 and there is a narrow start:
@@ -240,7 +240,7 @@ for each (a, b) in starts:
 
 If `best` is exactly `(0, 1)`, the search has found nothing. Else:
 
-```text
+```pseudocode
 back(z)  = f32(clamp(min + z * W, -FLT_MAX, FLT_MAX)), and -0 becomes 0
 low      = back(best.a)
 high     = back(best.b)

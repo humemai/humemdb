@@ -279,10 +279,8 @@ impl VectorType {
         }
         // Where a step is not well over the gap between float32 numbers, several codes stand for one number, and only the one
         // that `encode` writes for it keeps its bytes.
-        let far = low.abs().max(high.abs());
-        let close = (f64::from(high) - f64::from(low)) / f64::from(top)
-            < 2.0 * f64::from(far.next_up() - far);
         let top = u32::from(top);
+        let close = close(low, high, top);
         let written = |code: u8| step(number_of(code.into(), low, high, top), low, high, top).0;
         // looked at in place: this runs before the size of a blob is checked
         !close || each().all(|code| written(code) == code)
@@ -372,36 +370,57 @@ impl VectorType {
         if let Some(x) = v.iter().find(|x| !x.is_finite()) {
             return Err(Unheld::Number(self, (*x).into()));
         }
-        // the whole range comes first: numbers that were read back are on its steps, and keep their bytes
-        let whole = self.scaled(v);
         let w = self.code_bits().expect("sq8, sq4, or sq2");
-        let error = |blob: &[u8]| squared_error(v, &self.dequantized(self.payload(blob)));
-        // a fitted range gains nothing in recall at 8 bits, and nothing is left to gain where the whole range loses nothing
-        let lost = if w < 8 { error(&whole) } else { 0.0 };
         let top = (1u32 << w) - 1;
-        let Some((low, high)) = (lost > 0.0).then(|| fitted(v, top)).flatten() else {
-            return Ok(whole);
+        let (min, max) = ends(v);
+        // A fitted range gains nothing in recall at 8 bits. Nothing is left to gain where the whole range loses nothing, as with
+        // numbers that were read back, which keep their bytes this way; other numbers fail this at one of the first of them.
+        if w == 8 || v.iter().all(|x| step(*x, min, max, top).1 == *x) {
+            return Ok(self.scaled(v));
+        }
+        let Some(Fitted { low, high, clear }) = fitted(v, min, max, top) else {
+            return Ok(self.scaled(v));
         };
-        // The numbers that the fitted codes stand for, stored over their own whole range: the same codes and range where the
-        // codes reach both ends, and in any case a blob that reading back and writing leaves as it is.
-        let near: Vec<f32> = v.iter().map(|x| step(*x, low, high, top).1).collect();
-        let near = self.scaled(&near);
-        Ok(if error(&near) < lost { near } else { whole })
+        let codes: Vec<u8> = v.iter().map(|x| step(*x, low, high, top).0).collect();
+        // Codes that reach both ends of a range that is not close are what reading back and writing gives again. They are taken
+        // without a look at their error where the search leaves no doubt: more than 64 numbers (a histogram says little of
+        // fewer), a clear gain, and steps so wide that rounding the numbers of the codes to float32 changes little, which is
+        // 64 gaps between float32 numbers or more (`close` of 32 times as many steps).
+        let wide = !close(low, high, 32 * top);
+        if v.len() > 64 && clear && wide && codes.contains(&0) && codes.contains(&(top as u8)) {
+            return Ok(self.ranged(&codes, low, high));
+        }
+        // Else the numbers that the codes stand for, over their own whole range, where that loses less than the whole range of `v`.
+        let stands = |code: &u8| number_of((*code).into(), low, high, top);
+        let near = self.scaled(&codes.iter().map(stands).collect::<Vec<f32>>());
+        let whole = self.scaled(v);
+        let error = |blob: &[u8]| squared_error(v, &self.dequantized(self.payload(blob)));
+        Ok(if error(&near) < error(&whole) {
+            near
+        } else {
+            whole
+        })
     }
 
     /// The blob of these finite numbers, with codes over the range from the smallest to the largest.
     fn scaled(self, v: &[f32]) -> Vec<u8> {
         let w = self.code_bits().expect("sq8, sq4, or sq2");
         let top = (1u32 << w) - 1;
-        // adding 0 makes -0 a 0, which is what a code of 0 reads back as
-        let low = v.iter().copied().reduce(f32::min).unwrap_or_default() + 0.0;
-        let high = v.iter().copied().reduce(f32::max).unwrap_or_default() + 0.0;
-        let byte = |numbers: &[f32]| {
-            // 8 bits fill the byte at once
-            let push = |b: u8, x: &f32| b.checked_shl(w).unwrap_or(0) | step(*x, low, high, top).0;
-            numbers.iter().fold(0u8, push)
+        let (low, high) = ends(v);
+        let codes: Vec<u8> = v.iter().map(|x| step(*x, low, high, top).0).collect();
+        self.ranged(&codes, low, high)
+    }
+
+    /// The blob of these codes, one in each byte of `codes`, over the range from `low` to `high`.
+    fn ranged(self, codes: &[u8], low: f32, high: f32) -> Vec<u8> {
+        let w = self.code_bits().expect("sq8, sq4, or sq2");
+        // 8 bits fill the byte at once
+        let byte = |codes: &[u8]| {
+            let push = |b: u8, code: &u8| b.checked_shl(w).unwrap_or(0) | code;
+            codes.iter().fold(0u8, push)
         };
-        let mut out: Vec<u8> = v.chunks(self.per_byte()).map(byte).collect();
+        let mut out = Vec::with_capacity(self.bytes(codes.len()));
+        out.extend(codes.chunks(self.per_byte()).map(byte));
         out.extend(low.to_le_bytes());
         out.extend(high.to_le_bytes());
         self.packed(out)
@@ -537,83 +556,122 @@ fn squared_error(a: &[f32], b: &[f32]) -> f64 {
     a.iter().zip(b).map(square).sum()
 }
 
-/// A range for `v` whose codes up to `top` may have less squared error than those of its whole range: from the whole range
-/// and from a narrower one, round each number to a code, then fit the range to the codes by least squares, and again. `None`
-/// where all numbers are one.
-fn fitted(v: &[f32], top: u32) -> Option<(f32, f32)> {
-    let min = f64::from(v.iter().copied().reduce(f32::min)?);
-    let width = f64::from(v.iter().copied().reduce(f32::max)?) - min;
-    if width == 0.0 {
-        return None;
+/// Whether a step of the range is not well over the gap between float32 numbers, so that several codes can stand for one number.
+fn close(low: f32, high: f32, top: u32) -> bool {
+    let far = low.abs().max(high.abs());
+    (f64::from(high) - f64::from(low)) / f64::from(top) < 2.0 * f64::from(far.next_up() - far)
+}
+
+/// The smallest and the largest of the numbers, and 0 for -0, which is what a code of 0 reads back as.
+fn ends(v: &[f32]) -> (f32, f32) {
+    let low = v.iter().copied().reduce(f32::min).unwrap_or_default();
+    let high = v.iter().copied().reduce(f32::max).unwrap_or_default();
+    (low + 0.0, high + 0.0)
+}
+
+/// A range that the search has found.
+struct Fitted {
+    low: f32,
+    high: f32,
+    /// whether the search found at least a fiftieth less squared error than that of the whole range
+    clear: bool,
+}
+
+/// A range for `v`, whose ends are `min` and `max` and differ, with codes up to `top` that may have less squared error than
+/// those of the whole range: from the whole range and from a narrower one, round each number to a code, then fit the range to
+/// the codes by least squares, and again. `None` where nothing is found to be better than the whole range.
+///
+/// The rounds look at a histogram of the numbers and not at the numbers, so that a round costs one look-up for each code: a bin
+/// takes one code as a whole.
+fn fitted(v: &[f32], min: f32, max: f32, top: u32) -> Option<Fitted> {
+    let min = f64::from(min);
+    let width = f64::from(max) - min;
+    // the search is over the numbers moved to 0..=1
+    let bins = v.len().next_power_of_two().clamp(256, 1024);
+    // at `i`: the count and the sum of the numbers in the bins before bin `i`
+    let mut before = vec![(0u32, 0.0f64); bins + 1];
+    let per = width.recip();
+    let mut squares = 0.0;
+    for x in v {
+        let unit = (f64::from(*x) - min) * per;
+        let bin = &mut before[((unit * bins as f64) as usize).min(bins - 1) + 1];
+        bin.0 += 1;
+        bin.1 += unit;
+        squares += unit * unit;
     }
-    // the search is over the numbers moved to 0..=1, where float32 has digits to spare and nothing overflows
-    let unit: Vec<f32> = v
-        .iter()
-        .map(|x| ((f64::from(*x) - min) / width) as f32)
-        .collect();
-    let n = unit.len() as f32;
-    let last = unit.len() - 1;
-    let sum: f32 = unit.iter().sum();
-    let mut sorted = unit.clone();
-    let mut nth = |k: usize| *sorted.select_nth_unstable_by(k, f32::total_cmp).1;
+    for i in 1..=bins {
+        before[i].0 += before[i - 1].0;
+        before[i].1 += before[i - 1].1;
+    }
+    let n = v.len() as f64;
+    let sum = before[bins].1;
+    // for the codes of the steps from `low` to `high`: the squared error, and the sums of the codes, of their squares, and of
+    // their products with the numbers
+    let sums = |low: f64, high: f64| {
+        let size = (high - low) / f64::from(top);
+        let [mut error, mut codes, mut code_squares, mut products] = [squares, 0.0, 0.0, 0.0];
+        let (mut count, mut total) = (0, 0.0);
+        for code in 0..=top {
+            // the bin edge nearest to halfway to the next code; the last code takes the rest
+            let halfway = low + (f64::from(code) + 0.5) * size;
+            let end = if code == top {
+                bins
+            } else {
+                ((halfway * bins as f64 + 0.5) as usize).min(bins)
+            };
+            let (here, s) = (f64::from(before[end].0 - count), before[end].1 - total);
+            (count, total) = before[end];
+            let code = f64::from(code);
+            let number = low + code * size;
+            error += number * (number * here - 2.0 * s);
+            codes += code * here;
+            code_squares += code * code * here;
+            products += code * s;
+        }
+        [error, codes, code_squares, products]
+    };
+    // the number that has `k` numbers before it in order, placed inside its bin
+    let nth = |k: u32| {
+        let i = before.partition_point(|(count, _)| *count <= k);
+        let (first, end) = (before[i - 1].0, before[i].0);
+        let inside = (f64::from(k - first) + 0.5) / f64::from(end - first);
+        ((i - 1) as f64 + inside) / bins as f64
+    };
     // the count of numbers that the narrower range leaves out at each end
-    let narrow = (last as f64 * 0.01).round() as usize;
+    let last = v.len() - 1;
+    let narrow = (last as f64 * 0.01).round() as u32;
     let mut starts = vec![(0.0, 1.0)];
     if narrow > 0 {
-        starts.push((nth(narrow), nth(last - narrow)));
+        starts.push((nth(narrow), nth(last as u32 - narrow)));
     }
-    let (mut least, mut best) = (f32::INFINITY, (0.0, 1.0));
+    let (mut least, mut best) = (f64::INFINITY, (0.0, 1.0));
+    // the error of the whole range, which is the first start
+    let mut whole = None;
     for (mut low, mut high) in starts {
-        let mut before = f32::INFINITY;
+        let mut previous = f64::INFINITY;
         for _ in 0..6 {
-            let [error, codes, squares, products] = sums(&unit, low, high, top as f32);
+            let [error, codes, code_squares, products] = sums(low, high);
+            whole.get_or_insert(error);
             if error < least {
                 (least, best) = (error, (low, high));
             }
-            let spread = squares - codes * codes / n;
+            let spread = code_squares - codes * codes / n;
             // stop where a further round gains less than a thousandth
-            if error >= before * 0.999 || spread <= 0.0 {
+            if error >= previous * 0.999 || spread <= 0.0 {
                 break;
             }
-            before = error;
+            previous = error;
             let size = ((products - codes * sum / n) / spread).max(0.0);
             low = (sum - size * codes) / n;
-            high = low + size * top as f32;
+            high = low + size * f64::from(top);
         }
     }
-    let back = |x: f32| (min + f64::from(x) * width).clamp(f32::MIN.into(), f32::MAX.into()) as f32;
-    Some((back(best.0), back(best.1)))
-}
-
-/// For the codes up to `top` of the steps from `low` to `high` that are nearest to each number: the squared error, and the
-/// sums of the codes, of their squares, and of their products with the numbers.
-fn sums(v: &[f32], low: f32, high: f32, top: f32) -> [f32; 4] {
-    // 8 sums side by side, which the compiler turns into vector instructions
-    const LANES: usize = 8;
-    // adding and taking off 2^23 rounds a number from 0 to `top` to a whole one
-    const ROUND: f32 = 8_388_608.0;
-    let size = (high - low) / top;
-    let per = if size > 0.0 { size.recip() } else { 0.0 };
-    let mut sums = [[0.0f32; LANES]; 4];
-    let mut add = |numbers: &[f32; LANES]| {
-        for (i, x) in numbers.iter().enumerate() {
-            let code = (((x - low) * per).max(0.0).min(top) + ROUND) - ROUND;
-            let off = x - low - code * size;
-            sums[0][i] += off * off;
-            sums[1][i] += code;
-            sums[2][i] += code * code;
-            sums[3][i] += code * x;
-        }
-    };
-    let (whole, rest) = v.as_chunks::<LANES>();
-    whole.iter().for_each(&mut add);
-    // the last numbers, filled up with `low`, whose code is 0 and which is off by nothing
-    if !rest.is_empty() {
-        let mut filled = [low; LANES];
-        filled[..rest.len()].copy_from_slice(rest);
-        add(&filled);
-    }
-    sums.map(|lanes| lanes.iter().sum())
+    let back = |x: f64| (min + x * width).clamp(f32::MIN.into(), f32::MAX.into()) as f32;
+    (best != (0.0, 1.0)).then(|| Fitted {
+        low: back(best.0) + 0.0,
+        high: back(best.1) + 0.0,
+        clear: whole.is_some_and(|whole| least < 0.98 * whole),
+    })
 }
 
 /// What a type cannot hold.

@@ -47,7 +47,13 @@ def sqlite_form(sql):
     sql = re.sub(r"\bdate\s+'(\d{4}-\d\d-\d\d)'", r"'\1'", sql, flags=re.I)
     sql = re.sub(r"extract\s*\(\s*year\s+FROM\s+([\w.]+)\s*\)", r"CAST(strftime('%Y', \1) AS integer)", sql, flags=re.I)
     sql = re.sub(r"substring\s*\(\s*([\w.]+)\s+FROM\s+(\d+)\s+FOR\s+(\d+)\s*\)", r"substr(\1, \2, \3)", sql, flags=re.I)
-    return " ".join(sql.split()).rstrip("; ")
+    sql = " ".join(sql.split()).rstrip("; ")
+    # q13 names the columns of a subquery after its alias, which SQLite does not take: the name goes inside
+    if "AS c_orders (c_custkey, c_count)" in sql:
+        sql = sql.replace("AS c_orders (c_custkey, c_count)", "AS c_orders")
+        sql, named = re.subn(r"count\(o_orderkey\)", "count(o_orderkey) AS c_count", sql, flags=re.I)
+        assert named == 1, "q13 has another form"
+    return sql
 
 
 def main(path, out):

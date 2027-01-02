@@ -39,8 +39,20 @@ and it is within 64 KB and 5 microseconds. The 5 microseconds are judged first o
 The kit folder for the Tower is made by `../make-regret-kit.sh <commit> <dest>`; the claims are listed at the head of `run_ab.sh`. Order: `build`, `smoke`, the `data-*` claims, then the timed ones. Analysis, untimed, over copies of the kit folders:
 
 ```sh
-uv run --no-project --with scikit-learn==1.7.2 python -I -B analyze.py ex63=<folder> mini=<folder>
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+    uv run --no-project --with scikit-learn==1.7.2 python -I -B analyze.py ex63=<folder> ex63=<tpch-folder> mini=<folder>
 ```
+
+One thread, because the libraries' own threads slow these small fits down on a machine that is busy.
+
+## Amendments
+
+**2027-01-02**, after looking at partial train and validation data; no test or held-out timing was read. [#616](https://github.com/humemai/humemdb/issues/616) has the text.
+
+* TPC-H: the date columns of the fixture are declared `TEXT`, not `DATE` (the values are the same text). With `DATE`, HumemDB keeps 16 of the queries that SQLite takes from the copy, which leaves too few for the adoption rule. That refusal is a coverage finding of its own ([#1409](https://github.com/humemai/humemdb/issues/1409)).
+* TPC-H: q13 is no longer left out. The column names after its subquery's alias move inside the subquery.
+* The catch-up is fitted only from two row counts or more, so there is no verdict from one size.
+* The TPC-H claims run from a kit of their own, made from a later commit.
 
 ## Not covered
 

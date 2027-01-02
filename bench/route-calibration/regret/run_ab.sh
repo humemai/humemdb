@@ -53,7 +53,8 @@ export SQLITE_TMPDIR="$WORK"
 # data_<what> <folder>: make a fixture in the folder
 data_size() { "$BIN" shapes-make "$1/m.db" "$2"; py "$B/stats.py" "$1/m.db" "$1/stats.json"; }
 data_tpch() {
-    pyduck src/bench/duckdb-rebuild/make_fixture.py "$1" 1000 "${2#sf}"
+    # dates as TEXT: a DATE column keeps 16 of the queries from the copy (amendment of 2027-01-02)
+    pyduck src/bench/duckdb-rebuild/make_fixture.py "$1" 1000 "${2#sf}" TEXT
     pyduck "$B/tpch.py" "$1/tpch-$2.db" "$1/statements.tsv"
     : >"$1/empty.sql"
     "$BIN" shapes-load "$1/tpch-$2.db" "$1/empty.sql"

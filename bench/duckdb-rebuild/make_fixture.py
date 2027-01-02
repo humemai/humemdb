@@ -1,12 +1,13 @@
 """Build the SQLite fixtures of the cold-rebuild measurement (humemdb#22). Not timed.
 
-    uv run --no-project --with duckdb==2.0.1 python -I -B make_fixture.py <out-dir> <memories-rows> <tpch-sf>
+    uv run --no-project --with duckdb==2.0.1 python -I -B make_fixture.py <out-dir> <memories-rows> <tpch-sf> [date-type]
 
 Writes <out-dir>/memories-<rows>.db and <out-dir>/tpch-sf<sf>.db with the schemas and indexes of
 docs/research/experiments/m0/scan_speed.py (declared types INTEGER, REAL, TEXT; DATE for dates;
 primary keys; the indexes of the notes), with SQLite itself (the stdlib sqlite3). The TPC-H rows
 come from DuckDB's tpch extension (dbgen), which needs the network once. Prints the row counts and
-a content checksum per table, so a rerun can be compared with the first.
+a content checksum per table, so a rerun can be compared with the first. `date-type` is the declared type of
+the date columns, DATE unless given; the values are the same text either way.
 """
 
 import os
@@ -31,21 +32,21 @@ INDEXES = {
 TPCH = ["region", "nation", "supplier", "customer", "part", "partsupp", "orders", "lineitem"]
 
 
-def decl(typ):
+def decl(typ, date_type):
     if typ in ("BIGINT", "INTEGER"):
         return "INTEGER", None
     if typ == "DOUBLE" or typ.startswith("DECIMAL"):
         return "REAL", "DOUBLE"
     if typ == "DATE":
-        return "DATE", "VARCHAR"
+        return date_type, "VARCHAR"
     return "TEXT", None
 
 
-def copy(d, s, table):
+def copy(d, s, table, date_type="DATE"):
     cols = d.execute(f"DESCRIBE {table}").fetchall()
     defs, sel = [], []
     for name, typ, *_ in cols:
-        st, cast = decl(typ)
+        st, cast = decl(typ, date_type)
         defs.append(f"{name} {st}" + (" PRIMARY KEY" if KEYS.get(table) == name else ""))
         sel.append(f"{name}::{cast}" if cast else name)
     s.execute(f"CREATE TABLE {table}({', '.join(defs)})")
@@ -77,7 +78,7 @@ def fresh(path):
     return s
 
 
-def main(out, rows, sf):
+def main(out, rows, sf, date_type="DATE"):
     os.makedirs(out, exist_ok=True)
     d = duckdb.connect()
     # memories, deterministic, 192-character body as in scan_speed.py
@@ -96,10 +97,10 @@ def main(out, rows, sf):
     p = os.path.join(out, f"tpch-sf{sf}.db")
     s = fresh(p)
     for t in TPCH:
-        copy(d, s, t)
+        copy(d, s, t, date_type)
     finish(s, p, TPCH)
     print("duckdb", duckdb.__version__, "sqlite", sqlite3.sqlite_version)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], sys.argv[3])
+    main(*sys.argv[1:])

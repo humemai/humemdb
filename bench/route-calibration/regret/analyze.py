@@ -2,7 +2,7 @@
 
     uv run --no-project --with scikit-learn==1.7.2 python -I -B analyze.py [--final] <host>=<kit-folder>...
 
-The first host is the one trained on. Reads `shapes.jsonl`, `tpch.jsonl`, and `agent.jsonl` of every finished, valid
+The first host is the one trained on. A host may be named twice, when its claims lie in two kit folders. Reads `shapes.jsonl`, `tpch.jsonl`, and `agent.jsonl` of every finished, valid
 claim (or of a folder that holds them itself, as a smoke's), each statement as the median of its repetitions.
 Without `--final` only train and validation are read: features, model, and fallback are chosen there. `--final` also
 scores test, TPC-H, the agent statements, and the other hosts; run it once, when the choice is made.
@@ -146,7 +146,8 @@ def fit_catchup(records):
         for r in records
         if r.get("kind") == "catchup" and wait(NOW["catch"], r["rows"], r["pending"]) <= 78e6 + 450 * r["rows"]
     ]
-    if len(pts) < 3:
+    # one size cannot tell the fixed cost from the cost of a row
+    if len(pts) < 3 or len({r["rows"] for r in pts}) < 2:
         return None
     a = np.array([[1.0, r["rows"], r["pending"]] for r in pts])
     t = np.array([max(r["catchup_ns"], 1.0) for r in pts])
@@ -547,7 +548,7 @@ def main(args):
         for p in ("test", "held_scale", "held_tpch", "held_agent"):
             part = [c for c in here if c["part"] == p]
             groups += [(p, part)] + [(f"{p} {n}", g) for n, g in by(part, "data")]
-        for host, _ in hosts[1:]:
+        for host in dict.fromkeys(h for h, _ in hosts if h != main_host):
             groups.append((f"test on {host}", [c for c in cs if c["host"] == host and c["part"] == "test"]))
         table("Test and what was held out (read once)", groups, rules, catch)
         if measured and infer and not smoke:
@@ -612,7 +613,7 @@ def main(args):
     print("| what, ns | median | p90 | max |\n|---|---:|---:|---:|")
     print(f"| SQLite's plan | {spread([c['plan_ns'] for c in here])} |")
     print(f"| the router's estimate (facts, plan, rows) | {spread([c['estimate_ns'] for c in here])} |")
-    for host, _ in hosts:
+    for host in dict.fromkeys(h for h, _ in hosts):
         infer = extra.get((host, "infer.jsonl"), [])
         if infer:
             print(f"\n### Walking trees on {host} (two models, plain x86-64)\n")

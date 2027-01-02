@@ -70,7 +70,7 @@ SELECT "m10"."c5" AS "c11", CASE WHEN CASE WHEN ("m10"."c6" < '') THEN ("m10"."c
 
 -- case agent.map_projection (fixture agent)
 -- query, binds ?1=$kind
-SELECT CASE WHEN ("m10"."c1" IS NULL) THEN NULL ELSE json_set(json_object(), '$."id"', "m10"."c5", '$."text"', "m10"."c8", '$."importance"', "m10"."c6") END AS "c11" FROM (SELECT "n9"."_key" AS "c1", "n9"."id" AS "c5", "n9"."importance" AS "c6", "n9"."kind" AS "c7", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE ("m10"."c7" = ?1) ORDER BY CASE WHEN (json_extract("c11", '$."id"') < CAST('' AS BLOB)) THEN (json_extract("c11", '$."id"') < '') END ASC NULLS LAST, json_extract("c11", '$."id"') ASC NULLS LAST;
+SELECT CASE WHEN ("m10"."c1" IS NULL) THEN NULL ELSE json_set(json_object(), '$."id"', "m10"."c5", '$."text"', "m10"."c8", '$."importance"', "m10"."c6") END AS "c11" FROM (SELECT "n9"."_key" AS "c1", "n9"."id" AS "c5", "n9"."importance" AS "c6", "n9"."kind" AS "c7", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE ("m10"."c7" = ?1) ORDER BY CASE WHEN (json_extract("c11", '$."id"') IS NULL) THEN NULL WHEN (json_type("c11", '$."id"') = 'object') THEN 0 WHEN (json_type("c11", '$."id"') = 'array') THEN 1 WHEN (json_type("c11", '$."id"') = 'text') THEN 2 WHEN (json_type("c11", '$."id"') = 'true') THEN 3 WHEN (json_type("c11", '$."id"') = 'false') THEN 3 WHEN (json_type("c11", '$."id"') = 'integer') THEN 4 WHEN (json_type("c11", '$."id"') = 'real') THEN 4 WHEN (json_extract("c11", '$."id"') < '') THEN 4 ELSE 2 END ASC NULLS LAST, json_extract("c11", '$."id"') ASC NULLS LAST;
 
 -- case agent.default_role (fixture agent)
 -- query

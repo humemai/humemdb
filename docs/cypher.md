@@ -74,7 +74,7 @@ Run `ANALYZE` through the same database handle after a large change or reusing t
 
 ## One of several labels
 
-`(n:A|B)` matches a node that has the label `A` or the label `B`, and reads the tables of both. A property that one table lacks is null on its nodes, and `labels(n)` tells them apart. Give a property the same type in both tables: where the types differ, a comparison reads the stored values, so `true` also equals `1` ([#1389](https://github.com/humemai/humemdb/issues/1389)). It works wherever a `MATCH`, `OPTIONAL MATCH`, `EXISTS { }`, or pattern predicate names a node. Name the labels where the variable is first matched.
+`(n:A|B)` matches a node that has the label `A` or the label `B`, and reads the tables of both. A property that one table lacks is null on its nodes, and `labels(n)` tells them apart. The two tables may give a property different types: each node keeps the type of its own table, so a `true` does not equal `1`, and a text `'1'` does not equal the number `1`, in comparisons, `DISTINCT`, grouping, and results. `ORDER BY` puts such values in Neo4j's order between types: lists, then strings, then booleans, then numbers. Such a comparison always runs on SQLite, also where DuckDB is on. Relationship types that disagree behave the same way. It works wherever a `MATCH`, `OPTIONAL MATCH`, `EXISTS { }`, or pattern predicate names a node. Name the labels where the variable is first matched.
 
 ```python
 import humemdb

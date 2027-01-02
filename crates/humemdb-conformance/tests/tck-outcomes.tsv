@@ -1123,7 +1123,7 @@ expressions/conditional/Conditional2.feature::[1] Simple cases over integers#11	
 expressions/conditional/Conditional2.feature::[1] Simple cases over integers#12	passed	1 rows
 expressions/graph/Graph3.feature::[5] Using `labels()` in return clauses	not representable	a node without a label in the setup
 expressions/graph/Graph3.feature::[6] `labels()` should accept type Any	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-expressions/graph/Graph3.feature::[7] `labels()` on null node	unsupported	read.functions.graph: pass a node or relationship variable
+expressions/graph/Graph3.feature::[7] `labels()` on null node	passed	1 rows
 expressions/graph/Graph3.feature::[8] `labels()` failing on a path	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/graph/Graph3.feature::[9] `labels()` failing on invalid arguments	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/graph/Graph4.feature::[1] `type()`	not representable	a node without a label in the setup

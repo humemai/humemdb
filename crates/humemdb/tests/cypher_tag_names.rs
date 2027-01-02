@@ -165,11 +165,12 @@ fn a_node_is_found_in_a_list_by_its_label_and_key() {
     assert_eq!(one_row(&db, q), [int(1)]);
 }
 
-/// A node out of a list of mixed values can be turned into text, which shows the same names.
+/// A map out of a list of mixed values can be turned into text, which shows a node inside it with
+/// the same names.
 #[test]
 fn a_text_of_a_node_shows_the_same_names() {
     let db = graph();
-    let q = "MATCH (a:person) WHERE a.id = 1 WITH [a, 's'] AS l \
+    let q = "MATCH (a:person) WHERE a.id = 1 WITH [{n: a}, 's'] AS l \
              RETURN toString(l[0]), [toString(l[0])], '' + l[0]";
     let row = one_row(&db, q);
     let Value::Text(t) = &row[0] else {

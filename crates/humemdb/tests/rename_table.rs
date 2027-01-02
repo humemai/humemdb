@@ -616,7 +616,15 @@ fn a_table_that_the_mapping_given_at_open_names_is_not_renamed() {
         }],
     });
     let db = Database::open_with(&path, Options::with_mapping(mapping)).unwrap();
-    let before = dump(&db);
+    // a forced read (the shadow mode of the soak) makes the copy, whose log and triggers are no change of the schema
+    let mine = |db: &Database| {
+        let mut rows = dump(db);
+        rows.retain(|r| {
+            !matches!(&r[1], Value::Text(n) if n.starts_with("humemdb_analytics") || n.as_str() == "sqlite_sequence")
+        });
+        rows
+    };
+    let before = mine(&db);
     for q in [
         "ALTER TABLE person RENAME TO human",
         "ALTER TABLE person RENAME TO Person",
@@ -627,7 +635,7 @@ fn a_table_that_the_mapping_given_at_open_names_is_not_renamed() {
             "{e}"
         );
         assert!(db.execute(q, &[]).is_err());
-        assert_eq!(dump(&db), before);
+        assert_eq!(mine(&db), before);
     }
     // a table that the mapping does not name is renamed
     db.cypher("ALTER TABLE city RENAME TO town", &[]).unwrap();

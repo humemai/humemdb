@@ -336,3 +336,18 @@ fn an_element_and_a_container_keep_their_types() {
         "1,1"
     );
 }
+
+#[test]
+fn an_aggregate_is_looked_for_in_a_list_of_a_map() {
+    check(&[(
+        "MATCH (n:A) WITH {ids: [3]} AS m, count(*) AS c RETURN c IN m.ids",
+        "true",
+    )]);
+    let db = db();
+    let map = Value::Map([("ids".to_owned(), Value::List(vec![Value::Integer(3)]))].into());
+    let got = db
+        .cypher("MATCH (n:A) RETURN count(*) IN $m.ids", &[("m", map)])
+        .unwrap()
+        .to_values();
+    assert_eq!(format!("{got:?}"), "[[Boolean(true)]]");
+}

@@ -6561,18 +6561,24 @@ impl Planner<'_> {
                 Ok(Some(or(terms)))
             }
             _ => {
-                let typed = matches!(
-                    self.b.type_of(self.m, a),
-                    Type::Boolean
-                        | Type::Integer
-                        | Type::Float
-                        | Type::String
-                        | Type::List(_)
-                        | Type::Map
-                );
                 let ka = match ka {
                     Some(ka) => ka,
-                    None if typed && self.b.is_open_key(self.m, b) => self.branch_kind(a)?,
+                    // the elements of a property of mixed kinds are told apart by their class,
+                    // as is a list or a map beside any value that carries its type: a text
+                    // element is not the list that it spells. Other values keep the plain `IN`,
+                    // which an index serves, and an aggregate stays in this `SELECT`
+                    None if !crate::resolve::has_aggregate(a)
+                        && self.b.is_open_key(self.m, b)
+                        && match self.b.type_of(self.m, a) {
+                            Type::List(_) | Type::Map => true,
+                            Type::Boolean | Type::Integer | Type::Float | Type::String => {
+                                matches!(b, Expr::Prop(..))
+                            }
+                            _ => false,
+                        } =>
+                    {
+                        self.branch_kind(a)?
+                    }
                     None => return Ok(None),
                 };
                 Ok(Some(self.kinded_member(ka, x, b)?))

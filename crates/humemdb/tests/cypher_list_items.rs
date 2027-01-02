@@ -201,6 +201,28 @@ fn a_node_out_of_a_mixed_list_is_no_text() {
 }
 
 #[test]
+fn a_chain_of_additions_over_a_mixed_list_stays_small() {
+    let db = graph();
+    let ones = " + 1".repeat(30);
+    let q = format!("{HOP}WITH [a, 1] AS l RETURN l[1]{ones}");
+    assert_eq!(one_row(&db, &q), [Value::Integer(31)]);
+    let items = " + l[1]".repeat(30);
+    let q = format!("{HOP}WITH [a, 1] AS l RETURN l[1]{items}");
+    assert_eq!(one_row(&db, &q), [Value::Integer(31)]);
+}
+
+#[test]
+fn a_null_in_a_json_column_gives_null() {
+    let db = graph();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, body JSON); INSERT INTO doc VALUES (1, 'null');",
+    )
+    .unwrap();
+    let q = "MATCH (d:doc) RETURN labels(d.body), type(d.body)";
+    assert_eq!(one_row(&db, q), [Value::Null, Value::Null]);
+}
+
+#[test]
 fn the_other_items_of_a_mixed_list_are_still_text() {
     let db = graph();
     let q = format!(

@@ -289,6 +289,17 @@ pub const TYPE_FAIL: &str = "humemdb_type_fail";
 /// second argument is the key.
 pub const MAP_ONLY: &str = "humemdb_map_only";
 
+/// The first argument as it is, and Neo4j's `TypeError` with the message of the second where it is
+/// the JSON text of a node or a relationship. A third argument of null keeps the value: `+` gives
+/// null beside a null.
+pub const NOT_ENTITY: &str = "humemdb_not_entity";
+
+fn is_entity(text: &str) -> bool {
+    text.starts_with('{')
+        && matches!(json::parse(text), Ok(json::Value::Map(m))
+            if m.contains_key(crate::LABELS_KEY) || m.contains_key(crate::TYPE_KEY))
+}
+
 /// Refuses, with the fix it is given, a value that SQLite cannot convert as Cypher does (#821).
 pub const REFUSE_SCALAR: &str = "humemdb_refuse_scalar";
 
@@ -791,6 +802,16 @@ pub const FUNCTIONS: &[Function] = &[
         call: |a| match a[0] {
             Arg::Text(m) => Err(type_error(m)),
             _ => Err(type_error("a value of the wrong type")),
+        },
+    },
+    Function {
+        name: NOT_ENTITY,
+        arity: 3,
+        call: |a| match (a[0], a[1], a[2]) {
+            (Arg::Text(t), Arg::Text(m), other) if !matches!(other, Arg::Null) && is_entity(t) => {
+                Err(type_error(m))
+            }
+            (value, ..) => Ok(value.into()),
         },
     },
     Function {

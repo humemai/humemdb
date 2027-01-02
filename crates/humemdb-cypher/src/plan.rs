@@ -5269,6 +5269,12 @@ impl Planner<'_> {
         let path = || SExpr::Str(key_path(key));
         let fail = || SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(message.into())]);
         let tagged = SExpr::Call(SqlFn::JsonType, vec![v.clone(), path()]);
+        let mut null = SExpr::IsNull(false, Box::new(v.clone()));
+        // a column of JSON holds a null as its text
+        if self.holds_stored(item) && self.b.is_stored(self.m, item) {
+            let text = eq(v.clone(), SExpr::Str("null".into()));
+            null = SExpr::Binary(SqlOp::Or, Box::new(null), Box::new(text));
+        }
         let tag = SExpr::Case {
             subject: None,
             branches: vec![(
@@ -5280,7 +5286,7 @@ impl Planner<'_> {
         Ok(SExpr::Case {
             subject: None,
             branches: vec![
-                (SExpr::IsNull(false, Box::new(v.clone())), SExpr::Null),
+                (null, SExpr::Null),
                 // json_type() raises on a text that is not JSON: test that first
                 (SExpr::Call(SqlFn::JsonValid, vec![v]), tag),
             ],
@@ -5294,28 +5300,6 @@ impl Planner<'_> {
         self.b.type_of(self.m, e) == Type::Any && self.b.carries_entity(e)
     }
 
-    /// The test that `v`, a [`Planner::may_be_entity`] value, is a node or a relationship.
-    fn is_entity_text(v: &SExpr) -> SExpr {
-        let has = |key: &str| {
-            let path = SExpr::Str(key_path(key));
-            let tagged = SExpr::Call(SqlFn::JsonType, vec![v.clone(), path]);
-            SExpr::IsNull(true, Box::new(tagged))
-        };
-        // json_type() raises on a text that is not JSON: test that first
-        SExpr::Case {
-            subject: None,
-            branches: vec![(
-                SExpr::Call(SqlFn::JsonValid, vec![v.clone()]),
-                SExpr::Binary(
-                    SqlOp::Or,
-                    Box::new(has(crate::LABELS_KEY)),
-                    Box::new(has(crate::TYPE_KEY)),
-                ),
-            )],
-            otherwise: Some(Box::new(SExpr::Int(0))),
-        }
-    }
-
     /// `v`, the value of `e`, with Neo4j's `TypeError` where it is a node or a relationship,
     /// whose JSON text would else be read as a string.
     #[inline(never)]
@@ -5323,41 +5307,39 @@ impl Planner<'_> {
         if !self.may_be_entity(e) {
             return v;
         }
-        let fail = SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(message.into())]);
-        SExpr::Case {
-            subject: None,
-            branches: vec![(Self::is_entity_text(&v), fail)],
-            otherwise: Some(Box::new(v)),
-        }
+        Self::not_entity_call(v, message, SExpr::Int(0))
+    }
+
+    /// `functions::NOT_ENTITY`, which names `v` once: a test in SQL names it several times, and a
+    /// chain of `+` would then multiply its text at every step.
+    fn not_entity_call(v: SExpr, message: &str, other: SExpr) -> SExpr {
+        SExpr::Call(
+            SqlFn::Registered(crate::functions::NOT_ENTITY),
+            vec![v, SExpr::Str(message.into()), other],
+        )
     }
 
     /// [`Planner::not_entity`] for an operand of `+`, which takes a node or a relationship beside
     /// a list, and gives null beside a null. A list that only the run shows to be one is refused
     /// too: `+` would join the two texts.
     #[inline(never)]
-    fn not_entity_beside(
-        &mut self,
-        e: &Expr,
-        v: SExpr,
-        other: &Expr,
-        w: &SExpr,
-    ) -> Result<SExpr, Error> {
-        let t = self.b.type_of(self.m, other);
-        if !self.may_be_entity(e) || matches!(t, Type::List(_)) {
-            return Ok(v);
+    fn not_entity_beside(&self, e: &Expr, v: SExpr, other: &Expr, w: &SExpr) -> SExpr {
+        if !self.may_be_entity(e) || matches!(self.b.type_of(self.m, other), Type::List(_)) {
+            return v;
         }
-        let refused = and(vec![
-            Self::is_entity_text(&v),
-            SExpr::IsNull(true, Box::new(w.clone())),
-        ]);
+        // only a value that is read as it is, is named again to see whether it is null
+        let w = match other {
+            Expr::Null
+            | Expr::Var(_)
+            | Expr::Param(..)
+            | Expr::Prop(..)
+            | Expr::Field(..)
+            | Expr::Index(..) => w.clone(),
+            _ => SExpr::Int(0),
+        };
         let message =
             "+ does not join a node or a relationship to a value that is not written as a list";
-        let fail = SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(message.into())]);
-        Ok(SExpr::Case {
-            subject: None,
-            branches: vec![(refused, fail)],
-            otherwise: Some(Box::new(v)),
-        })
+        Self::not_entity_call(v, message, w)
     }
 
     /// A node or relationship as the SQL columns of [`crate::Column::entity`]: its tag, then each
@@ -7022,8 +7004,9 @@ impl Planner<'_> {
             // a boolean is added to nothing; a text, a list, and a number may be
             B::Add => {
                 // a node or relationship is added to a list only
-                let x = self.not_entity_beside(a, x, b, &y)?;
-                let y = self.not_entity_beside(b, y, a, &x)?;
+                let plain = x.clone();
+                let x = self.not_entity_beside(a, x, b, &y);
+                let y = self.not_entity_beside(b, y, a, &plain);
                 // next to a string, a boolean is written out as text: 'a' + true is 'atrue', however
                 // the boolean is held
                 let string = |p: &mut Self, e: &Expr| p.b.type_of(p.m, e) == Type::String;

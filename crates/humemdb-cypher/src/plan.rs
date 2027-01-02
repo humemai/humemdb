@@ -1564,10 +1564,18 @@ fn and(mut es: Vec<SExpr>) -> SExpr {
     })
 }
 
-/// Whether `e` is or holds a `toString()`.
+/// Whether the value that `e` gives may come out of a `toString()` in it: what a `CASE` only
+/// tests does not.
 fn holds_to_string(e: &Expr) -> bool {
-    matches!(e, Expr::Call(Func::ToString, _))
-        || crate::resolve::children(e).into_iter().any(holds_to_string)
+    match e {
+        Expr::Call(Func::ToString, _) => true,
+        Expr::Case(_, branches, otherwise) => branches
+            .iter()
+            .map(|(_, then)| then)
+            .chain(otherwise.as_deref())
+            .any(holds_to_string),
+        e => crate::resolve::children(e).into_iter().any(holds_to_string),
+    }
 }
 
 /// As [`and`], for `OR`.
@@ -7194,11 +7202,12 @@ impl Planner<'_> {
         let word = |w: &str| SExpr::Str(w.into());
         let mut words: Vec<SExpr> = classes.iter().map(|w| word(w)).collect();
         words.push(word("null"));
-        let ok = SExpr::Binary(
-            SqlOp::Or,
-            Box::new(SExpr::IsNull(false, Box::new(k.clone()))),
-            Box::new(SExpr::InValues(Box::new(json_class(&k)), words)),
-        );
+        // (a branch of a CASE gives the type of its column, also where the value is null)
+        let ok = or(vec![
+            SExpr::IsNull(false, Box::new(k.clone())),
+            SExpr::IsNull(false, Box::new(v.clone())),
+            SExpr::InValues(Box::new(json_class(&k)), words),
+        ]);
         Ok(SExpr::Case {
             subject: None,
             branches: vec![(ok, v)],

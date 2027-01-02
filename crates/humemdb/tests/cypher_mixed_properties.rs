@@ -412,6 +412,21 @@ fn a_value_that_carries_its_type_is_a_predicate_only_as_a_boolean() {
         let got = rows(&db, q);
         assert!(got.contains("TypeError"), "{q}: {got}");
     }
+    // a null that a branch gives is no value of another type
+    check(&[
+        (
+            "MATCH (n:A {id: 5}) RETURN NOT (CASE WHEN n.id = 5 THEN n.s ELSE false END)",
+            "null",
+        ),
+        (
+            "MATCH (n:A {id: 5}) RETURN (CASE WHEN n.id = 5 THEN n.s ELSE 1 END) - 1",
+            "null",
+        ),
+        (
+            "MATCH (n:A|B {id: 1}) RETURN toString(CASE WHEN toString(n.id) = '1' THEN n.flag ELSE false END)",
+            "'true'",
+        ),
+    ]);
     let only = "MATCH (n:K) WHERE n.id <> 2";
     for (q, want) in [
         ("AND n.m.k RETURN n.id", "1"),

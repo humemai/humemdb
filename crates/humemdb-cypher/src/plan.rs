@@ -5270,10 +5270,18 @@ impl Planner<'_> {
         let fail = || SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(message.into())]);
         let tagged = SExpr::Call(SqlFn::JsonType, vec![v.clone(), path()]);
         let mut null = SExpr::IsNull(false, Box::new(v.clone()));
-        // a column of JSON holds a null as its text
+        // a column of JSON holds a null as JSON: the text, with any spaces, or JSONB
         if self.holds_stored(item) && self.b.is_stored(self.m, item) {
-            let text = eq(v.clone(), SExpr::Str("null".into()));
-            null = SExpr::Binary(SqlOp::Or, Box::new(null), Box::new(text));
+            let word = SExpr::Str("null".into());
+            let json = SExpr::Case {
+                subject: None,
+                branches: vec![(
+                    SExpr::Call(SqlFn::JsonValid, vec![v.clone(), SExpr::Int(5)]),
+                    eq(SExpr::Call(SqlFn::JsonType, vec![v.clone()]), word),
+                )],
+                otherwise: Some(Box::new(SExpr::Int(0))),
+            };
+            null = SExpr::Binary(SqlOp::Or, Box::new(null), Box::new(json));
         }
         let tag = SExpr::Case {
             subject: None,
@@ -5327,15 +5335,11 @@ impl Planner<'_> {
         if !self.may_be_entity(e) || matches!(self.b.type_of(self.m, other), Type::List(_)) {
             return v;
         }
-        // only a value that is read as it is, is named again to see whether it is null
+        // a sum is not named again to see whether it is null: a chain of them would double its
+        // text at every step
         let w = match other {
-            Expr::Null
-            | Expr::Var(_)
-            | Expr::Param(..)
-            | Expr::Prop(..)
-            | Expr::Field(..)
-            | Expr::Index(..) => w.clone(),
-            _ => SExpr::Int(0),
+            Expr::Binary(..) => SExpr::Int(0),
+            _ => w.clone(),
         };
         let message =
             "+ does not join a node or a relationship to a value that is not written as a list";

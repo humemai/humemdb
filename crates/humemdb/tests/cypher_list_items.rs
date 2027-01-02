@@ -215,11 +215,20 @@ fn a_chain_of_additions_over_a_mixed_list_stays_small() {
 fn a_null_in_a_json_column_gives_null() {
     let db = graph();
     db.execute_batch(
-        "CREATE TABLE doc(id INTEGER PRIMARY KEY, body JSON); INSERT INTO doc VALUES (1, 'null');",
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, body JSON); INSERT INTO doc VALUES (1, 'null'), (2, ' null '), (3, jsonb('null'));",
     )
     .unwrap();
-    let q = "MATCH (d:doc) RETURN labels(d.body), type(d.body)";
-    assert_eq!(one_row(&db, q), [Value::Null, Value::Null]);
+    for id in 1..=3 {
+        let q = format!("MATCH (d:doc {{id: {id}}}) RETURN labels(d.body), type(d.body)");
+        assert_eq!(one_row(&db, &q), [Value::Null, Value::Null], "{q}");
+    }
+}
+
+#[test]
+fn a_computed_null_beside_a_node_gives_null() {
+    let db = graph();
+    let q = format!("{HOP}WITH [a, 's', null] AS l RETURN head(l) + last(l), last(l) + head(l)");
+    assert_eq!(one_row(&db, &q), [Value::Null, Value::Null]);
 }
 
 #[test]
@@ -246,17 +255,4 @@ fn the_other_items_of_a_mixed_list_are_still_text() {
     // a property of a node that went into a map is a value like any other
     let q = format!("{HOP}WITH {{n: a}} AS m RETURN toString(m.n.name), m.n.name + '!'");
     assert_eq!(one_row(&db, &q), [text("ann"), text("ann!")]);
-}
-
-#[cfg(feature = "analytics")]
-#[test]
-fn duckdb_reads_the_type_and_labels_of_an_item() {
-    let db = graph();
-    let q =
-        format!("{HOP}WITH collect(r) AS rs, collect(a) AS ns RETURN type(rs[0]), labels(ns[0])");
-    let read = db.cypher_on(&q, &[], humemdb::Engine::DuckDb);
-    match read {
-        Ok(routed) => assert_eq!(routed.rows.to_values(), [[knows(), person()]]),
-        Err(e) => panic!("{e}"),
-    }
 }

@@ -5,7 +5,7 @@
 //! HUMEMDB_GOLDEN=write cargo test -p humemdb-vector-form --test golden
 //! ```
 
-use humemdb_vector_form::{VectorType, decode};
+use humemdb_vector_form::{VectorType, binary_quantize, decode};
 use serde_json::{Value, json};
 
 const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/golden/vectors.json");
@@ -169,7 +169,7 @@ fn cases() -> Vec<(String, VectorType, Vec<f64>)> {
 /// Numbers that a type does not take.
 fn refused() -> Vec<(&'static str, VectorType, Vec<f64>)> {
     use VectorType::{Bit, Float16, Int8, Sq2, Sq4, Sq8, Uint8};
-    vec![
+    let mut out = vec![
         ("rounds to infinity in float16", Float16, vec![65520.0]),
         ("not whole", Int8, vec![0.5]),
         ("out of range", Int8, vec![128.0]),
@@ -177,11 +177,32 @@ fn refused() -> Vec<(&'static str, VectorType, Vec<f64>)> {
         ("negative", Uint8, vec![-1.0]),
         ("not a bit", Bit, vec![2.0; 8]),
         ("not a multiple of 8", Bit, vec![1.0; 9]),
-        ("no numbers", Sq8, vec![]),
         ("not finite as float32", Sq8, vec![1e39]),
         ("odd count", Sq4, vec![1.0; 3]),
         ("25 numbers", Sq2, vec![1.0; 25]),
         ("26 numbers", Sq2, vec![1.0; 26]),
+    ];
+    out.extend(VectorType::ALL.map(|t| ("no numbers", t, vec![])));
+    out
+}
+
+/// Numbers for `binary_quantize`, some of which it refuses.
+fn quantized_to_bits() -> Vec<(&'static str, Vec<f64>)> {
+    let ones = |first: f64, n: usize| [vec![first], vec![1.0; n - 1]].concat();
+    vec![
+        (
+            "above zero, zero, and below",
+            vec![1.5, 0.0, -0.0, -2.0, 0.25, -0.25, 3.0, -3.0],
+        ),
+        (
+            "rounded to float32 first",
+            vec![1e-46, -1e-46, 1e-45, -1e-45, 1e-46, 1.0, -1.0, 1e38],
+        ),
+        ("two bytes", [[1.0; 8], [-1.0; 8]].concat()),
+        ("not finite as float32", ones(1e39, 8)),
+        ("not finite as float32, below zero", ones(-1e39, 8)),
+        ("not a multiple of 8", ones(1.0, 9)),
+        ("no numbers", vec![]),
     ]
 }
 
@@ -253,6 +274,13 @@ fn golden() -> String {
             json!({"name": name, "type": t.name(), "numbers": numbers})
         })
         .collect();
+    let bits: Vec<Value> = quantized_to_bits()
+        .into_iter()
+        .map(|(name, numbers)| {
+            let blob = binary_quantize(&numbers).ok().map(|b| hex(&b));
+            json!({"name": name, "numbers": numbers, "blob": blob})
+        })
+        .collect();
     let no_vectors: Vec<Value> = no_vectors()
         .into_iter()
         .map(|(name, blob)| {
@@ -261,10 +289,11 @@ fn golden() -> String {
         })
         .collect();
     format!(
-        "{{\n  \"cases\": {},\n  \"refused\": {},\n  \"no_vectors\": {}\n}}\n",
+        "{{\n  \"cases\": {},\n  \"refused\": {},\n  \"no_vectors\": {},\n  \"binary_quantize\": {}\n}}\n",
         lines(&cases),
         lines(&refused),
-        lines(&no_vectors)
+        lines(&no_vectors),
+        lines(&bits)
     )
 }
 

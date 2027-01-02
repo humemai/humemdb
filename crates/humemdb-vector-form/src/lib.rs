@@ -330,7 +330,7 @@ impl VectorType {
 
     /// The numbers as a blob of this type. `int8`, `uint8`, and `bit` take only numbers that they hold as they are; `sq8`,
     /// `sq4`, and `sq2` round each finite number to a code.
-    /// The numbers are looked at as they are given, before any is narrowed to 32 bits.
+    /// The numbers are looked at as they are given, before any is narrowed to 32 bits. An empty list is no vector of any type.
     pub fn encode<T: Copy + Into<f64>>(self, v: &[T]) -> Result<Vec<u8>, Unheld> {
         let wide = || v.iter().map(|x| (*x).into());
         let narrow = || wide().map(|x| x as f32).collect::<Vec<f32>>();
@@ -338,6 +338,12 @@ impl VectorType {
             let unheld = wide().find(|x| !(x.fract() == 0.0 && (low..=high).contains(x)));
             unheld.map_or(Ok(()), |x| Err(Unheld::Number(self, x)))
         };
+        if v.is_empty() {
+            return Err(match self.code_bits() {
+                Some(_) => Unheld::Codes(self, 0),
+                None => Unheld::Empty,
+            });
+        }
         Ok(match self {
             VectorType::Float32 => float32(&narrow()),
             VectorType::Float16 => float16(&narrow())?,
@@ -361,7 +367,7 @@ impl VectorType {
                 self.packed(v.chunks(8).map(byte).collect())
             }
             VectorType::Sq8 | VectorType::Sq4 | VectorType::Sq2 => {
-                if v.is_empty() || !self.takes(v.len()) {
+                if !self.takes(v.len()) {
                     return Err(Unheld::Codes(self, v.len()));
                 }
                 self.quantized(&narrow())?
@@ -497,6 +503,21 @@ pub fn float16(v: &[f32]) -> Result<Vec<u8>, Unheld> {
     b.extend(half.iter().flat_map(|x| x.to_le_bytes()));
     b.push(FLOAT16);
     Ok(b)
+}
+
+/// The bits of a float vector as a `bit` blob, as SQL's `binary_quantize` gives them: each number is rounded to float32, and its
+/// bit is 1 where that is above zero. A number that is not finite as a float32 is refused.
+pub fn binary_quantize<T: Copy + Into<f64>>(v: &[T]) -> Result<Vec<u8>, Unheld> {
+    let bit = |x: &T| {
+        let wide: f64 = (*x).into();
+        let x = wide as f32;
+        if !x.is_finite() {
+            return Err(Unheld::Number(VectorType::Float32, wide));
+        }
+        Ok(u8::from(x > 0.0))
+    };
+    let bits: Vec<u8> = v.iter().map(bit).collect::<Result<_, _>>()?;
+    VectorType::Bit.encode(&bits)
 }
 
 /// The count of numbers of the vector `b`; `None` where it is no vector.
@@ -773,15 +794,18 @@ fn sums(v: &[f32], low: f32, high: f32, top: f32) -> [f32; 4] {
 pub enum Unheld {
     /// A number that the type does not hold.
     Number(VectorType, f64),
+    /// A list of no numbers, for a type without codes.
+    Empty,
     /// A count of bits that does not fill whole bytes.
     Bits(usize),
-    /// A count of numbers of `sq4` or `sq2` that does not fill whole bytes.
+    /// A count of numbers of `sq8`, `sq4`, or `sq2` that is 0 or does not fill whole bytes.
     Codes(VectorType, usize),
 }
 
 impl fmt::Display for Unheld {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Unheld::Empty => write!(f, "a vector has at least one number"),
             Unheld::Bits(n) => write!(
                 f,
                 "a bit vector has a multiple of 8 numbers, and this one has {n}"

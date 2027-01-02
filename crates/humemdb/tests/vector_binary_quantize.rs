@@ -48,6 +48,26 @@ fn a_bit_is_one_where_the_number_is_above_zero() {
     );
 }
 
+/// The golden vectors that `docs/vector-formats.md` names, through the SQL function.
+#[test]
+fn the_golden_vectors_of_binary_quantize_are_what_sql_gives() {
+    let golden: serde_json::Value = serde_json::from_str(include_str!(
+        "../../humemdb-vector-form/golden/vectors.json"
+    ))
+    .unwrap();
+    let entries = golden["binary_quantize"].as_array().unwrap();
+    assert!(!entries.is_empty());
+    let db = Database::open_in_memory().unwrap();
+    for entry in entries {
+        let numbers = Value::from(entry["numbers"].to_string().as_str());
+        let found = db.query("SELECT lower(hex(binary_quantize(?1)))", &[numbers]);
+        match entry["blob"].as_str() {
+            Some(blob) => assert_eq!(found.unwrap().to_values()[0][0], Value::from(blob)),
+            None => assert!(found.is_err(), "{entry}"),
+        }
+    }
+}
+
 #[test]
 fn what_is_no_vector_of_bits_is_refused() {
     let db = Database::open_in_memory().unwrap();

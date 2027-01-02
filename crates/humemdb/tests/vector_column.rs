@@ -182,6 +182,18 @@ fn add_column_and_invalid_declarations() {
         let sql = format!("CREATE TABLE bad(v {ty})");
         assert!(db.execute(&sql, &[]).is_err(), "{sql}");
     }
+    for (ty, says) in [
+        ("vector(8)", "must have 8 dimensions"),
+        ("halfvec(8)", "must have 8 dimensions"),
+        ("i8vec(8)", "must have 8 dimensions"),
+        ("u8vec(8)", "must have 8 dimensions"),
+        ("bitvec(8)", "must have 8 dimensions"),
+        ("sq8vec(8)", "this one has 0"),
+    ] {
+        let sql = format!("CREATE TABLE bad(v {ty} DEFAULT '[]')");
+        let e = db.execute(&sql, &[]).unwrap_err().to_string();
+        assert!(e.contains(says), "{sql}: {e}");
+    }
     db.execute_batch(
         "CREATE TABLE ordinary(v vector, h halfvec, note TEXT);
                       INSERT INTO ordinary VALUES ('[1,2]', '[3]', 'vector(2)');",

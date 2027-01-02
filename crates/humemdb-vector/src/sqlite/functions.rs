@@ -278,9 +278,7 @@ fn binary_quantize(ctx: &Context<'_>) -> Result<S> {
     if v.len() > form::MAX_VECTOR_DIMENSIONS {
         return too_long(v.len());
     }
-    let bits: Vec<u8> = v.iter().map(|x| u8::from(*x > 0.0)).collect();
-    VectorType::Bit
-        .encode(&bits)
+    form::binary_quantize(&v)
         .map(S::Blob)
         .or_else(|e| refuse(format!("{who}: {e}")))
 }

@@ -1325,7 +1325,7 @@ small.close()
 
 ### Bits of a float vector
 
-From 0.14.0. `binary_quantize(x)` is pgvector's function of the name: a bit is 1 where the number is above 0, and 0 where it is 0 or below. It takes a JSON array or a vector blob of any type, such as a float32 blob or what `vector16()` returns, and gives the blob that a `bitvec(N)` column and its index hold. `N` has to be a multiple of 8. NaN and the infinities are refused, as pgvector refuses them in a vector. It is a SQL function, and Cypher has none for it.
+From 0.14.0. `binary_quantize(x)` is pgvector's function of the name: each number is rounded to float32, and its bit is 1 where that is above 0, and 0 where it is 0 or below. So 1e-46 gives the bit 0, and 1e39, which is no finite float32, is refused ([the stored bytes](vector-formats.md#binary_quantize)). It takes a JSON array or a vector blob of any type, such as a float32 blob or what `vector16()` returns, and gives the blob that a `bitvec(N)` column and its index hold. `N` has to be a multiple of 8. NaN and the infinities are refused, as pgvector refuses them in a vector. It is a SQL function, and Cypher has none for it.
 
 Bits alone lose much of the ranking, so keep the floats in a second column: take the nearest rows by the bits, then rank those by the floats.
 

@@ -19,7 +19,7 @@ The index that a vector search walks keeps codes of its own in another form. Thi
 | `sq4` | `sq4vec(n)` | even | `n / 2 + 8` | 14 | `n / 2 + 9` or `n / 2 + 10`, the odd one |
 | `sq2` | `sq2vec(n)` | a multiple of 4 | `n / 4 + 8` | 16 | `n / 4 + 9` or `n / 4 + 10`, the odd one |
 
-A vector has at least one number. A column and an index of HumemDB take at most 4096.
+A vector has at least one number: writing an empty list is refused, for every type. The limit of 4096 numbers is HumemDB's, for columns, indexes, and some SQL functions, and not one of the form: neither writing nor reading the bytes checks it.
 
 **The tail** makes the length odd. Let `P` be the count of bytes before the tail. If `P` is even, the tail is one byte, the tag. If `P` is odd, the tail is two bytes: `00`, then the tag plus 1. So the last byte of a blob is 6 or 7 for `int8`, 8 or 9 for `uint8`, 10 or 11 for `bit`, 12 or 13 for `sq8`, 14 or 15 for `sq4`, and 16 or 17 for `sq2`. A `float16` blob always ends in the one byte `05`.
 
@@ -44,7 +44,7 @@ A payload of `sq8`, `sq4`, or `sq2` is codes, then `low` and `high` as two `floa
 - Neither is negative zero (the four bytes `00 00 00 80`).
 - If `low == high`: every byte of codes is 0.
 - Otherwise: `low < high`, at least one code is 0, and at least one code is `top`.
-- If the range is [close](#close-ranges): every code `c` is the code of the number of `c`.
+- If the range is [close](#close-ranges): every code `c` that is among the codes of the blob is the code of the number of `c`. A code from 0 to `top` that the blob does not hold is not looked at.
 
 A column declared with `n` numbers takes a blob only if it is a vector of the column's type, has exactly the length of the table above, and holds `n` numbers. Check the count too: one and two bytes of numbers give blobs of the same length. The numbers of a `float32` or `float16` column also have to be finite. A search and the vector functions refuse a NaN or an infinity.
 
@@ -52,7 +52,7 @@ A column declared with `n` numbers takes a blob only if it is a vector of the co
 
 | Type | Reading | Writing |
 |---|---|---|
-| `float32` | each 4 bytes are one IEEE binary32 | the bytes of each number rounded to `float32`; the form itself refuses nothing, and a column refuses what is not finite |
+| `float32` | each 4 bytes are one IEEE binary32 | the bytes of each number rounded to `float32`; the form itself refuses no number, and a column refuses what is not finite |
 | `float16` | each 2 bytes are one IEEE binary16 | round each number to `float32`, then to binary16, each time to the nearest and on a tie to the even one; refuse the vector if a result is infinite or NaN (from 65,520 on); then the byte `05` |
 | `int8` | each byte is a two's complement integer | each number has to be a whole number from -128 to 127 |
 | `uint8` | each byte is an unsigned integer | each number has to be a whole number from 0 to 255 |
@@ -61,6 +61,10 @@ A column declared with `n` numbers takes a blob only if it is a vector of the co
 For `int8`, `uint8`, and `bit`, nothing is rounded: check the number as it was given, before you narrow it, so that 1.000000001 is refused. Negative zero is 0.
 
 Examples: `int8` of `[-128, 127]` is `80 7f 06`, `int8` of `[-1]` is `ff 00 07`, and `bit` of `[1,0,0,0,0,0,1,1]` is `83 00 0b`.
+
+## binary_quantize
+
+From 0.14.0, [`binary_quantize`](cypher.md#bits-of-a-float-vector) makes a `bit` blob of a float vector. Round each number to `float32`, to the nearest and on a tie to the even one, and refuse the vector if a result is infinite or NaN. Then the bit of a number is 1 where the `float32` value is above 0, and 0 otherwise. So 1e-46, which rounds to 0, gives the bit 0, and 1e39, which rounds to infinity, is refused. Write the bits as the `bit` type: their count has to be a multiple of 8, and at least 8. A vector blob as the input is read as its numbers first. The SQL function also refuses a vector of more than 4096 numbers.
 
 ## sq8, sq4, and sq2
 
@@ -259,13 +263,14 @@ A conversion between types reads the numbers as `float32` and writes them as the
 
 ## Golden vectors
 
-[`vectors.json`](https://github.com/humemai/humemdb/blob/main/crates/humemdb-vector-form/golden/vectors.json) has three lists.
+[`vectors.json`](https://github.com/humemai/humemdb/blob/main/crates/humemdb-vector-form/golden/vectors.json) has four lists.
 
 | List | Each entry | What a port checks |
 |---|---|---|
 | `cases` | `type`, `numbers`, `blob` in hex, `read` | writing `numbers` gives `blob`; reading `blob` gives `read`; writing `read` gives `blob` |
 | `refused` | `type`, `numbers` | writing them is refused |
 | `no_vectors` | `blob` in hex | the blob is not a vector |
+| `binary_quantize` | `numbers`, `blob` in hex or `null` | `binary_quantize` of `numbers` gives `blob`; where it is `null`, the numbers are refused |
 
 Read each entry of `numbers` as a `float64`. The entries of `read` are the exact `float32` values, written as `float64`. Compare them bit for bit, so that `-0.0` and `0.0` differ.
 

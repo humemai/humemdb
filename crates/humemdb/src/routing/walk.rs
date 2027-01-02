@@ -14,8 +14,6 @@
 //! * `LIKE` of a column against a written pattern compares both in lower case ASCII;
 //! * `date` and `strftime` are a part of the text of a date, or of the text of a timestamp made from an epoch, and
 //!   `julianday` is the division SQLite does, of the milliseconds it counts; a value of another form gives up;
-//! * `group_concat` is `string_agg` with the same `ORDER BY`, and gives up when that order leaves two values free
-//!   to change places;
 //! * `sum` of a condition adds it as 0 and 1;
 //! * `CAST` of a REAL to an INTEGER truncates first;
 //! * `round` is `humemdb_round`, which asks SQLite;
@@ -28,9 +26,9 @@
 //!   is counted (#737). NaN passes through `+ - *`, so one wrap around the whole chain is enough.
 use sqlite3_parser::ast::{
     As, CompoundOperator, CompoundSelect, Distinctness, Expr, FrameBound, FrameExclude, FrameMode,
-    FromClause, FunctionCallOrder, FunctionTail, JoinConstraint, JoinOperator, JoinType,
-    LikeOperator, Limit, Literal, Name, NullsOrder, OneSelect, Operator, Over, ResultColumn,
-    Select, SelectTable, SortOrder, SortedColumn, UnaryOperator, With,
+    FromClause, FunctionTail, JoinConstraint, JoinOperator, JoinType, LikeOperator, Limit, Literal,
+    Name, NullsOrder, OneSelect, Operator, Over, ResultColumn, Select, SelectTable, SortOrder,
+    SortedColumn, UnaryOperator, With,
 };
 
 use super::{
@@ -55,9 +53,6 @@ const DATE: &str = "([0-9]{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])|(0[13-9]|1
 const EPOCHS: (i64, i64) = (-62_135_596_800, 253_402_300_799);
 /// The milliseconds of SQLite's Julian day number at 1970-01-01 00:00, as SQLite counts a time.
 const JULIAN_1970_MS: i64 = 210_866_760_000_000;
-/// A `group_concat` of this many bytes or more is left to SQLite, which refuses one whose bytes and the NUL after
-/// them pass its limit: this in a restricted database and larger in others. DuckDB has none.
-const MAX_CONCAT: i32 = 128 << 20;
 /// The most `humemdb_nan_null` inside one another that the text inside one more may hold.
 const MAX_WRAPS: usize = 8;
 const TOO_DEEP: &str = "the statement is nested too deeply to check";
@@ -108,10 +103,6 @@ struct Walk<'c> {
     named_ctes: usize,
     /// The outer joins walked so far, a table of `WITH` counted each time it is read.
     outer_joins: usize,
-    /// The expressions whose value the answer holds for every group: where a `group_concat` may stand. SQLite
-    /// raises on a text over its limit while it adds the rows, and DuckDB checks the length only of a value that
-    /// it reads.
-    answered: Vec<usize>,
 }
 
 /// A name of a `WITH`. Its table gets a name of the router's own in the text for DuckDB, so that DuckDB resolves
@@ -157,7 +148,6 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(Stri
         ctes: Vec::new(),
         named_ctes: 0,
         outer_joins: 0,
-        answered: Vec::new(),
     };
     let (_, sql) = walk.select(s, None, false, 0)?;
     // `HAVING` that DuckDB can decide without the groups drops the sums of integers with them (#738, #768)
@@ -409,24 +399,6 @@ fn written_date(raw: &str) -> bool {
         _ => 0,
     };
     (1..=days).contains(&day) && number(11, 13) < 24 && number(14, 16) < 60 && number(17, 19) < 60
-}
-
-/// Which node of the tree an expression is.
-fn address(e: &Expr<'_>) -> usize {
-    std::ptr::from_ref(e) as usize
-}
-
-/// The expression whose value a result column holds for every group: the column itself, or the first argument of a
-/// `coalesce` there.
-fn whole_value<'a, 'b>(e: &'a Expr<'b>) -> &'a Expr<'b> {
-    match unbracketed(e) {
-        Expr::FunctionCall {
-            name,
-            args: Some(args),
-            ..
-        } if choosing(name.0) && !args.is_empty() => unbracketed(&args[0]),
-        e => e,
-    }
 }
 
 /// A `CASE` whose results are each a written `0`, `1`, or NULL.
@@ -1146,10 +1118,6 @@ impl Walk<'_> {
                         items.push(format!("{}.*", ident(n.0)?));
                     }
                     ResultColumn::Expr(e, alias) => {
-                        // a `HAVING` or a `LIMIT` drops rows after DuckDB's aggregate and before its check
-                        if top && having.is_none() && limit.is_none() {
-                            w.answered.push(address(whole_value(e)));
-                        }
                         // a BLOB column may leave the statement only as it is, under its own name
                         let plain = top
                             && alias.is_none()
@@ -1947,12 +1915,12 @@ impl Walk<'_> {
         let (inside, seen) = self.part(|this| {
             let mut partition = Vec::new();
             for e in w.partition_by.unwrap_or_default() {
-                partition.push(this.repeated_term(e, scope, depth, "inside OVER")?);
+                partition.push(this.window_term(e, scope, depth)?);
             }
             let mut order = Vec::new();
             for t in w.order_by.unwrap_or_default() {
                 rules::sort_term(&t.expr)?;
-                let term = this.repeated_term(&t.expr, scope, depth, "inside OVER")?;
+                let term = this.window_term(&t.expr, scope, depth)?;
                 // SQLite's NULL is below every value, which is written out
                 let (way, nulls) = match t.order {
                     Some(SortOrder::Desc) => ("DESC", NullsOrder::Last),
@@ -2067,148 +2035,19 @@ impl Walk<'_> {
         Ok(Node { ex, sql })
     }
 
-    /// A term of `PARTITION BY` or `ORDER BY` in `OVER`, or of the `ORDER BY` of `group_concat`: one that a check
-    /// for ties writes a second time.
-    fn repeated_term(
-        &mut self,
-        e: &Expr<'_>,
-        scope: &Scope<'_>,
-        depth: usize,
-        place: &str,
-    ) -> R<String> {
+    /// A term of `PARTITION BY` or `ORDER BY` in `OVER`.
+    fn window_term(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<String> {
         if constant(e) || matches!(unbracketed(e), Expr::Literal(_)) {
-            return Err(format!("a constant {place}"));
+            return Err("a constant inside OVER".into());
         }
         let node = self.expr(e, scope, depth)?;
         if matches!(node.ex.t, T::Unknown | T::Blob) {
-            return Err(format!("an unknown value or a BLOB {place}"));
+            return Err("an unknown value or a BLOB inside OVER".into());
         }
         if node.sql.contains('?') || node.sql.contains("SELECT ") {
-            return Err(format!("a parameter or a subquery {place}"));
+            return Err("a parameter or a subquery inside OVER".into());
         }
         Ok(node.sql)
-    }
-
-    /// `group_concat(x [, 'sep'] ORDER BY ...)`, and `string_agg` of the same. Its text follows from the order of the
-    /// rows: SQLite takes that of its scan where no `ORDER BY` inside it says another, which DuckDB does not share, and
-    /// rows that tie in it come in any order. So an `ORDER BY` is needed, and the read gives up when two rows of a
-    /// group tie in it with different values. A REAL value is written otherwise by DuckDB.
-    fn group_concat(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
-        let Expr::FunctionCall {
-            name,
-            distinctness,
-            args,
-            order_by,
-            filter_over,
-        } = e
-        else {
-            return Err("an expression that has no rule".into());
-        };
-        let name = name.0.to_ascii_lowercase();
-        if *distinctness == Some(Distinctness::Distinct) {
-            return Err(format!("`{name}` of DISTINCT values is not checked"));
-        }
-        let (x, separator) = match args.unwrap_or_default() {
-            [x] if name == "group_concat" => (x, "','"),
-            [x, Expr::Literal(Literal::String(s))] => (x, *s),
-            _ => {
-                return Err(format!(
-                    "`{name}` with a separator that is not a written text, or another number of arguments"
-                ));
-            }
-        };
-        let Some(FunctionCallOrder::SortList(order)) = order_by else {
-            return Err(format!(
-                "`{name}` without `ORDER BY` inside it: the order of the rows decides its text"
-            ));
-        };
-        if !self.answered.contains(&address(e)) {
-            return Err(format!(
-                "`{name}` other than as a result column of the outer SELECT, without `HAVING` and `LIMIT`: DuckDB may skip the length that SQLite raises on"
-            ));
-        }
-        self.seen.aggregate = true;
-        let (folds, choice) = (self.seen.folds, self.seen.choice);
-        let mark = self.loose.len();
-        let value = self.expr(x, scope, depth)?;
-        if !matches!(value.ex.t, T::Integer | T::Text) || value.ex.cond {
-            return Err(format!(
-                "`{name}` of a value that is not known to be TEXT or an INTEGER: DuckDB writes a REAL another way"
-            ));
-        }
-        if value.sql.contains('?') || value.sql.contains("SELECT ") {
-            return Err(format!("a parameter or a subquery inside `{name}`"));
-        }
-        let (mut terms, mut keys) = (Vec::new(), Vec::new());
-        for t in order.iter() {
-            let key =
-                self.repeated_term(&t.expr, scope, depth, "in the ORDER BY of an aggregate")?;
-            // SQLite's NULL is below every value, which is written out
-            let (way, nulls) = match t.order {
-                Some(SortOrder::Desc) => ("DESC", NullsOrder::Last),
-                _ => ("ASC", NullsOrder::First),
-            };
-            let nulls = match t.nulls.unwrap_or(nulls) {
-                NullsOrder::First => "FIRST",
-                NullsOrder::Last => "LAST",
-            };
-            terms.push(format!("{key} {way} NULLS {nulls}"));
-            keys.push(key);
-        }
-        let filter = filter_over.as_ref().and_then(|t| t.filter_clause);
-        let filtered = self.filter(filter, scope, depth)?;
-        if filtered.contains('?') {
-            return Err(format!("a parameter in the `FILTER` of `{name}`"));
-        }
-        self.own_columns(mark, scope)?;
-        // DuckDB knows no `group_concat` before it reads the rows
-        self.seen.folds = folds;
-        self.seen.choice = choice;
-
-        let x = &value.sql;
-        let text = if value.ex.t == T::Integer {
-            format!("CAST({x} AS VARCHAR)")
-        } else {
-            x.clone()
-        };
-        let joined = format!(
-            "string_agg({text}, {separator} ORDER BY {}){filtered}",
-            terms.join(", ")
-        );
-        let mut sql = String::from("CASE");
-        // rows with equal values may change places: a sort by the value itself needs no check
-        if !keys
-            .iter()
-            .any(|k| without_brackets(k) == without_brackets(x))
-        {
-            // the rows that give a value: those of the FILTER that are not NULL
-            let given = match filtered.strip_prefix(" FILTER (WHERE ") {
-                Some(rest) => format!(" FILTER (WHERE {x} IS NOT NULL AND {rest}"),
-                None => format!(" FILTER (WHERE {x} IS NOT NULL)"),
-            };
-            let keys = keys.join(", ");
-            sql.push_str(&format!(
-                " WHEN count(DISTINCT row({keys})){given} < count(DISTINCT row({keys}, {x})){given} THEN error('{GAVE_UP}rows tie in the ORDER BY of an aggregate')"
-            ));
-        }
-        // SQLite also puts the sort keys and the value of a row into one record of that limit, a key as often as
-        // it is written: `ORDER BY s` holds `s` twice. 9 bytes are room for a number and its place in the header.
-        let record: Vec<String> = keys
-            .iter()
-            .chain([x])
-            .map(|t| format!("coalesce(strlen(CAST({t} AS VARCHAR)), 0) + 9"))
-            .collect();
-        sql.push_str(&format!(
-            " WHEN max({} + strlen({separator})) >= {MAX_CONCAT} - 1024 THEN error('{GAVE_UP}a text longer than SQLite may take')",
-            record.join(" + ")
-        ));
-        sql.push_str(&format!(
-            " WHEN strlen({joined}) >= {MAX_CONCAT} THEN error('{GAVE_UP}a text longer than SQLite may take') ELSE {joined} END"
-        ));
-        Ok(Node {
-            ex: Ex::new(T::Text),
-            sql,
-        })
     }
 
     /// The text of ` FILTER (WHERE ...)`, empty without one. Both engines give an aggregate the rows whose
@@ -2413,10 +2252,6 @@ impl Walk<'_> {
         let (filter, over) = filter_over
             .as_ref()
             .map_or((None, None), |t| (t.filter_clause, t.over_clause));
-        let scalar = name.0.to_ascii_lowercase();
-        if matches!(scalar.as_str(), "group_concat" | "string_agg") && over.is_none() {
-            return self.group_concat(e, scope, depth);
-        }
         if order_by.is_some() {
             return Err("`ORDER BY` inside a function is not checked".into());
         }
@@ -2427,6 +2262,7 @@ impl Walk<'_> {
             let args = args.unwrap_or_default();
             return self.window(name.0, Some(args), filter, over, scope, depth);
         }
+        let scalar = name.0.to_ascii_lowercase();
         if matches!(
             scalar.as_str(),
             "round" | "substr" | "substring" | "strftime" | "date" | "julianday"

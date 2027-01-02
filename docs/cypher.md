@@ -1385,10 +1385,10 @@ Measured on 100,000 vectors of two real sets, recall@10 of 1,000 queries by cosi
 | `vector` (float32) | 820 MB | 1042 MB | 1.000 | 0.990 | 411 MB | 509 MB | 1.000 | 0.989 |
 | `halfvec` (float16) | 411 MB | 633 MB | 1.000 | 0.991 | 205 MB | 304 MB | 1.000 | 0.988 |
 | `sq8vec` | 205 MB | 427 MB | 0.997 | 0.988 | 82 MB | 181 MB | 0.973 | 0.965 |
-| `sq4vec` | 82 MB | 304 MB | 0.960 | 0.952 | 41 MB | 140 MB | 0.704 | 0.700 |
-| `sq2vec` | 41 MB | 263 MB | 0.889 | 0.884 | 22 MB | 120 MB | 0.007 | 0.022 |
+| `sq4vec` | 82 MB | 304 MB | 0.959 | 0.952 | 41 MB | 140 MB | 0.706 | 0.701 |
+| `sq2vec` | 41 MB | 263 MB | 0.889 | 0.885 | 22 MB | 120 MB | 0.007 | 0.021 |
 
-**Measure on your own data before you drop the floats.** How much is lost depends on the model. These Cohere vectors have a few numbers about twenty times as large as the usual one: a search of every row finds 0.704 of the right rows with `sq4vec` and 0.007 with `sq2vec`.
+**Measure on your own data before you drop the floats.** How much is lost depends on the model. These Cohere vectors have a few numbers about twenty times as large as the usual one: a search of every row finds 0.706 of the right rows with `sq4vec` and 0.007 with `sq2vec`.
 
 ### 16 bits
 

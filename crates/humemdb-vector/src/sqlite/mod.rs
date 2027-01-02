@@ -429,7 +429,12 @@ fn make(
     let dimensions = vectors.dimensions;
     check_name(name)?;
     if dimensions.is_some_and(|d| !vectors.vector_type.takes(d)) {
-        return Err(fail("a bit vector has a multiple of 8 dimensions"));
+        let t = vectors.vector_type;
+        return Err(fail(format!(
+            "a {} vector has a multiple of {} dimensions",
+            t.name(),
+            t.per_byte()
+        )));
     }
     if !graph.is_valid() {
         let (degrees, lists) = (GraphSettings::MAX_DEGREES, GraphSettings::BUILD_LIST_SIZES);

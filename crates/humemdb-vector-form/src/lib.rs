@@ -383,11 +383,8 @@ impl VectorType {
         };
         let codes: Vec<u8> = v.iter().map(|x| step(*x, low, high, top).0).collect();
         // Codes that reach both ends of a range that is not close are what reading back and writing gives again. They are taken
-        // without a look at their error where the search leaves no doubt: its gain is more than a histogram can be wrong by, and
-        // the steps are so wide that rounding the numbers of the codes to float32 changes little, which is 1024 gaps between
-        // float32 numbers or more (`close` of 512 times as many steps).
-        let wide = !close(low, high, 512 * top);
-        if clear && wide && codes.contains(&0) && codes.contains(&(top as u8)) {
+        // without a look at their error where the search leaves no doubt that it is less than that of the whole range.
+        if clear && !close(low, high, top) && codes.contains(&0) && codes.contains(&(top as u8)) {
             return Ok(self.ranged(&codes, low, high));
         }
         // Else the numbers that the codes stand for, over their own whole range, where that loses less than the whole range of `v`.
@@ -573,7 +570,8 @@ fn ends(v: &[f32]) -> (f32, f32) {
 struct Fitted {
     low: f32,
     high: f32,
-    /// whether the error found is a fiftieth or more under the least that the whole range can have
+    /// whether its squared error is less than that of the whole range for certain, and not only by what the histogram and
+    /// float64 arithmetic say, which know nothing of the rounding of the numbers of the codes to float32
     clear: bool,
 }
 
@@ -676,7 +674,15 @@ fn fitted(v: &[f32], min: f32, max: f32, top: u32) -> Option<Fitted> {
     (best != (0.0, 1.0)).then(|| Fitted {
         low: back(best.0) + 0.0,
         high: back(best.1) + 0.0,
-        clear: whole.is_some_and(|whole| least < 0.98 * whole),
+        clear: whole.is_some_and(|whole: f64| {
+            // The rounding moves a number by at most a gap between float32 numbers at the ends, and so the square root of a
+            // sum of squared errors by that times the root of the count: 4 of them cover both ranges and their ends. The sums
+            // themselves are good to far less than 1e-12 for each number.
+            let far = (min.abs().max((min + width).abs())) as f32;
+            let rounding = 4.0 * f64::from(far.next_up() - far) / width * n.sqrt();
+            let noise = 1e-12 * n;
+            (least + noise).max(0.0).sqrt() + rounding < (whole - noise).max(0.0).sqrt()
+        }),
     })
 }
 
@@ -996,6 +1002,11 @@ mod tests {
         let back = decode(&Sq4.encode(&tied).unwrap()).unwrap();
         let whole = decode(&Sq4.scaled(&tied)).unwrap();
         assert!(squared_error(&tied, &back) <= squared_error(&tied, &whole));
+        // numbers so close to one another that rounding a fitted range to float32 loses more than the range gains
+        let close_by = [0, 5816, 1940, 5815].map(|gaps| f32::from_bits(1.0f32.to_bits() + gaps));
+        let back = decode(&Sq2.encode(&close_by).unwrap()).unwrap();
+        let whole = decode(&Sq2.scaled(&close_by)).unwrap();
+        assert!(squared_error(&close_by, &back) <= squared_error(&close_by, &whole));
         // skewed numbers, and ranges of a few float32 steps, where several codes stand for one number
         for t in [Sq4, Sq2] {
             for i in 0..2000 {

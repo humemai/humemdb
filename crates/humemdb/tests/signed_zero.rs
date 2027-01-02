@@ -244,6 +244,21 @@ fn a_tiny_value_marks_the_copy_as_a_minus_zero_does() {
     let sql =
         "SELECT max(a), min(a) FROM (SELECT g, avg(r) AS a FROM z WHERE id < 5 GROUP BY g) AS s";
     assert!(!gave_up(&db, sql, &[]));
+    // five `avg`s in one statement could divide a value that marks no copy down to zero: such a read is as one
+    // that computes a `-0.0`
+    let mut deep = "SELECT g, avg(r) AS a FROM z WHERE id < 5 GROUP BY g".to_string();
+    for n in 0..4 {
+        assert!(
+            !gave_up(&db, &format!("SELECT max(a) FROM ({deep}) AS s"), &[]),
+            "{n}"
+        );
+        deep = format!("SELECT g, avg(a) AS a FROM ({deep}) AS s{n} GROUP BY g");
+    }
+    assert!(gave_up(
+        &db,
+        &format!("SELECT max(a) FROM ({deep}) AS s"),
+        &[]
+    ));
     db.execute("UPDATE z SET r = ? WHERE id = 3", &[Value::Real(-5e-324)])
         .unwrap();
     assert!(gave_up(&db, sql, &[]));

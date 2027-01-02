@@ -628,8 +628,9 @@ struct Sidecar {
 }
 
 /// Whether reads that compute no `-0.0` of their own can give one with this value among their input: it is `-0.0`
-/// itself, or so small that an `avg` of sums with it can round to `-0.0`. A sum of doubles of at least 2^-500 in
-/// magnitude is zero or far above the range where a division by a count rounds to zero, also through `avg` of `avg`.
+/// itself, or so small that an `avg` of sums with it can round to `-0.0`. Sums of doubles of at least 2^-500 in
+/// magnitude are multiples of 2^-552, and each `avg` lowers that unit by less than 2^-116, so through the
+/// `avg`s of a statement (`AVERAGES_MAX` in `walk.rs`) no nonzero sum divides down to zero.
 fn can_sign_a_zero(f: f64) -> bool {
     /// 2^-500, about 3e-151.
     const SMALL: f64 = f64::from_bits((1023 - 500) << 52);
@@ -3721,22 +3722,25 @@ fn run_duck(
         let width = columns.len();
         let mut out = Rows::with_columns(columns.into());
         while let Some(row) = rs.next().map_err(duck_error)? {
+            let mut zero = false;
             for i in 0..width {
                 let v: D = row.get(i).map_err(duck_error)?;
                 let v = from_duck(v);
-                if zero_gives_up && matches!(v, Value::Real(z) if z == 0.0) {
-                    return Err(Error::Statement {
-                        code: "DuckDB".into(),
-                        message: format!(
-                            "{}a zero of a REAL, whose sign SQLite takes from the order of its scan",
-                            crate::exact_sum::GAVE_UP
-                        ),
-                    });
-                }
+                zero |= matches!(v, Value::Real(z) if z == 0.0);
                 out.push_value(v)?;
             }
+            // a row past the limit of the result is not part of the answer
             if !out.end_row()? {
                 break;
+            }
+            if zero && zero_gives_up {
+                return Err(Error::Statement {
+                    code: "DuckDB".into(),
+                    message: format!(
+                        "{}a zero of a REAL, whose sign SQLite takes from the order of its scan",
+                        crate::exact_sum::GAVE_UP
+                    ),
+                });
             }
         }
         Ok(out)

@@ -79,6 +79,8 @@ struct Walk<'c> {
     /// The statement can make a `-0.0` of its own: a `*` or `/` of REALs, `round`, or a written `-0.0`. A `+` and a
     /// `-` give one only from one (`-x` is written as `0 - x`), and `sum` starts at `0.0`.
     makes_negative_zero: bool,
+    /// The `avg`s written in the statement: one over another divides a tiny value again (see [`AVERAGES_MAX`]).
+    averages: usize,
     /// The expression being walked is an operand of a chain of `+ - *`, which is wrapped as a whole.
     chain: bool,
     /// The columns named so far that no aggregate has taken: the address of the scope that has the column,
@@ -115,6 +117,10 @@ struct CteDef {
     read: bool,
 }
 
+/// The most `avg`s of a statement through which a value of at least 2^-500 in magnitude cannot be divided down to
+/// `-0.0` (`analytics.rs`, `can_sign_a_zero`). With more, the read counts as one that may compute a `-0.0`.
+const AVERAGES_MAX: usize = 4;
+
 /// The text DuckDB gets for one `SELECT` and its [`ZeroChoice`], or why it stays on SQLite.
 pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(String, ZeroChoice)> {
     let mut walk = Walk {
@@ -127,6 +133,7 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(Stri
         decided_having: false,
         zero_choice: false,
         makes_negative_zero: false,
+        averages: 0,
         chain: false,
         loose: Vec::new(),
         grouping: Vec::new(),
@@ -140,7 +147,8 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<(Stri
     if walk.seen.int_sum && walk.decided_having {
         return Err("a sum of integers beside a HAVING that DuckDB may decide without the groups, where SQLite adds the sum".into());
     }
-    let zero = match (walk.zero_choice, walk.makes_negative_zero) {
+    let makes = walk.makes_negative_zero || walk.averages > AVERAGES_MAX;
+    let zero = match (walk.zero_choice, makes) {
         (false, _) => ZeroChoice::None,
         (true, false) => ZeroChoice::OfTheData,
         (true, true) => ZeroChoice::OfAny,
@@ -1777,6 +1785,7 @@ impl Walk<'_> {
             }
             Some([x]) if !ranking && !shifted => {
                 let x = self.expr(x, scope, depth)?;
+                self.averages += usize::from(name == "avg");
                 let ex = rules::aggregate(rules::aggregate_name(raw)?, &[x.ex], false)?;
                 let call = match (name.as_str(), x.ex.t) {
                     ("sum", T::Integer) => {
@@ -2169,6 +2178,7 @@ impl Walk<'_> {
             };
         }
         let f = rules::aggregate_name(name.0)?;
+        self.averages += usize::from(f == "avg");
         self.seen.aggregate = true;
         self.seen.extreme |= matches!(f, "min" | "max");
         let args = args.unwrap_or_default();

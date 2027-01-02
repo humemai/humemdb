@@ -294,7 +294,10 @@ def run(a, base, queries, truth, cutoff):
     ).fetchone()
     # a MinMax code (4 and 8 bits) also holds its range and compensation terms, a spherical code (1 and 2) its corrections
     expected = (dim * bits + 7) // 8 + (6 if bits <= 2 else 20 if bits <= 8 else 0)
-    check(count == n + 1 and shortest == longest == expected, "wrong code size")
+    # identical vectors share one code (Cohere's first 100,000 rows hold 9 repeats); one more code is the start point
+    distinct = db.execute("SELECT count(*) FROM (SELECT DISTINCT v FROM d)").fetchone()[0]
+    check(count == distinct + 1, f"{count} codes for {distinct} distinct vectors")
+    check(shortest == longest == expected, "wrong code size")
     for table, field in (("code", "code"), ("link", "links")):
         sql = f"SELECT sum(length({field})) FROM humemdb_vector_ix_{table}"
         build[f"{table}_bytes"] = db.execute(sql).fetchone()[0]

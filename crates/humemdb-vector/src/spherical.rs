@@ -37,9 +37,18 @@ pub(crate) fn max_dimensions(bits: usize) -> usize {
     usize::from(u16::MAX) / ((1 << bits) - 1)
 }
 
+fn length_of(v: &[f32]) -> f64 {
+    v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt()
+}
+
+/// Whether [`within`] would move `v`.
+pub(crate) fn outside(v: &[f32]) -> bool {
+    length_of(v) > RADIUS
+}
+
 /// Brings `v` within [`RADIUS`] of zero.
 pub(crate) fn within(v: &mut [f32]) {
-    let length = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+    let length = length_of(v);
     if length > RADIUS {
         let shorter = RADIUS / length;
         v.iter_mut()

@@ -391,3 +391,42 @@ fn drift_is_seen_where_every_other_slot_is_empty() {
     c.execute("DELETE FROM t WHERE id % 2 = 1", []).unwrap();
     assert_ne!(saved(&c).0, before);
 }
+
+/// A query farther out than a code can hold is compared with every row, and finds the nearest.
+#[test]
+fn a_query_that_no_code_can_hold_compares_every_row() {
+    for bits in [1, 2] {
+        let dir = Dir::new(&format!("sph-far-query-{bits}"));
+        let (c, mut r) = filled(&dir, Metric::L2, bits, 600);
+        let q = vector(&mut r, 1_000.0);
+        let want = nearest(&c, &q, 10, Metric::L2);
+        let before = compared_all();
+        let got = search(&c, &q, 10).unwrap();
+        assert_eq!(compared_all(), before + 1);
+        assert!(got.iter().all(|g| want.contains(&g.0)), "{bits}");
+    }
+}
+
+/// Rows of two places in turn again, and rows written that change nothing: every look takes rows of both places, and the
+/// quantizer stays.
+#[test]
+fn rows_of_two_places_in_turn_are_no_drift() {
+    let dir = Dir::new("sph-turns");
+    let c = open(&dir.db());
+    let mut r = Rng(1419);
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB); BEGIN")
+        .unwrap();
+    for id in 1..=2_000 {
+        let at = if id % 2 == 1 { HERE } else { -THERE };
+        insert(&c, id, &vector(&mut r, at));
+    }
+    create_index_with(&c, "i", "t", "v", WIDE, Metric::L2, settings(2)).unwrap();
+    c.execute_batch("COMMIT").unwrap();
+    let before = saved(&c).0;
+    c.execute(
+        "INSERT INTO t SELECT id + 10000, v FROM t WHERE id <= 1000",
+        [],
+    )
+    .unwrap();
+    assert_eq!(saved(&c).0, before);
+}

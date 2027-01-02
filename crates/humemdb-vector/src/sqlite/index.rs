@@ -49,6 +49,8 @@ const START_AT: usize = 256;
 const SAMPLE: usize = 1_000;
 /// The rows that a quantizer is trained on, at most.
 const TRAINING: usize = 25_000;
+/// And the most bytes that the numbers of those rows take: of vectors of more than 2,621 numbers fewer rows are taken.
+const TRAINING_BYTES: usize = 256 << 20;
 /// The written rows after which a quantizer is looked at again, at least, and one in this many rows of an index that has more.
 const LOOK_EVERY: (u64, u64) = (64, 5);
 /// The most threads that build a graph.
@@ -1370,13 +1372,17 @@ fn retrain(
     }
     count.execute([0])?;
     // a quantizer is trained on no fewer rows than a graph starts with
-    if rows < START_AT || !moved_away(conn, meta, coder)? {
+    // and on no fewer vectors that are apart: where the table holds fewer, the graph stays as it is
+    if rows < START_AT
+        || !moved_away(conn, meta, coder)?
+        || first_apart(conn, meta)?.ids.len() < START_AT
+    {
         return Ok(None);
     }
     for table in ["code", "link", "same", "hash"] {
         conn.execute(&format!("DELETE FROM main.{p}_{table}"), [])?;
     }
-    // without `center` there is no graph, also where the table no longer holds enough vectors that are apart to start one
+    // without `center` there is no graph, and `start` makes one
     conn.execute(
         &format!("DELETE FROM main.{p}_meta WHERE k IN ('center', 'scale', 'quantizer')"),
         [],
@@ -1401,7 +1407,8 @@ fn moved_away(conn: &Connection, meta: &Meta, coder: &Coder) -> Result<bool> {
     let mut seen = 0;
     let (mut mean, mut squares, mut n) = (vec![0.0f64; meta.dimensions], 0.0f64, 0usize);
     for i in 0..take {
-        let slot = first + (i * slots / take) as i64;
+        let (from, to) = (i * slots / take, (i + 1) * slots / take);
+        let slot = first + (from + (i.wrapping_mul(2_654_435_761) >> 16) % (to - from)) as i64;
         let next: Option<(i64, i64)> = named
             .query_row([slot], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
@@ -1604,6 +1611,39 @@ fn apart_from_all(others: &[f32], v: &[f32], cosine: bool) -> bool {
         .all(|(d, o)| *d > 1e-6 * usual && *d > 1e-10 * length.max(square(o)))
 }
 
+/// The first vectors of the table that are apart, no more than a graph starts with, their rows, and the number of rows with
+/// a vector.
+struct Apart {
+    vectors: Vec<f32>,
+    ids: Vec<i64>,
+    rows_held: usize,
+}
+
+fn first_apart(conn: &Connection, meta: &Meta) -> Result<Apart> {
+    let cosine = meta.cosine();
+    let mut apart = Apart {
+        vectors: Vec::new(),
+        ids: Vec::new(),
+        rows_held: 0,
+    };
+    let mut q = conn.prepare(&meta.rows_sql())?;
+    let mut rows = q.query([])?;
+    while let Some(r) = rows.next()? {
+        let Some(v) = meta.floats(r.get_ref(1)?)? else {
+            continue;
+        };
+        apart.rows_held += 1;
+        if apart.ids.len() < START_AT {
+            let v = prepare(v, cosine);
+            if apart_from_all(&apart.vectors, &v, cosine) {
+                apart.vectors.extend(v);
+                apart.ids.push(r.get(0)?);
+            }
+        }
+    }
+    Ok(apart)
+}
+
 /// Before the graph has started: counts `vector`, a row that was just written, or looks at the table; starts the graph once the table
 /// holds [`START_AT`] vectors that are apart. The vectors counted so far are kept in `first`, so that a write compares with them and
 /// looks at the table only when they are enough.
@@ -1631,29 +1671,12 @@ fn start(
             return Ok(None);
         }
     }
-    // the first vectors of the table that are apart, and the number of its rows with a vector
-    let mut first: Vec<f32> = Vec::new();
-    let mut first_ids: Vec<i64> = Vec::new();
-    let mut counted = 0;
-    let mut rows_held = 0usize;
-    {
-        let mut q = conn.prepare(&meta.rows_sql())?;
-        let mut rows = q.query([])?;
-        while let Some(r) = rows.next()? {
-            let Some(v) = meta.floats(r.get_ref(1)?)? else {
-                continue;
-            };
-            rows_held += 1;
-            if counted < START_AT {
-                let v = prepare(v, cosine);
-                if apart_from_all(&first, &v, cosine) {
-                    first.extend(v);
-                    first_ids.push(r.get(0)?);
-                    counted += 1;
-                }
-            }
-        }
-    }
+    let Apart {
+        vectors: first,
+        ids: first_ids,
+        rows_held,
+    } = first_apart(conn, meta)?;
+    let counted = first_ids.len();
     conn.execute(&format!("DELETE FROM main.{p}_first"), [])?;
     // no vector at all: the index may not have its dimensions yet
     if counted == 0 || !on_file(conn) {
@@ -1670,7 +1693,7 @@ fn start(
     let mut seen: HashSet<u64> = first.chunks_exact(meta.dimensions).map(hash).collect();
     let mut sample = first;
     let wanted = if meta.bits.trained() {
-        TRAINING - START_AT
+        TRAINING.min(TRAINING_BYTES / (meta.dimensions * size_of::<f32>())) - START_AT
     } else {
         SAMPLE
     };

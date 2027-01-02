@@ -261,6 +261,12 @@ impl Coder {
         moved
     }
 
+    /// Whether the code of `v` would be that of a point nearer the center: every vector that is farther out in the same
+    /// direction gets it, so a walk by it can leave out the nearest rows. Only spherical codes.
+    pub(crate) fn clips(&self, v: &[f32]) -> bool {
+        self.bits.trained() && spherical::outside(&self.moved(v))
+    }
+
     /// Whether the mean of rows that are `moved`, at `mean`, is farther from that of the training rows than `spread`, the
     /// squared distance of those rows from their own mean. Never for codes that are not trained.
     pub(crate) fn left_behind(&self, mean: &[f32], spread: f64) -> ANNResult<bool> {

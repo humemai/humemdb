@@ -434,3 +434,24 @@ fn the_relationships_that_plain_sql_tables_give_are_followed() {
         );
     }
 }
+
+#[test]
+fn a_call_leaves_the_search_from_the_rows_before_a_pattern() {
+    let db = Database::open_in_memory().unwrap();
+    fixture(&db);
+    // one row before `OPTIONAL MATCH`: each of the three tables of `link` is searched from it, and
+    // a call elsewhere in the statement must not turn that off
+    let q = "MATCH (a:person) WITH a LIMIT 1 \
+             OPTIONAL MATCH (a)-[:link]->(b) \
+             CALL page_rank('tagged') YIELD rank RETURN b.id, rank";
+    let sql = db
+        .explain(q, &[])
+        .unwrap()
+        .steps
+        .pop()
+        .unwrap()
+        .sql
+        .unwrap();
+    assert!(sql.contains("humemdb_rows"), "{sql}");
+    assert!(!db.cypher(q, &[]).unwrap().is_empty());
+}

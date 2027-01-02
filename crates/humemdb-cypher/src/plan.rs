@@ -934,7 +934,6 @@ impl<'a> Planner<'a> {
         if crate::prune::widest_join(plan) > MAX_JOINED_TABLES {
             return Err(self.too_many_tables());
         }
-        crate::prune::compute_graphs_once(plan);
         Ok(())
     }
 
@@ -1409,6 +1408,7 @@ pub(crate) fn plan_write(
     };
     p.prune(&mut read)?;
     p.restrict_later(&mut read);
+    crate::prune::compute_graphs_once(&mut read);
     let reading_binds = p.binds_of(&mut read);
     let returning = match returning {
         None => None,
@@ -2352,6 +2352,8 @@ impl Planner<'_> {
                 ));
             }
             self.restrict_later(&mut plan);
+            // after the seeding, which has to see a union to restrict its parts
+            crate::prune::compute_graphs_once(&mut plan);
             return Ok(plan);
         };
         self.union_dedup = !all;
@@ -2380,6 +2382,7 @@ impl Planner<'_> {
         let distinct = (!all).then(|| self.union_types.iter().map(|t| *t == Type::Json).collect());
         let mut plan = Plan::Union { inputs, distinct };
         self.restrict_later(&mut plan);
+        crate::prune::compute_graphs_once(&mut plan);
         Ok(plan)
     }
 

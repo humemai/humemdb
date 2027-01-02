@@ -454,6 +454,9 @@ pub enum Func {
     CountMatches,
     /// Internal only. The optional path's presence predicate and its ordered bindings.
     PathList,
+    /// Internal only. A value that carries its JSON type where a boolean is taken: a value of
+    /// another type raises.
+    Truth,
     Coalesce,
     ToLower,
     ToUpper,
@@ -890,6 +893,7 @@ fn vector_read(vars: &[Var], m: &Mapping, e: &Expr) -> Option<VectorRead> {
 fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
     match e {
         Expr::Var(v) => vars[*v].open_key,
+        Expr::Agg(Agg::Min | Agg::Max, _, Some(x)) => open_key(vars, m, x),
         // a property whose tables hold different kinds of value: each row tells its own (#1389)
         Expr::Prop(v, name) => mixed_kinds(m, vars, *v, name),
         // a value out of a map, a list, or a parameter that the query gives no type for, and a
@@ -1282,6 +1286,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
             Func::PathList => t(&args[1]),
+            Func::Truth => Type::Boolean,
             Func::Id => Type::Any,
             Func::Properties => Type::Map,
             Func::Apoc(Apoc::RemoveKeys | Apoc::Clean) => Type::Map,
@@ -3138,8 +3143,7 @@ impl Resolver<'_> {
                     return Err(refuse(self, f.span, SEARCH_FILTER_FIX));
                 }
                 let e = self.expr(f, false)?;
-                self.predicate(&e, f.span)?;
-                Some(e)
+                Some(self.predicate(e, f.span)?)
             }
             None => None,
         };
@@ -3161,8 +3165,7 @@ impl Resolver<'_> {
         let filter = match &mc.where_clause {
             Some(w) => {
                 let f = self.expr(w, false)?;
-                self.predicate(&f, w.span)?;
-                Some(f)
+                Some(self.predicate(f, w.span)?)
             }
             None => None,
         };
@@ -3205,8 +3208,7 @@ impl Resolver<'_> {
                     // it was an operand of `AND`
                     self.boolean_operand(&f, c.span)?;
                 }
-                self.predicate(&f, c.span)?;
-                filter.push(f);
+                filter.push(self.predicate(f, c.span)?);
             }
         }
         if !mc.optional && paths.iter().any(|p| p.shortest) {
@@ -3272,10 +3274,7 @@ impl Resolver<'_> {
             self.vars[rel].name.clone_from(&variable.text);
             let test = self
                 .with_element(variable, rel, |r| r.expr(predicate, false))
-                .and_then(|test| {
-                    self.element_predicate(&test, "a quantifier", condition.span)?;
-                    Ok(test)
-                });
+                .and_then(|test| self.element_predicate(test, "a quantifier", condition.span));
             match test {
                 Ok(test) if crate::plan::reads_only(&test, rel) => {
                     // one hop test would compare the stored values, so that 1 equals true
@@ -3892,8 +3891,7 @@ impl Resolver<'_> {
         let (paths, mut filter) = self.bind_paths(patterns, predicate, false)?;
         if let Some(w) = where_clause {
             let f = self.expr(w, false)?;
-            self.predicate(&f, w.span)?;
-            filter.push(f);
+            filter.push(self.predicate(f, w.span)?);
         }
         self.scope = scope;
         // a property that no table has, read on a variable of the braces, is null there and
@@ -4726,7 +4724,7 @@ impl Resolver<'_> {
                     }
                 }
                 let f = self.expr(w, false)?;
-                self.predicate(&f, w.span)?;
+                let f = self.predicate(f, w.span)?;
                 for (v, h, name) in extra {
                     self.scope.remove(&name);
                     if mentions(&f, h) {
@@ -4995,7 +4993,7 @@ impl Resolver<'_> {
                 let list = self.expr(list, false)?;
                 let var = self.element_var(&list, variable, "a quantifier", e.span)?;
                 let predicate = self.with_element(variable, var, |r| r.expr(predicate, false))?;
-                self.element_predicate(&predicate, "a quantifier", e.span)?;
+                let predicate = self.element_predicate(predicate, "a quantifier", e.span)?;
                 Expr::Quant(*kind, var, Box::new(list), Box::new(predicate))
             }
             K::ListComprehension {
@@ -5022,9 +5020,9 @@ impl Resolver<'_> {
                     };
                     Ok((p, item))
                 })?;
-                if let Some(p) = &predicate {
-                    self.element_predicate(p, "a list comprehension", e.span)?;
-                }
+                let predicate = predicate
+                    .map(|p| self.element_predicate(p, "a list comprehension", e.span))
+                    .transpose()?;
                 let t = type_of(self.m, &self.vars, &item);
                 if matches!(t, Type::Bytes | Type::Vector) {
                     return Err(self.refuse(
@@ -5144,6 +5142,7 @@ impl Resolver<'_> {
                 let x = self.boxed(x, agg)?;
                 if matches!(op, UnaryOp::Not) {
                     self.boolean_operand(&x, e.span)?;
+                    return Ok(Expr::Unary(*op, Box::new(self.truth(*x))));
                 } else {
                     let t = type_of(self.m, &self.vars, &x);
                     if not_number(&t) {
@@ -5169,6 +5168,12 @@ impl Resolver<'_> {
             K::Binary(op, a, b) => {
                 let (a, b) = (self.boxed(a, agg)?, self.boxed(b, agg)?);
                 self.check_binary(*op, &a, &b, e.span)?;
+                let (a, b) = match op {
+                    BinaryOp::And | BinaryOp::Or | BinaryOp::Xor => {
+                        (Box::new(self.truth(*a)), Box::new(self.truth(*b)))
+                    }
+                    _ => (a, b),
+                };
                 fold_equality(*op, &a, &b).unwrap_or(Expr::Binary(*op, a, b))
             }
             K::IsNull { negated, operand } => {
@@ -5215,9 +5220,14 @@ impl Resolver<'_> {
                     {
                         continue;
                     }
-                    if let Some(s) = &subject {
-                        self.path_comparison(BinaryOp::Eq, s, &w, e.span)?;
-                    }
+                    let w = match &subject {
+                        Some(s) => {
+                            self.path_comparison(BinaryOp::Eq, s, &w, e.span)?;
+                            w
+                        }
+                        // a searched `CASE` takes a boolean in each `WHEN`
+                        None => self.truth(w),
+                    };
                     bs.push((w, t));
                 }
                 let otherwise = otherwise.as_ref().map(|o| self.boxed(o, agg)).transpose()?;
@@ -5323,8 +5333,8 @@ impl Resolver<'_> {
     /// The predicate of a `WHERE` takes a boolean: a number or a string there is Neo4j's
     /// `TypeError` ("Don't know how to treat that as a predicate"), where SQLite would take a
     /// number other than 0 as true.
-    fn predicate(&self, x: &Expr, span: Span) -> Result<(), Error> {
-        let t = type_of(self.m, &self.vars, x);
+    fn predicate(&self, x: Expr, span: Span) -> Result<Expr, Error> {
+        let t = type_of(self.m, &self.vars, &x);
         if matches!(t, Type::Integer | Type::Float | Type::String) || t.is_temporal() {
             return Err(self.type_error(
                 "WHERE takes a boolean",
@@ -5333,7 +5343,17 @@ impl Resolver<'_> {
                 span,
             ));
         }
-        Ok(())
+        Ok(self.truth(x))
+    }
+
+    /// `x` where a boolean is taken. One that carries its JSON type is read only when it is a
+    /// boolean or null: SQL would take a stored 1 as true, and a text as false.
+    fn truth(&self, x: Expr) -> Expr {
+        if open_key(&self.vars, self.m, &x) {
+            Expr::Call(Func::Truth, vec![x])
+        } else {
+            x
+        }
     }
 
     /// An operand whose type the mapping or the query gives and that the operator or function
@@ -5417,8 +5437,8 @@ impl Resolver<'_> {
         out
     }
 
-    fn element_predicate(&self, p: &Expr, what: &str, span: Span) -> Result<(), Error> {
-        let t = type_of(self.m, &self.vars, p);
+    fn element_predicate(&self, p: Expr, what: &str, span: Span) -> Result<Expr, Error> {
+        let t = type_of(self.m, &self.vars, &p);
         if !matches!(t, Type::Boolean | Type::Null | Type::Any) {
             return Err(self.semantic(
                 "SyntaxError",
@@ -5426,7 +5446,7 @@ impl Resolver<'_> {
                 span,
             ));
         }
-        Ok(())
+        Ok(self.truth(p))
     }
 
     /// Only direct membership has both the pattern binding and the original

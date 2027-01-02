@@ -38,7 +38,8 @@ Which reads may use the copy is decided from the parsed statement, with the type
 | `CASE`, `coalesce`, `ifnull` | the branches have one type; in `sum` and `avg` a written `0` may stand beside REALs, and a `sum` whose rows were all `0` or NULL, with a `0` among them, runs on SQLite, where it is the INTEGER 0 |
 | `LIKE`, `NOT LIKE` | a TEXT column against a written pattern, without `ESCAPE` |
 | `substr` | a TEXT column, a written start of 1 or more and length |
-| `strftime` | `'%Y'`, `'%m'`, `'%d'`, `'%Y-%m'`, or `'%Y-%m-%d'` of a TEXT column that holds `YYYY-MM-DD`, with or without `HH:MM[:SS]`; other text in a row sends the read to SQLite |
+| `strftime`, `date`, `julianday` | from 0.14.0 for `date`, `julianday`, and `'unixepoch'`. The time is a TEXT column (or, from 0.14.0, a written date) that holds `YYYY-MM-DD`, with or without `HH:MM[:SS]` or `THH:MM[:SS]`, or an INTEGER column with `'unixepoch'` and seconds of the years 1 to 9999. Any other value in a row sends the read to SQLite, among them a fraction of a second, a time zone, `'now'`, and a day that its month lacks. No other modifier. `strftime` takes `'%Y'`, `'%m'`, `'%d'`, `'%Y-%m'`, or `'%Y-%m-%d'` |
+| `sum` of a condition, or of a `CASE` whose results are `0`, `1`, or NULL | from 0.14.0, as in `sum(score > 5)`. Such a sum cannot overflow, so what is refused below for sums of integers does not hold for it. A window sum of such a `CASE` below the outer `SELECT` is still refused |
 | `CAST` | to INTEGER or REAL from a number, to TEXT from an INTEGER or a TEXT, and to INTEGER from `strftime` |
 | `FILTER (WHERE ...)` behind `count`, `sum`, `avg`, `min`, `max` | the condition is one that `WHERE` may use, without a subquery |
 | `row_number`, `rank`, `dense_rank`, `lag`, `lead` with `OVER` | there is an `ORDER BY` in `OVER`; `lag` and `lead` take a written integer offset and a written default of the value's type |

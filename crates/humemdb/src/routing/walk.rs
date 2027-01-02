@@ -12,7 +12,10 @@
 //!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
 //! * `a / b` with a REAL among them is `a / NULLIF(b, 0)`, a part of such a chain;
 //! * `LIKE` of a column against a written pattern compares both in lower case ASCII;
-//! * `strftime` is a part of the text of a date, and `CAST` of a REAL to an INTEGER truncates first;
+//! * `date` and `strftime` are a part of the text of a date, or of the text of a timestamp made from an epoch, and
+//!   `julianday` is the division SQLite does, of the milliseconds it counts; a value of another form gives up;
+//! * `sum` of a condition adds it as 0 and 1;
+//! * `CAST` of a REAL to an INTEGER truncates first;
 //! * `round` is `humemdb_round`, which asks SQLite;
 //! * in `OVER`, `ORDER BY` says where NULL goes; where the order of tied rows decides the answer, each row
 //!   first looks for a row that ties with it (`lag` and `lead` also beside it, or in the whole partition when they
@@ -46,6 +49,10 @@ const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 /// A date that SQLite and the text agree on: a day that its month has, and no time that rolls over to the next.
 const DATE: &str = "([0-9]{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)([ T]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]){0,1}){0,1}";
+/// The seconds since 1970 of the first and the last moment of the years 1 to 9999.
+const EPOCHS: (i64, i64) = (-62_135_596_800, 253_402_300_799);
+/// The milliseconds of SQLite's Julian day number at 1970-01-01 00:00, as SQLite counts a time.
+const JULIAN_1970_MS: i64 = 210_866_760_000_000;
 /// The most `humemdb_nan_null` inside one another that the text inside one more may hold.
 const MAX_WRAPS: usize = 8;
 const TOO_DEEP: &str = "the statement is nested too deeply to check";
@@ -319,6 +326,97 @@ fn wraps_deep(sql: &str) -> usize {
         }
     }
     most
+}
+
+/// A checked time value of a date function.
+struct Moment {
+    /// The column or the written date, as DuckDB gets it.
+    value: String,
+    /// The condition under which the value is one that SQLite and DuckDB read alike.
+    usual: String,
+    /// The value is seconds since 1970, not text.
+    epoch: bool,
+    /// What another value is, for the reason.
+    other: &'static str,
+}
+
+impl Moment {
+    /// The time as text, `YYYY-MM-DD` first.
+    fn text(&self) -> String {
+        if self.epoch {
+            format!("CAST(make_timestamp({} * 1000000) AS VARCHAR)", self.value)
+        } else {
+            self.value.clone()
+        }
+    }
+
+    /// `result`, of the type `t`, for a NULL or a usual value; any other gives up.
+    fn node(&self, t: T, result: &str) -> Node {
+        let Moment {
+            value,
+            usual,
+            other,
+            ..
+        } = self;
+        Node {
+            ex: Ex::new(t),
+            sql: format!(
+                "(CASE WHEN {value} IS NULL THEN NULL WHEN {usual} THEN {result} ELSE error('{GAVE_UP}{other}') END)"
+            ),
+        }
+    }
+}
+
+/// Whether a written text, quotes included, is a date as [`DATE`] takes one.
+fn written_date(raw: &str) -> bool {
+    let Some(text) = raw.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) else {
+        return false;
+    };
+    let b = text.as_bytes();
+    // `d` is a digit; every other byte is itself, with `T` also for the space
+    let shaped = |shape: &[u8]| {
+        b.len() == shape.len()
+            && b.iter().zip(shape).all(|(c, s)| match s {
+                b'd' => c.is_ascii_digit(),
+                b' ' => matches!(c, b' ' | b'T'),
+                s => c == s,
+            })
+    };
+    if !(shaped(b"dddd-dd-dd") || shaped(b"dddd-dd-dd dd:dd") || shaped(b"dddd-dd-dd dd:dd:dd")) {
+        return false;
+    }
+    let number = |from: usize, to: usize| {
+        text.get(from..to)
+            .map_or(0, |d| d.parse::<u32>().unwrap_or(u32::MAX))
+    };
+    let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    (1..=days).contains(&day) && number(11, 13) < 24 && number(14, 16) < 60 && number(17, 19) < 60
+}
+
+/// A `CASE` whose results are each a written `0`, `1`, or NULL.
+fn zero_or_one(e: &Expr<'_>) -> bool {
+    let Expr::Case {
+        when_then_pairs,
+        else_expr,
+        ..
+    } = unbracketed(e)
+    else {
+        return false;
+    };
+    let small = |e: &Expr<'_>| match unbracketed(e) {
+        Expr::Literal(Literal::Numeric(n)) => matches!(*n, "0" | "1"),
+        Expr::Literal(Literal::Null) => true,
+        _ => false,
+    };
+    when_then_pairs.iter().all(|(_, then)| small(then)) && else_expr.is_none_or(small)
 }
 
 /// `coalesce` or `ifnull`.
@@ -1787,9 +1885,14 @@ impl Walk<'_> {
                 let x = self.expr(x, scope, depth)?;
                 self.averages += usize::from(name == "avg");
                 let ex = rules::aggregate(rules::aggregate_name(raw)?, &[x.ex], false)?;
+                let mut value = x.sql;
+                if name == "sum" && x.ex.cond {
+                    // as in a plain `sum`: a BOOLEAN to DuckDB, and a sum of 0 and 1 cannot overflow
+                    value = format!("CAST({value} AS BIGINT)");
+                }
                 let call = match (name.as_str(), x.ex.t) {
                     ("sum", T::Integer) => {
-                        self.seen.int_sum = true;
+                        self.seen.int_sum |= !x.ex.cond;
                         "humemdb_sum_int"
                     }
                     ("sum", _) => "humemdb_sum_real",
@@ -1797,7 +1900,7 @@ impl Walk<'_> {
                     ("avg", _) => "humemdb_avg_real",
                     _ => name.as_str(),
                 };
-                (format!("{call}({})", x.sql), ex)
+                (format!("{call}({value})"), ex)
             }
             _ => return Err(format!("window function `{name}` with these arguments")),
         };
@@ -2162,7 +2265,7 @@ impl Walk<'_> {
         let scalar = name.0.to_ascii_lowercase();
         if matches!(
             scalar.as_str(),
-            "round" | "substr" | "substring" | "strftime"
+            "round" | "substr" | "substring" | "strftime" | "date" | "julianday"
         ) {
             if filter.is_some() {
                 return Err("`FILTER` behind a function that is no aggregate".into());
@@ -2174,6 +2277,8 @@ impl Walk<'_> {
             return match scalar.as_str() {
                 "round" => self.round(args, scope, depth),
                 "strftime" => self.strftime(args, scope),
+                "date" => self.date(args, scope),
+                "julianday" => self.julianday(args, scope),
                 _ => self.substr(args, scope),
             };
         }
@@ -2230,9 +2335,21 @@ impl Walk<'_> {
         let distinct = *distinctness == Some(Distinctness::Distinct);
         let ex = rules::aggregate(f, &types, distinct)?;
         self.zero_choice |= matches!(f, "min" | "max") && ex.t == T::Real;
+        // a sum that adds 0 or 1 a row cannot pass 64 bits, so it raises in neither engine, and the rules for sums
+        // of integers that SQLite may raise on do not hold for it
+        let mut bounded = false;
+        if f == "sum"
+            && let ([a], [t]) = (args, types.as_slice())
+        {
+            bounded = t.cond || zero_or_one(a);
+            if t.cond {
+                // a BOOLEAN to DuckDB, which adds no BOOLEAN
+                texts[0] = format!("CAST({} AS BIGINT)", texts[0]);
+            }
+        }
         let call = match (f, types.first().map(|a| a.t)) {
             ("sum", Some(T::Integer)) => {
-                self.seen.int_sum = true;
+                self.seen.int_sum |= !bounded;
                 "humemdb_sum_int"
             }
             ("sum", _) => "humemdb_sum_real",
@@ -2387,12 +2504,15 @@ impl Walk<'_> {
             unbracketed(e),
             Expr::Id(_) | Expr::Name(_) | Expr::Qualified(..)
         ) {
-            return Err("`LIKE`, `substr`, and `strftime` are checked for a column alone".into());
+            return Err(
+                "`LIKE`, `substr`, and a date function are checked for a column alone".into(),
+            );
         }
         let node = self.leaf(unbracketed(e), scope)?;
         if node.ex.t != T::Text {
             return Err(
-                "`LIKE`, `substr`, and `strftime` of a value that is not known to be TEXT".into(),
+                "`LIKE`, `substr`, and a date function of a value that is not known to be TEXT"
+                    .into(),
             );
         }
         Ok(node.sql)
@@ -2463,18 +2583,107 @@ impl Walk<'_> {
         })
     }
 
-    /// `strftime('%Y' | '%m' | '%d', column)` of a date written `YYYY-MM-DD`, with or without `HH:MM[:SS]`: a part
-    /// of the text. SQLite reads many other texts as a time, and any other one gives up.
+    /// The time value of `date`, `julianday`, and `strftime`: a TEXT column or a written date, or an INTEGER column
+    /// of seconds since 1970 with `'unixepoch'`. SQLite reads many other texts as a time (a time zone, a fraction,
+    /// `'now'`, a day that its month lacks) or as NULL, so a row with another one gives up.
+    fn moment(
+        &mut self,
+        what: &str,
+        x: &Expr<'_>,
+        modifiers: &[Expr<'_>],
+        scope: &Scope<'_>,
+    ) -> R<Moment> {
+        match modifiers {
+            [] => {
+                let value = match unbracketed(x) {
+                    Expr::Literal(Literal::String(d)) if written_date(d) => (*d).to_string(),
+                    Expr::Literal(_) => {
+                        return Err(format!(
+                            "`{what}` of a written value that is no date of the usual form"
+                        ));
+                    }
+                    _ => self.text_column(x, scope)?,
+                };
+                Ok(Moment {
+                    usual: format!("regexp_full_match({value}, '{DATE}')"),
+                    value,
+                    epoch: false,
+                    other: "a text that is no date of the usual form",
+                })
+            }
+            [Expr::Literal(Literal::String(m))] if m.eq_ignore_ascii_case("'unixepoch'") => {
+                let column = matches!(
+                    unbracketed(x),
+                    Expr::Id(_) | Expr::Name(_) | Expr::Qualified(..)
+                );
+                let node = column
+                    .then(|| self.leaf(unbracketed(x), scope))
+                    .transpose()?;
+                let Some(node) = node.filter(|n| n.ex.t == T::Integer && !n.ex.cond) else {
+                    return Err(format!(
+                        "`{what}` with `'unixepoch'` of a value that is not an INTEGER column"
+                    ));
+                };
+                let (first, last) = EPOCHS;
+                // 64 bits: a column of a subquery may have 32 in DuckDB, too few for the product of the seconds
+                let value = format!("CAST({} AS BIGINT)", node.sql);
+                Ok(Moment {
+                    usual: format!("{value} BETWEEN {first} AND {last}"),
+                    value,
+                    epoch: true,
+                    other: "seconds outside the years 1 to 9999",
+                })
+            }
+            _ => Err(format!("`{what}` with a modifier other than `'unixepoch'`")),
+        }
+    }
+
+    /// `julianday(x)`: SQLite counts the milliseconds of the Julian day, and divides them by those of a day.
+    fn julianday(&mut self, args: &[Expr<'_>], scope: &Scope<'_>) -> R<Node> {
+        let Some((x, modifiers)) = args.split_first() else {
+            return Err("`julianday` of the time of the call".into());
+        };
+        let m = self.moment("julianday", x, modifiers, scope)?;
+        let v = &m.value;
+        let ms = if m.epoch {
+            format!("{v} * 1000 + {JULIAN_1970_MS}")
+        } else {
+            let part = |from: u32| format!("CAST(substr({v}, {from}, 2) AS BIGINT)");
+            format!(
+                "(CAST(substr({v}, 1, 10) AS DATE) - DATE '1970-01-01') * 86400000 + {JULIAN_1970_MS} \
+                 + CASE WHEN length({v}) > 10 THEN {} * 3600000 + {} * 60000 \
+                 + CASE WHEN length({v}) > 16 THEN {} * 1000 ELSE 0 END ELSE 0 END",
+                part(12),
+                part(15),
+                part(18)
+            )
+        };
+        Ok(m.node(
+            T::Real,
+            &format!("CAST({ms} AS DOUBLE) / CAST('86400000' AS DOUBLE)"),
+        ))
+    }
+
+    /// `date(x)`: the day of the text of the time.
+    fn date(&mut self, args: &[Expr<'_>], scope: &Scope<'_>) -> R<Node> {
+        let Some((x, modifiers)) = args.split_first() else {
+            return Err("`date` of the time of the call".into());
+        };
+        let m = self.moment("date", x, modifiers, scope)?;
+        let text = m.text();
+        Ok(m.node(T::Text, &format!("substr({text}, 1, 10)")))
+    }
+
+    /// `strftime` with one of a few formats, whose parts stand in the text of the time as the format writes them.
     fn strftime(&mut self, args: &[Expr<'_>], scope: &Scope<'_>) -> R<Node> {
-        let [Expr::Literal(Literal::String(format)), x] = args else {
-            return Err("`strftime` other than of one column with a written format".into());
+        let [Expr::Literal(Literal::String(format)), x, modifiers @ ..] = args else {
+            return Err("`strftime` other than of one time with a written format".into());
         };
         let (from, length) =
             match *format {
                 "'%Y'" => (1, 4),
                 "'%m'" => (6, 2),
                 "'%d'" => (9, 2),
-                // the parts that stand together in the text as the format writes them
                 "'%Y-%m'" => (1, 7),
                 "'%Y-%m-%d'" => (1, 10),
                 _ => return Err(
@@ -2482,13 +2691,9 @@ impl Walk<'_> {
                         .into(),
                 ),
             };
-        let x = self.text_column(x, scope)?;
-        Ok(Node {
-            ex: Ex::new(T::Text),
-            sql: format!(
-                "(CASE WHEN {x} IS NULL THEN NULL WHEN regexp_full_match({x}, '{DATE}') THEN substr({x}, {from}, {length}) ELSE error('{GAVE_UP}a text that is no date of the usual form') END)"
-            ),
-        })
+        let m = self.moment("strftime", x, modifiers, scope)?;
+        let text = m.text();
+        Ok(m.node(T::Text, &format!("substr({text}, {from}, {length})")))
     }
 
     fn cast(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {

@@ -2214,13 +2214,20 @@ mod tests {
             duck("SELECT sum(r * (1 - r)), avg(i + 1) FROM t", &[], &f).unwrap(),
             r#"SELECT humemdb_sum_real(humemdb_nan_null("t"."r" * ((1 - "t"."r")))), humemdb_avg_int(("t"."i" + 1)) FROM "t""#
         );
+        // a condition adds as 0 and 1
+        assert_eq!(
+            duck("SELECT sum(i = 1) FROM t", &[], &f).unwrap(),
+            r#"SELECT humemdb_sum_int(CAST(("t"."i" = 1) AS BIGINT)) FROM "t""#
+        );
+        assert_eq!(
+            duck("SELECT sum(c) FROM (SELECT i = 1 AS c FROM t) q", &[], &f).unwrap(),
+            r#"SELECT humemdb_sum_int(CAST("q"."c" AS BIGINT)) FROM (SELECT ("t"."i" = 1) AS "c" FROM "t") AS "q""#
+        );
         for no in [
             "SELECT avg(DISTINCT r) FROM t",
             "SELECT sum(DISTINCT i) FROM t",
             "SELECT sum(g || 'x') FROM t",
-            "SELECT sum(i = 1) FROM t",
             "SELECT sum(g) FROM t",
-            "SELECT sum(c) FROM (SELECT i = 1 AS c FROM t) q",
         ] {
             assert!(duck(no, &[], &f).is_err(), "{no}");
         }

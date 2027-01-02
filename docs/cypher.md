@@ -1459,8 +1459,8 @@ Recall@10 of each width, on 100,000 rows of float32 vectors and 1,000 queries, a
 | 16 | 0.999 | 0.999 | 0.988 | 0.988 |
 | 8 | 0.999 | 0.985 | 0.988 | 0.980 |
 | 4 | 0.998 | 0.791 | 0.988 | 0.892 |
-| 2 | 0.989 | 0.692 | 0.987 | 0.830 |
-| 1 | 0.875 | 0.431 | 0.967 | 0.677 |
+| 2 | 0.988 | 0.692 | 0.986 | 0.829 |
+| 1 | 0.876 | 0.431 | 0.967 | 0.677 |
 
 SIFT is BIGANN, 128 numbers, l2; its numbers are whole numbers up to 255, which float16 holds exactly. Cohere is Wikipedia, 768 numbers, cosine. "Codes only" is `search_oversampling=0`: the codes pick the 10 rows, with no rescoring. One build each ([the study](https://github.com/humemai/humemdb/blob/main/bench/vector-index/quantization/README.md#recall-only)).
 

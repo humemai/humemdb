@@ -100,6 +100,32 @@ pub(crate) fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
     }
 }
 
+/// Keep SQLite from flattening a `UNION ALL` of a statement that has a [`Plan::Graph`] into the
+/// statement, be it the node tables of the call or the labels of another pattern: each of its
+/// parts would then have the table function to itself, and compute the whole graph again. A
+/// `LIMIT` inside a join is what it does not flatten.
+pub(crate) fn compute_graphs_once(plan: &mut Plan) {
+    fn has_graph(p: &mut Plan) -> bool {
+        matches!(p, Plan::Graph { .. }) || parts(p).1.into_iter().any(has_graph)
+    }
+    fn limit_unions(p: &mut Plan) {
+        if let Plan::Derived { input, .. } = p
+            && matches!(**input, Plan::Union { distinct: None, .. })
+        {
+            let union = std::mem::replace(input.as_mut(), Plan::Unit);
+            **input = Plan::Limit {
+                input: Box::new(union),
+                skip: None,
+                limit: Some(SExpr::Int(-1)),
+            };
+        }
+        parts(p).1.into_iter().for_each(limit_unions);
+    }
+    if has_graph(plan) {
+        limit_unions(plan);
+    }
+}
+
 /// The direct subexpressions of an expression (not the plan of an `EXISTS`).
 pub(crate) fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
     match e {

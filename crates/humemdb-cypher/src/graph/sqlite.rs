@@ -140,7 +140,6 @@ struct Computed {
 struct Ticker<'a> {
     conn: &'a Connection,
     work: usize,
-    looked: bool,
 }
 
 impl Ticker<'_> {
@@ -148,15 +147,9 @@ impl Ticker<'_> {
         self.work += work;
         if self.work >= TICK_EVERY {
             self.work = 0;
-            self.looked = true;
             self.look()?;
         }
         Ok(())
-    }
-
-    /// One more look after work that was long enough for one.
-    fn finish(&self) -> Result<()> {
-        if self.looked { self.look() } else { Ok(()) }
     }
 
     fn look(&self) -> Result<()> {
@@ -181,11 +174,7 @@ fn reads<'c>(conn: &'c Connection, sql: &str, columns: usize) -> Result<rusqlite
 
 fn compute(conn: &Connection, arguments: [String; ARGUMENTS]) -> Result<Computed> {
     let [algorithm, node_sql, edge_sql] = &arguments;
-    let mut ticker = Ticker {
-        conn,
-        work: 0,
-        looked: false,
-    };
+    let mut ticker = Ticker { conn, work: 0 };
     let mut states: Vec<Vec<u8>> = Vec::new();
     let mut numbers: HashMap<Vec<u8>, u32> = HashMap::new();
     let mut statement = reads(conn, node_sql, 1)?;
@@ -240,8 +229,9 @@ fn compute(conn: &Connection, arguments: [String; ARGUMENTS]) -> Result<Computed
             .collect(),
         other => return Err(failed(format!("{FUNCTION}: no algorithm {other}"))),
     };
-    // a limit that passed during the last of the work stops the statement too
-    ticker.finish()?;
+    // a limit that passed during the computation stops the statement too, however little
+    // work it counted
+    ticker.look()?;
     Ok(Computed {
         arguments,
         states,

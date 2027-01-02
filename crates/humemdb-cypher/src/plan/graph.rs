@@ -47,12 +47,6 @@ impl Planner<'_> {
         if edges.len() > MAX_SELECTS || nodes.len() > MAX_SELECTS {
             return Err(self.refuse("read.call.graph", SELECTS_FIX));
         }
-        let mut rel = rel;
-        if nodes.len() > 1
-            && let SExpr::Column { alias, .. } = &self.cols[&g.node].id
-        {
-            compute_once(&mut rel, alias);
-        }
         let state = SExpr::Call(SqlFn::State, self.state(g.node, width));
         // the computation runs on SQLite, which has its function
         self.walked = true;
@@ -82,27 +76,5 @@ impl Planner<'_> {
                 None => joined,
             },
         )
-    }
-}
-
-/// Keep SQLite from flattening the union of several node tables, as `alias`, into the
-/// statement: each of its parts would then have the table function to itself, and compute the
-/// whole graph again. A `LIMIT` inside a join is what it does not flatten.
-fn compute_once(plan: &mut Plan, alias: &str) {
-    match plan {
-        Plan::Derived { input, alias: a } if a == alias => {
-            let union = std::mem::replace(input.as_mut(), Plan::Unit);
-            **input = Plan::Limit {
-                input: Box::new(union),
-                skip: None,
-                limit: Some(SExpr::Int(-1)),
-            };
-        }
-        Plan::Join { left, right, .. } => {
-            compute_once(left, alias);
-            compute_once(right, alias);
-        }
-        Plan::Filter { input, .. } => compute_once(input, alias),
-        _ => {}
     }
 }

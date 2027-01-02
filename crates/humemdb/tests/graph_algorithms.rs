@@ -122,6 +122,15 @@ fn the_rows_compose_with_the_statement_and_can_be_stored() {
         &[],
     )
     .unwrap();
+    db.execute_batch("ALTER TABLE person ADD component INTEGER")
+        .unwrap();
+    db.cypher(
+        "CALL weakly_connected_components('knows') YIELD node, group_id SET node.component = group_id",
+        &[],
+    )
+    .unwrap();
+    let q = "MATCH (p:person) RETURN p.component ORDER BY p.id";
+    assert_eq!(values(&db, q), [[int(0)], [int(0)], [int(0)], [int(1)]]);
     let q = "MATCH (p:person) WHERE p.score > 0.3 RETURN p.id";
     assert_eq!(values(&db, q), [[int(2)]]);
     // a relationship whose end does not exist is not in the graph
@@ -322,6 +331,10 @@ fn several_node_tables_are_computed_once() {
     for q in [
         "CALL page_rank('link') YIELD node, rank RETURN node.id, rank",
         "MATCH (t:tag) CALL page_rank('link') YIELD rank RETURN t.id, rank",
+        // the union of another pattern, before the call and after it
+        "MATCH (n:person|post) CALL page_rank('link') YIELD rank RETURN n.id, rank LIMIT 5",
+        "MATCH (n:person|post) CALL page_rank('tagged') YIELD rank RETURN n.id, rank LIMIT 5",
+        "CALL page_rank('tagged') YIELD rank MATCH (n:person|post) RETURN n.id, rank LIMIT 5",
     ] {
         // a union of the node tables that SQLite flattens into the statement would show the
         // table function once for each of them

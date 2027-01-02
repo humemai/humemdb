@@ -1391,6 +1391,9 @@ impl<'a> Typer<'a> {
                 Clause::MetaData(d) => {
                     sources.extend(d.yields.iter().map(|(v, _)| (*v, Source::Schema)));
                 }
+                Clause::Graph(g) => {
+                    sources.insert(g.value, Source::Schema);
+                }
                 Clause::Project(p) => {
                     for it in &p.items {
                         sources.insert(it.var, Source::Value(&it.expr));

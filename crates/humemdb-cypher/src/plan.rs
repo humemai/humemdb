@@ -934,6 +934,7 @@ impl<'a> Planner<'a> {
         if crate::prune::widest_join(plan) > MAX_JOINED_TABLES {
             return Err(self.too_many_tables());
         }
+        crate::prune::compute_graphs_once(plan);
         Ok(())
     }
 

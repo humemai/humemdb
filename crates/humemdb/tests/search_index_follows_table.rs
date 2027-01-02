@@ -716,3 +716,83 @@ fn a_column_rename_is_refused_while_a_temp_object_hides_the_table() {
         assert_eq!(rows.to_values().len(), 1, "{key} {temp}");
     }
 }
+
+/// An index is made again on the table it is recorded for, whatever the label it was made under
+/// names now (#1380).
+#[test]
+fn a_column_rename_keeps_the_index_on_its_table_whatever_its_label_was() {
+    let (db, path, dir) = file("old-label");
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT); INSERT INTO z VALUES (1, 'kiwi'); \
+         CREATE TABLE note(id INTEGER PRIMARY KEY, c TEXT); INSERT INTO note VALUES (7, 'fig')",
+    )
+    .unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    drop(db);
+    // as after a mapping that was given at open, with a label of its own for z
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("UPDATE humemdb_objects SET entity = 'note' WHERE name = 'zf'")
+        .unwrap();
+    let db = Database::open(&path).unwrap();
+    db.execute("ALTER TABLE z RENAME COLUMN b TO c", &[])
+        .unwrap();
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+    assert!(ids(&db, "fig").unwrap().is_empty());
+    let rows = db
+        .query("SELECT DISTINCT tbl, entity FROM humemdb_objects", &[])
+        .unwrap();
+    assert_eq!(
+        rows.to_values(),
+        [[Value::Text("z".into()), Value::Text("z".into())]]
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A view that reads a column of the FTS5 table would be left broken by the new column name, and
+/// SQLite would then refuse every later rename: the rename is refused, naming the view (#1380).
+#[test]
+fn a_column_rename_that_would_break_a_view_of_the_fts_table_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    make(&db);
+    db.execute("CREATE VIEW reads_b AS SELECT b FROM humemdb_fts_zf", &[])
+        .unwrap();
+    let before = objects(&db);
+    let e = db
+        .execute("ALTER TABLE z RENAME COLUMN b TO title", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("reads_b"), "{e}");
+    assert_eq!(objects(&db), before);
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+    assert_eq!(
+        db.query("SELECT count(*) FROM reads_b", &[])
+            .unwrap()
+            .to_values(),
+        [[Value::Integer(2)]]
+    );
+    db.execute("DROP VIEW reads_b", &[]).unwrap();
+    db.execute("ALTER TABLE z RENAME COLUMN b TO title", &[])
+        .unwrap();
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+}
+
+/// The key that an FTS5 table reads by is its option, not the same text in the name of a column.
+#[test]
+fn a_column_named_as_the_key_option_does_not_make_the_index_again() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, `content_rowid='tag'` TEXT, tag TEXT)",
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX zf IF NOT EXISTS FOR (n:z) ON EACH [n.`content_rowid='tag'`]",
+        &[],
+    )
+    .unwrap();
+    // an index that is made again would be refused here
+    db.execute_batch("CREATE TEMP TABLE z(x)").unwrap();
+    db.execute("ALTER TABLE main.z RENAME COLUMN tag TO label", &[])
+        .unwrap();
+}

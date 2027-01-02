@@ -4382,14 +4382,12 @@ impl Connection {
                     // the indexes are dropped after it
                     self.execute(sql, &[])?;
                     // what makes an index again names the table without `main.`
-                    if let Some((name, ..)) = again.first() {
-                        self.refuse_hidden(
-                            table,
-                            &format!("RENAME COLUMN under the index {name}"),
-                        )?;
+                    if let Some(r) = again.first() {
+                        let under = format!("RENAME COLUMN under the index {}", r.name);
+                        self.refuse_hidden(table, &under)?;
                     }
-                    for (name, ..) in &again {
-                        self.drop_search_index(sh, name)?;
+                    for r in &again {
+                        self.drop_search_index(sh, &r.name)?;
                     }
                     self.each_vector_index(names, |index| {
                         humemdb_vector::column_renamed(&self.conn, index, from, to)
@@ -4405,14 +4403,20 @@ impl Connection {
                             .map(|_| ())
                             .map_err(Error::from)
                     })?;
-                    for (_, create, tokenizer) in &again {
+                    for r in &again {
                         let mapping = self.current_mapping(sh)?;
-                        let program = humemdb_cypher::remake_fulltext(
-                            create,
-                            &mapping,
-                            tokenizer.as_deref(),
-                        )?;
+                        let program = humemdb_cypher::remake_fulltext(&mapping, r)?;
                         self.internally(|| self.run(&program, &[]))?;
+                    }
+                    // A view may read a column that the FTS5 table no longer has, which SQLite
+                    // did not see as it renamed. It reads every view again at any rename of a
+                    // column, here of a table made for that, and refuses with the view's name.
+                    if !again.is_empty() {
+                        bracket(
+                            "CREATE TABLE main.humemdb_view_check(x); \
+                             ALTER TABLE main.humemdb_view_check RENAME COLUMN x TO y; \
+                             DROP TABLE main.humemdb_view_check",
+                        )?;
                     }
                 }
             }

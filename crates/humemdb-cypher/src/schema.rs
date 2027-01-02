@@ -599,22 +599,33 @@ fn indexed<'a>(
     Ok(n)
 }
 
-/// The program of `query`, a `CREATE FULLTEXT INDEX`, that makes an index again with the
-/// tokenizer it had: a command can ask for the tokenizers of today only.
-pub fn remake_fulltext(
-    query: &str,
-    mapping: &Mapping,
-    tokenizer: Option<&str>,
-) -> Result<Program, Error> {
-    let crate::syntax::ast::Statement::Schema(s) = crate::syntax::parse_statement(query)? else {
-        return Err(Error::from(crate::syntax::refuse_with(
-            query,
-            SEARCH_ROW,
-            Default::default(),
-            "not a CREATE FULLTEXT INDEX statement".to_owned(),
-        )));
+/// The program that makes the full-text index of the record `r` again, on the table and columns
+/// that `r` names and with its tokenizer, which a command can ask for only if it is one of today's.
+/// `mapping` may give the table another label than the one the index was made under.
+pub fn remake_fulltext(mapping: &Mapping, r: &Recorded) -> Result<Program, Error> {
+    let node = mapping
+        .nodes
+        .iter()
+        .find(|n| n.table.eq_ignore_ascii_case(&r.table));
+    let label = node
+        .and_then(|n| {
+            let kept = n.labels.iter().find(|l| **l == r.entity);
+            kept.or_else(|| n.labels.first())
+        })
+        .map_or(r.table.as_str(), String::as_str);
+    let properties: Vec<String> = crate::mapping::parse_json_strings(&r.columns)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|column| {
+            node.and_then(|n| n.properties.iter().find(|p| p.column == column))
+                .map_or(column, |p| p.name.clone())
+        })
+        .collect();
+    let query = crate::mapping::fulltext_statement(r, label, &properties);
+    let crate::syntax::ast::Statement::Schema(s) = crate::syntax::parse_statement(&query)? else {
+        unreachable!("CREATE FULLTEXT INDEX is a schema command");
     };
-    let steps = search(query, &s, mapping, tokenizer)?;
+    let steps = search(&query, &s, mapping, r.tokenizer.as_deref())?;
     Ok(Program::new(
         steps,
         Vec::new(),

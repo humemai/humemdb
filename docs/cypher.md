@@ -1261,16 +1261,16 @@ The result is `blob` and `7`. HumemDB stores a sized column with SQLite BLOB aff
 
 From 0.13.0, a column can also hold `int8`, `uint8`, or bit vectors ([below](#int8-uint8-and-bit-vectors)), and from 0.14.0 it can round floats to 8, 4, or 2 bits ([sq8, sq4, and sq2](#sq8-sq4-and-sq2-vectors)).
 
-The index has a separate setting for the codes that a search walks. It defaults to MinMax codes of 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. At 32 (from 0.12.0) there are no codes: the graph holds and walks the vectors as float32 numbers, also over a `halfvec` column. At 16 (from 0.13.0) it holds and walks them as float16 numbers, which is half the size ([16 bits](#16-bits)). Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
+The index has a separate setting for the codes that a search walks. It defaults to MinMax codes of 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. Codes of 4 bits are MinMax codes too; from 0.14.0 those of 1 and 2 bits are DiskANN's spherical codes ([1 and 2 bits](#1-and-2-bits)). At 32 (from 0.12.0) there are no codes: the graph holds and walks the vectors as float32 numbers, also over a `halfvec` column. At 16 (from 0.13.0) it holds and walks them as float16 numbers, which is half the size ([16 bits](#16-bits)). Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
 
-The index holds one code for each vector in memory, and a copy of it in the file: `4 * N` bytes for `N` dimensions at 32 bits, `2 * N` at 16, and `N + 20` at 8. Each vector also holds its links there, at most 132 bytes by default. For 1 million vectors of 768 dimensions that is about 3.2 GB of memory at 32 bits, 1.7 GB at 16, and 0.9 GB at 8.
+The index holds one code for each vector in memory, and a copy of it in the file: `4 * N` bytes for `N` dimensions at 32 bits, `2 * N` at 16, `N + 20` at 8, and from 0.14.0 `N / 4 + 6` at 2 and `N / 8 + 6` at 1 (rounded up). Each vector also holds its links there, at most 132 bytes by default. For 1 million vectors of 768 dimensions that is about 3.2 GB of memory at 32 bits, 1.7 GB at 16, and 0.9 GB at 8.
 
 | Index declaration | Example of the width option |
 |---|---|
 | SQL `CREATE VECTOR INDEX` or the pgvector spelling above | `WITH (quantization_bits = 4)` |
 | Cypher `CREATE VECTOR INDEX` | ``OPTIONS {indexConfig: {`vector.quantization.bits`: 4}}`` |
 
-These width settings are HumemDB extensions. Unsupported quantization options now raise an error, including Neo4j's `vector.quantization.type`. A 1-bit MinMax code uses each vector's own range.
+These width settings are HumemDB extensions. Unsupported quantization options now raise an error, including Neo4j's `vector.quantization.type`.
 
 ### int8, uint8, and bit vectors
 
@@ -1432,6 +1432,16 @@ Measured on 100,000 vectors of two real sets, recall@10 of 1,000 queries by cosi
 
 **Measure on your own data before you drop the floats.** How much is lost depends on the model. These Cohere vectors have a few numbers about twenty times as large as the usual one: a search of every row finds 0.706 of the right rows with `sq4vec` and 0.631 with `sq2vec`.
 
+### 1 and 2 bits
+
+From 0.14.0. A code of 1 or 2 bits is DiskANN's spherical code, a relative of RaBitQ. It says in which direction a vector lies from the center of the rows, after a rotation that spreads each number over all of them, and how far it lies. The query of a search is kept finer than the rows: 4 bits a number against 1-bit codes, float32 against 2-bit codes. Final ranking uses the stored vectors, as for every width.
+
+- **Training.** The center and the scale of these codes are learned from the rows: when the graph is built, from up to 25,000 rows spread over the table. A graph starts at 256 different vectors; below that a search compares every row. The result is kept in the database file and written in the transaction that writes the codes, so a crash or a rollback leaves the two consistent. The same rows give the same codes.
+- **Data that moves.** After writes to a fifth of the rows (at least 64), HumemDB looks at whether the mean of the rows is now farther from the center than the rows are from their own mean. If so, it trains again and builds the graph anew inside that write, which then takes as long as `CREATE VECTOR INDEX` on the table. Dropping and creating the index also trains again.
+- **Groups far apart.** One center serves all rows. Rows that lie in groups far from each other get codes that say less about their neighbors, and recall can be low. In a test with made-up rows in two groups far apart, it was lower than with the MinMax codes that 0.13.0 used at these widths. Check recall on your own data, or use 4 or 8 bits.
+- **Limits.** A 2-bit index takes vectors of at most 21,845 numbers.
+- **From 0.13.0 and older.** An index of 1 or 2 bits made by an older version is refused, with `index 'my_index' was made in format 6 by an older version: drop the index and create it again`. Indexes of 4, 8, 16, and 32 bits open as before. 0.13.0 and older cannot read an index of 1 or 2 bits made by 0.14.0: drop it before you go back.
+
 ### 16 bits
 
 From 0.13.0. A 16-bit code is the vector rounded to IEEE float16, with nothing taken off it and no scaling (a cosine index rounds the vector of length 1). It keeps about 3 digits of each number.
@@ -1449,8 +1459,8 @@ Recall@10 of each width, on 100,000 rows of float32 vectors and 1,000 queries, a
 | 16 | 0.999 | 0.999 | 0.988 | 0.988 |
 | 8 | 0.999 | 0.985 | 0.988 | 0.980 |
 | 4 | 0.998 | 0.791 | 0.988 | 0.892 |
-| 2 | 0.407 | 0.170 | 0.688 | 0.387 |
-| 1 | 0.379 | 0.142 | 0.648 | 0.341 |
+| 2 | 0.989 | 0.692 | 0.987 | 0.830 |
+| 1 | 0.875 | 0.431 | 0.967 | 0.677 |
 
 SIFT is BIGANN, 128 numbers, l2; its numbers are whole numbers up to 255, which float16 holds exactly. Cohere is Wikipedia, 768 numbers, cosine. "Codes only" is `search_oversampling=0`: the codes pick the 10 rows, with no rescoring. One build each ([the study](https://github.com/humemai/humemdb/blob/main/bench/vector-index/quantization/README.md#recall-only)).
 

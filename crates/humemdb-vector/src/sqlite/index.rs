@@ -272,6 +272,9 @@ impl Meta {
             VectorType::Int8 => "int8 numbers",
             VectorType::Uint8 => "uint8 numbers",
             VectorType::Bit => "bits",
+            VectorType::Sq8 => "sq8 numbers",
+            VectorType::Sq4 => "sq4 numbers",
+            VectorType::Sq2 => "sq2 numbers",
         };
         let (holds, length) = match self.dimensions {
             0 => (String::new(), ""),
@@ -293,6 +296,9 @@ impl Meta {
             VectorType::Int8 => "vector_int8(?), from a JSON array or its bytes",
             VectorType::Uint8 => "vector_uint8(?), from a JSON array or its bytes",
             VectorType::Bit => "vector_bit(?), from a JSON array or its packed bytes",
+            VectorType::Sq8 => "vector_sq8(?), from a JSON array or a float32 blob",
+            VectorType::Sq4 => "vector_sq4(?), from a JSON array or a float32 blob",
+            VectorType::Sq2 => "vector_sq2(?), from a JSON array or a float32 blob",
         };
         fail(format!(
             "the vector column holds {holds}finite {numbers}, as a blob: write it with {write}{length}"

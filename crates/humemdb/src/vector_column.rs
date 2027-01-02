@@ -23,6 +23,9 @@ fn width(ty: VectorType) -> u8 {
         // the numbers of the check name a type: 9 is not a width
         VectorType::Uint8 => 9,
         VectorType::Bit => 1,
+        VectorType::Sq8 => 10,
+        VectorType::Sq4 => 11,
+        VectorType::Sq2 => 12,
     }
 }
 
@@ -33,6 +36,9 @@ fn precision(ctx: &Context<'_>, at: usize) -> Result<VectorType> {
         8 => Ok(VectorType::Int8),
         9 => Ok(VectorType::Uint8),
         1 => Ok(VectorType::Bit),
+        10 => Ok(VectorType::Sq8),
+        11 => Ok(VectorType::Sq4),
+        12 => Ok(VectorType::Sq2),
         _ => refuse(
             "this vector column was declared by a newer version of HumemDB: update it".into(),
         ),
@@ -89,8 +95,13 @@ fn valid(ctx: &Context<'_>) -> Result<bool> {
             .iter()
             .all(|x| f32::from_le_bytes(*x).is_finite()),
         VectorType::Float16 => bytes.as_chunks::<2>().0.iter().all(|x| x[1] & 0x7c != 0x7c),
-        // the length and the tail say all there is
-        VectorType::Int8 | VectorType::Uint8 | VectorType::Bit => true,
+        // the length and the tail say all there is, and of codes `VectorType::of` has seen the range
+        VectorType::Int8
+        | VectorType::Uint8
+        | VectorType::Bit
+        | VectorType::Sq8
+        | VectorType::Sq4
+        | VectorType::Sq2 => true,
     })
 }
 
@@ -138,7 +149,9 @@ fn column(sql: &str, col: &[Tok], edits: &mut Edits) -> Result<()> {
     let Some(kind) = name_of(sql, ty) else {
         return Ok(());
     };
-    let ours = ["vector", "halfvec", "i8vec", "u8vec", "bitvec"];
+    let ours = [
+        "vector", "halfvec", "i8vec", "u8vec", "bitvec", "sq8vec", "sq4vec", "sq2vec",
+    ];
     if !ours.iter().any(|name| kind.eq_ignore_ascii_case(name)) {
         return Ok(());
     }
@@ -153,8 +166,8 @@ fn column(sql: &str, col: &[Tok], edits: &mut Edits) -> Result<()> {
     let declaration = format!("{kind}({dimensions})");
     let Some((ty, n)) = form::declaration(&declaration) else {
         return refuse(format!(
-            "use vector(N), halfvec(N), i8vec(N), u8vec(N), or bitvec(N) with a whole number of dimensions from 1 \
-             to {}, for bitvec a multiple of 8",
+            "use vector(N), halfvec(N), i8vec(N), u8vec(N), bitvec(N), sq8vec(N), sq4vec(N), or sq2vec(N) with a whole number \
+             of dimensions from 1 to {}, for bitvec a multiple of 8, for sq2vec of 4, and for sq4vec an even one",
             form::MAX_VECTOR_DIMENSIONS
         ));
     };

@@ -1433,7 +1433,7 @@ fn check_cast(name: &str) -> Result<(), Message> {
     } else {
         Err(Message::with_fix(
             format!("`::{name}` is not supported: "),
-            "drop the cast, or write `::vector`, since a column of another type is searched with the same query vectors; vector16(x), vector_int8(x), vector_uint8(x), and vector_bit(x) make vectors of the other types",
+            "drop the cast, or write `::vector`, since a column of another type is searched with the same query vectors; vector16(x), vector_int8(x), vector_uint8(x), vector_bit(x), vector_sq8(x), vector_sq4(x), and vector_sq2(x) make vectors of the other types",
         ))
     }
 }
@@ -1872,7 +1872,7 @@ pub(crate) fn is_create_index(sql: &str) -> bool {
 }
 
 const CREATE_FIX: &str = "write CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) WITH \
-    (metric = 'cosine', 'l2', or 'hamming', dimensions = N, type = 'float32', 'float16', 'int8', 'uint8', or 'bit', quantization_bits = 8, max_degree = 32, \
+    (metric = 'cosine', 'l2', or 'hamming', dimensions = N, type = 'float32', 'float16', 'int8', 'uint8', 'bit', 'sq8', 'sq4', or 'sq2', quantization_bits = 8, max_degree = 32, \
     build_list_size = 64), where each option may be left out (cosine; the dimensions of the first vector in the column; float32; \
     the numbers shown)";
 
@@ -1979,6 +1979,12 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, M
         "u8vec_cosine_ops" => (true, VectorType::Uint8),
         "u8vec_l2_ops" => (false, VectorType::Uint8),
         "bit_hamming_ops" => (false, VectorType::Bit),
+        "sq8vec_cosine_ops" => (true, VectorType::Sq8),
+        "sq8vec_l2_ops" => (false, VectorType::Sq8),
+        "sq4vec_cosine_ops" => (true, VectorType::Sq4),
+        "sq4vec_l2_ops" => (false, VectorType::Sq4),
+        "sq2vec_cosine_ops" => (true, VectorType::Sq2),
+        "sq2vec_l2_ops" => (false, VectorType::Sq2),
         "vector_ip_ops" | "halfvec_ip_ops" => {
             return Some(bad(&format!(
                 "no index ranks by the inner product, so {class} is not read: ORDER BY a <#> b \
@@ -1988,8 +1994,8 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, M
         _ => {
             return Some(bad(&format!(
                 "the operator class {class} is not read: use vector_cosine_ops or vector_l2_ops, \
-                 halfvec_cosine_ops or halfvec_l2_ops for float16, i8vec_ or u8vec_ with cosine_ops or \
-                 l2_ops, or bit_hamming_ops"
+                 halfvec_cosine_ops or halfvec_l2_ops for float16, i8vec_, u8vec_, sq8vec_, sq4vec_, or \
+                 sq2vec_ with cosine_ops or l2_ops, or bit_hamming_ops"
             )));
         }
     };
@@ -2160,7 +2166,7 @@ fn parse_index_options(
                 out.vector_type = Some(
                     VectorType::named(text[1..text.len() - 1].trim()).ok_or_else(|| {
                         bad(&format!(
-                            "unknown type {text}: use 'float32', 'float16', 'int8', 'uint8', or 'bit'"
+                            "unknown type {text}: use 'float32', 'float16', 'int8', 'uint8', 'bit', 'sq8', 'sq4', or 'sq2'"
                         ))
                     })?,
                 );

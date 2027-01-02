@@ -206,6 +206,12 @@ pub const VECTOR_BLOB_INT8: &str = "humemdb_vector_blob_int8";
 pub const VECTOR_BLOB_UINT8: &str = "humemdb_vector_blob_uint8";
 /// [`VECTOR_BLOB_INT8`] for bits, a list of 0 and 1.
 pub const VECTOR_BLOB_BIT: &str = "humemdb_vector_blob_bit";
+/// [`VECTOR_BLOB`] for a column of sq8 vectors.
+pub const VECTOR_BLOB_SQ8: &str = "humemdb_vector_blob_sq8";
+/// [`VECTOR_BLOB`] for sq4.
+pub const VECTOR_BLOB_SQ4: &str = "humemdb_vector_blob_sq4";
+/// [`VECTOR_BLOB`] for sq2.
+pub const VECTOR_BLOB_SQ2: &str = "humemdb_vector_blob_sq2";
 /// The blob of a JSON list of bytes, which is how JSON text carries the bytes under a key of a
 /// parameter's map; null stays null.
 pub const BYTES_BLOB: &str = "humemdb_bytes_blob";
@@ -218,6 +224,32 @@ pub const VECTOR_READABLE: &str = "humemdb_vector_readable";
 pub const VECTOR_LIST: &str = "humemdb_vector_list";
 /// [`VECTOR_LIST`] beside a column of float16 vectors.
 pub const VECTOR_LIST16: &str = "humemdb_vector_list16";
+/// [`VECTOR_LIST`] for a column of sq8 vectors, which reads a list with its numbers rounded to codes.
+pub const VECTOR_LIST_SQ8: &str = "humemdb_vector_list_sq8";
+/// [`VECTOR_LIST_SQ8`] for sq4.
+pub const VECTOR_LIST_SQ4: &str = "humemdb_vector_list_sq4";
+/// [`VECTOR_LIST_SQ8`] for sq2.
+pub const VECTOR_LIST_SQ2: &str = "humemdb_vector_list_sq2";
+/// The types that a list compared with a stored vector is rounded to, by the number that the row of the vector carries where
+/// its variable matches several ([`VECTOR_LIST_MIXED`]). The other types read a list as float32, which is first: of the numbers
+/// of the rows of one group, the smallest is taken.
+pub const ROUNDINGS: [VectorType; 5] = [
+    VectorType::Float32,
+    VectorType::Float16,
+    VectorType::Sq8,
+    VectorType::Sq4,
+    VectorType::Sq2,
+];
+
+/// The type that a list compared with a vector of type `t` is rounded to.
+pub fn rounding(t: VectorType) -> VectorType {
+    if ROUNDINGS.contains(&t) {
+        t
+    } else {
+        VectorType::Float32
+    }
+}
+
 /// A list beside a vector whose row supplies a flag for float16.
 pub const VECTOR_LIST_MIXED: &str = "humemdb_vector_list_mixed";
 
@@ -523,6 +555,21 @@ pub const FUNCTIONS: &[Function] = &[
         call: |a| vector_blob(a[0], a[1], VectorType::Bit),
     },
     Function {
+        name: VECTOR_BLOB_SQ8,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Sq8),
+    },
+    Function {
+        name: VECTOR_BLOB_SQ4,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Sq4),
+    },
+    Function {
+        name: VECTOR_BLOB_SQ2,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Sq2),
+    },
+    Function {
         name: BYTES_BLOB,
         arity: 1,
         call: |a| bytes_blob(a[0]),
@@ -571,17 +618,29 @@ pub const FUNCTIONS: &[Function] = &[
         call: |a| Ok(vector_list(a[0], VectorType::Float16)),
     },
     Function {
+        name: VECTOR_LIST_SQ8,
+        arity: 1,
+        call: |a| Ok(vector_list(a[0], VectorType::Sq8)),
+    },
+    Function {
+        name: VECTOR_LIST_SQ4,
+        arity: 1,
+        call: |a| Ok(vector_list(a[0], VectorType::Sq4)),
+    },
+    Function {
+        name: VECTOR_LIST_SQ2,
+        arity: 1,
+        call: |a| Ok(vector_list(a[0], VectorType::Sq2)),
+    },
+    Function {
         name: VECTOR_LIST_MIXED,
         arity: 2,
         call: |a| {
-            Ok(vector_list(
-                a[0],
-                if matches!(a[1], Arg::Integer(1)) {
-                    VectorType::Float16
-                } else {
-                    VectorType::Float32
-                },
-            ))
+            let t = match a[1] {
+                Arg::Integer(i) => usize::try_from(i).ok().and_then(|i| ROUNDINGS.get(i)),
+                _ => None,
+            };
+            Ok(vector_list(a[0], t.copied().unwrap_or_default()))
         },
     },
     Function {

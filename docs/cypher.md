@@ -1257,7 +1257,7 @@ sized.close()
 
 The result is `blob` and `7`. HumemDB stores a sized column with SQLite BLOB affinity and a check on the packed values. For SQL writes, bind a packed blob or convert a JSON array with `vector_from_json(x)` for float32 or `vector16(x)` for float16. A plain string fails the check. JSON Lines imports use the declared precision automatically. Existing tables are never converted on open. The plain `BLOB` form below remains available.
 
-From 0.13.0, a column can also hold `int8`, `uint8`, or bit vectors ([below](#int8-uint8-and-bit-vectors)).
+From 0.13.0, a column can also hold `int8`, `uint8`, or bit vectors ([below](#int8-uint8-and-bit-vectors)), and from 0.14.0 it can round floats to 8, 4, or 2 bits ([sq8, sq4, and sq2](#sq8-sq4-and-sq2-vectors)).
 
 The index has a separate setting for the codes that a search walks. It defaults to MinMax codes of 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. At 32 (from 0.12.0) there are no codes: the graph holds and walks the vectors as float32 numbers, also over a `halfvec` column. At 16 (from 0.13.0) it holds and walks them as float16 numbers, which is half the size ([16 bits](#16-bits)). Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
 
@@ -1322,6 +1322,73 @@ small.close()
 - **Import.** JSON and CSV arrays are stored in the type of the column. An Arrow fixed-size list of `int8` or `uint8` is stored as that type. Arrow has no list of packed bits here: import bits as JSON arrays of 0 and 1.
 - **From float32.** `vector_int8(vector_to_json(x))` converts a float32 vector whose numbers are all whole and in range.
 - **Older versions** cannot write such a column or read such an index.
+
+### sq8, sq4, and sq2 vectors
+
+From 0.14.0. A column of these types stores floats in 8, 4, or 2 bits each (scalar quantization), in about a quarter, an eighth, or a sixteenth of the bytes of float32. Each vector has a range of its own, and a number is stored as the nearest of 256, 16, or 4 steps from one end to the other. The range of `sq8vec` runs from the smallest to the largest number of the vector. For `sq4vec` and `sq2vec` it is chosen to lower the squared error of the vector, as in optimized scalar quantization, so a few numbers that stand out can be cut off at its ends. The original floats are gone, so no search can rescore with them and recall against them cannot be measured later. float32 stays the default, and nothing is converted unless you say so: the column refuses anything but a vector of its own type.
+
+| Column | Made with | Index `type` | Bytes of a vector of `N` numbers | `N` |
+|---|---|---|---|---|
+| `sq8vec(N)` | `vector_sq8(x)` | `'sq8'` | `N`, and 9 or 10 more | any |
+| `sq4vec(N)` | `vector_sq4(x)` | `'sq4'` | `N / 2`, and 9 or 10 more | even |
+| `sq2vec(N)` | `vector_sq2(x)` | `'sq2'` | `N / 4`, and 9 or 10 more | a multiple of 4 |
+
+Each function takes a JSON array or a vector blob, such as the float32 bytes of a NumPy array.
+
+```python
+codes = humemdb.connect(":memory:")
+codes.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, v sq4vec(4))")
+codes.execute("INSERT INTO docs VALUES (1, vector_sq4('[0.0, 0.5, 1.0, 1.5]'))")
+print(codes.execute("SELECT length(v), vector_to_json(v) FROM docs").fetchall())
+codes.close()
+```
+
+```text
+[(11, '[0,0.5,1,1.5]')]
+```
+
+- **Stored once.** The stored bytes are the vector. An index build, a rebuild, and a copy of the file leave them as they are, and a vector that is read back and written again is stored as the same bytes. A conversion from one of these types to another rounds again.
+- **Search.** The query can be float32, and is not rounded: `ORDER BY vector_distance(v, ?, 'cosine')` compares it with the numbers that the column holds. The index makes its own codes from those numbers, as `quantization_bits` says. The operator classes are `sq8vec_cosine_ops`, `sq8vec_l2_ops`, and the same for `sq4vec` and `sq2vec`.
+- **Cypher** writes a list into a column that has a vector index of the type, and rounds it. In `n.v = $list`, `IN`, and `CASE`, the list is rounded the same way, by the column of each row.
+- **Import.** JSON and CSV arrays, and Arrow lists of `float32`, are rounded to the type of the column.
+- **1 bit** is [`bitvec`](#int8-uint8-and-bit-vectors): `vector_bit` takes 0 and 1, which you choose.
+- **Older versions** cannot write such a column or read such an index.
+
+**Recall over such a column is the ceiling.** An index over it is built from the rounded numbers, and no setting of the index or of a search brings back what the column lost. On some data 2 bits loses almost all recall and 4 bits much of it (the Cohere columns below): use `sq8vec` or [`halfvec`](#half-size-vectors-float16) there.
+
+Check on your own data while you still have the floats. This compares the 10 nearest rows by the float32 column `v` with the 10 nearest by what `sq4vec` would store of it. It rounds every row for every query, so a few hundred queries are enough:
+
+```python
+own = humemdb.connect(":memory:")
+own.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, v vector(4))")
+for i in range(100):
+    own.execute("INSERT INTO docs VALUES (?1, vector_from_json(?2))", (i, f"[{i % 7}, {i % 11}, {i % 13}, 1]"))
+queries = ["[1, 2, 3, 1]", "[6, 1, 9, 1]"]
+top = "SELECT id FROM docs ORDER BY vector_distance({}, ?1, 'cosine'), id LIMIT 10"
+found = 0
+for q in queries:
+    exact = {row[0] for row in own.execute(top.format("v"), (q,)).fetchall()}
+    coded = {row[0] for row in own.execute(top.format("vector_sq4(v)"), (q,)).fetchall()}
+    found += len(exact & coded)
+print("recall@10:", found / (10 * len(queries)))
+own.close()
+```
+
+```text
+recall@10: 1.0
+```
+
+Measured on 100,000 vectors of two real sets, recall@10 of 1,000 queries by cosine, against an exact search of the float32 vectors: OpenAI `text-embedding-3-large` (1536 numbers, from DBpedia) and Cohere Wikipedia (768 numbers). "Exact" compares every row; "index" is a vector index with the default settings. The file sizes are after `VACUUM`.
+
+| Column | OpenAI file | OpenAI with index | OpenAI recall, exact | OpenAI recall, index | Cohere file | Cohere with index | Cohere recall, exact | Cohere recall, index |
+|---|---|---|---|---|---|---|---|---|
+| `vector` (float32) | 820 MB | 1042 MB | 1.000 | 0.990 | 411 MB | 509 MB | 1.000 | 0.989 |
+| `halfvec` (float16) | 411 MB | 633 MB | 1.000 | 0.991 | 205 MB | 304 MB | 1.000 | 0.988 |
+| `sq8vec` | 205 MB | 427 MB | 0.997 | 0.988 | 82 MB | 181 MB | 0.973 | 0.965 |
+| `sq4vec` | 82 MB | 304 MB | 0.959 | 0.952 | 41 MB | 140 MB | 0.706 | 0.701 |
+| `sq2vec` | 41 MB | 263 MB | 0.889 | 0.885 | 22 MB | 120 MB | 0.007 | 0.021 |
+
+**Measure on your own data before you drop the floats.** How much is lost depends on the model. These Cohere vectors have a few numbers about twenty times as large as the usual one: a search of every row finds 0.706 of the right rows with `sq4vec` and 0.007 with `sq2vec`.
 
 ### 16 bits
 
@@ -1748,6 +1815,7 @@ These functions are built in, so SQL can rank rows by a vector without an index,
 | `vector_from_json(text)` | the vector of a JSON array of numbers, as 32-bit floats in a blob; null gives null |
 | `vector16(x)` | the vector as [16-bit floats](#half-size-vectors-float16) in a blob of half the size, from a blob or a JSON array; null gives null (from 0.9.0) |
 | `vector_int8(x)`, `vector_uint8(x)`, `vector_bit(x)` | a blob of [`int8`, `uint8`, or bits](#int8-uint8-and-bit-vectors), from a JSON array of numbers that the type holds, or from the bytes of the numbers; null gives null (from 0.13.0) |
+| `vector_sq8(x)`, `vector_sq4(x)`, `vector_sq2(x)` | a blob of [8, 4, or 2-bit codes](#sq8-sq4-and-sq2-vectors) of the numbers of a JSON array or a vector blob; null gives null (from 0.14.0) |
 | `vector_to_json(blob)` | the JSON array of a vector; null gives null |
 | `vector_distance(a, b, metric)` | the distance: for `'cosine'` it is `1 - cos`, which is 0 for the same direction, 2 for the opposite one, and 1 when either vector is all zeros; for `'l2'` the Euclidean distance; for `'ip'` the negative inner product; for `'hamming'` the count of places where two bit vectors differ. Null gives null |
 
@@ -1886,7 +1954,7 @@ except humemdb.ProgrammingError as e:
 
 ```text
 [(3, 0.0, 0.0, -25.0), (2, 0.2, 3.6056, -8.0)]
-misuse: `::halfvec` is not supported: drop the cast, or write `::vector`, since a column of another type is searched with the same query vectors; vector16(x), vector_int8(x), vector_uint8(x), and vector_bit(x) make vectors of the other types
+misuse: `::halfvec` is not supported: drop the cast, or write `::vector`, since a column of another type is searched with the same query vectors; vector16(x), vector_int8(x), vector_uint8(x), vector_bit(x), vector_sq8(x), vector_sq4(x), and vector_sq2(x) make vectors of the other types
 ```
 
 - Write the query vector as a parameter bound to a float32 blob or to a JSON array text, as a text literal `'[1,2,3]'`, or as `vector_from_json(?)`. A `::vector` or `::vector(3)` cast after an operand is dropped, since a text or blob is a vector as it is; any other cast (`::halfvec`, `::sparsevec`) is refused with the fix named.

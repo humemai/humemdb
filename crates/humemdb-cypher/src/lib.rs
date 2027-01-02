@@ -391,8 +391,8 @@ impl ParameterCheck {
 }
 
 /// The first character of [`LABELS_KEY`] and [`TYPE_KEY`], a noncharacter of Unicode. A host
-/// takes it out of a result's text, which shows the two keys as `_labels` and `_type`. In a JSON
-/// object they come last, so they then replace a property of the same name.
+/// shows the two keys of a result's JSON as `_labels` and `_type`. In an object they come last,
+/// so they then replace a property of the same name.
 pub const TAG_MARK: char = '\u{fdd0}';
 
 /// The key that the JSON object of a node holds its labels under. It is not `_labels`, which a

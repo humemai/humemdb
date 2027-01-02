@@ -180,3 +180,24 @@ fn a_text_of_a_node_shows_the_same_names() {
     assert_eq!(row[1], list([text(t)]));
     assert_eq!(row[2], text(t));
 }
+
+/// The character that marks the keys of the tags is an ordinary one in a user's own text.
+#[test]
+fn the_mark_stays_in_a_users_text() {
+    let db = graph();
+    let user = "a\u{fdd0}b \u{fdd0}_type";
+    let mut rows = db
+        .cypher(
+            "MATCH (a:person) WHERE a.id = 1 RETURN $x, [$x], [a, $x]",
+            &[("x", text(user))],
+        )
+        .unwrap()
+        .to_values();
+    let row = rows.remove(0);
+    assert_eq!(row[0], text(user));
+    assert_eq!(row[1], list([text(user)]));
+    let Value::List(items) = &row[2] else {
+        panic!("{row:?}")
+    };
+    assert_eq!(items[1], text(user));
+}

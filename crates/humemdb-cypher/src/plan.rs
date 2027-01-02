@@ -4190,6 +4190,16 @@ impl Planner<'_> {
             let call = |f: SqlFn, x: &SExpr| SExpr::Call(f, vec![x.clone()]);
             let word = |w: &str| SExpr::Str(w.into());
             let stored = value.clone();
+            if t == Type::Boolean {
+                // any other number that SQL wrote is true, as it is where the type is one
+                let truth =
+                    SExpr::Binary(SqlOp::Ne, Box::new(stored.clone()), Box::new(SExpr::Int(0)));
+                *value = SExpr::Case {
+                    subject: None,
+                    branches: vec![(is_number(stored.clone()), truth)],
+                    otherwise: Some(Box::new(stored.clone())),
+                };
+            }
             let kind = match t {
                 Type::Boolean => SExpr::Case {
                     subject: None,
@@ -5098,6 +5108,17 @@ impl Planner<'_> {
                     let mut lay = Layout::value(SExpr::Out(name));
                     lay.props.extend(carried);
                     lay.props.extend(ordering_class);
+                    // a subscript after a `WITH` reads the column as one before it does (not
+                    // beside DISTINCT or an aggregate, which would tell its forms apart)
+                    if !p.last
+                        && !p.distinct
+                        && !group_key
+                        && let Some(stored) = self.stored_text(&it.expr)
+                    {
+                        let n = self.name("s");
+                        items.push((stored, n.clone()));
+                        lay.props.push((STORED_TEXT.to_owned(), SExpr::Out(n)));
+                    }
                     if let Some(Precision::PerRow(number)) = self.precision(&it.expr)? {
                         let n = self.name("h");
                         if p.unwound_entity.is_some() {
@@ -5834,14 +5855,8 @@ impl Planner<'_> {
     fn container(&mut self, e: &Expr) -> Result<SExpr, Error> {
         // a column is read as it is stored: a text column may hold a map or a list, and a string
         // in a column of JSON is no list
-        if let Expr::Prop(v, name) = e
-            && let Some((_, stored)) = self
-                .layout(*v)?
-                .props
-                .iter()
-                .find(|(n, _)| n.strip_prefix(STORED_TEXT) == Some(name.as_str()))
-        {
-            return Ok(stored.clone());
+        if let Some(stored) = self.stored_text(e) {
+            return Ok(stored);
         }
         // (the JSON text of a subscript asks for its base twice: a chain would take `2^n` steps)
         if matches!(e, Expr::Var(_)) && self.b.is_open_key(self.m, e) {
@@ -5849,6 +5864,22 @@ impl Planner<'_> {
         } else {
             self.list(e)
         }
+    }
+
+    /// The column that `e`, a property of mixed kinds or an alias of one, is stored in, where
+    /// [`Planner::stored_kinds`] kept it.
+    fn stored_text(&self, e: &Expr) -> Option<SExpr> {
+        let (v, name) = match e {
+            Expr::Prop(v, name) => (*v, name.as_str()),
+            Expr::Var(v) => (*v, ""),
+            _ => return None,
+        };
+        self.cols
+            .get(&v)?
+            .props
+            .iter()
+            .find(|(n, _)| n.strip_prefix(STORED_TEXT) == Some(name))
+            .map(|(_, stored)| stored.clone())
     }
 
     /// [`Planner::container`] of the base that `path` reads from: a key of a text column also
@@ -6662,10 +6693,10 @@ impl Planner<'_> {
             (Class::Stored, Class::Known(w)) => Some(is_class(l.clone(), w)),
             (Class::Known(w), Class::Stored) => Some(is_class(r.clone(), w)),
             (Class::Stored, Class::Stored) => Some(eq(is_number(l.clone()), is_number(r.clone()))),
-            (Class::Stored, Class::Json(k)) if self.b.is_stored(self.m, a) => {
+            (Class::Stored, Class::Json(k)) if self.is_column(a) => {
                 Some(column_class(l.clone(), &k, None))
             }
-            (Class::Json(k), Class::Stored) if self.b.is_stored(self.m, b) => {
+            (Class::Json(k), Class::Stored) if self.is_column(b) => {
                 Some(column_class(r.clone(), &k, None))
             }
             (Class::Stored, Class::Json(k)) => Some(same_class(l.clone(), &k)),
@@ -7723,9 +7754,13 @@ impl Planner<'_> {
         })
     }
 
-    /// A value that carries its JSON type beside a column with no declared type, or a value that
-    /// an earlier `WITH` read from one: such a column holds no boolean, so a carried `true` is not
-    /// its 1. `None` for other operands.
+    /// Whether `e` reads a column of a node or relationship itself.
+    fn is_column(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Prop(v, _) if !matches!(self.b.vars[*v].kind, VarKind::Value(_)))
+    }
+
+    /// A value that carries its JSON type beside a column with no declared type: such a column
+    /// holds no boolean, so a carried `true` is not its 1. `None` for other operands.
     #[inline(never)]
     fn column_equality(
         &mut self,
@@ -7736,8 +7771,8 @@ impl Planner<'_> {
         y: &SExpr,
     ) -> Result<Option<SExpr>, Error> {
         let (kind, column) = match (self.json_kind(a)?, self.json_kind(b)?) {
-            (Some(k), None) if *tb == Type::Any && self.b.is_stored(self.m, b) => (k, y),
-            (None, Some(k)) if *ta == Type::Any && self.b.is_stored(self.m, a) => (k, x),
+            (Some(k), None) if *tb == Type::Any && self.is_column(b) => (k, y),
+            (None, Some(k)) if *ta == Type::Any && self.is_column(a) => (k, x),
             _ => return Ok(None),
         };
         let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));

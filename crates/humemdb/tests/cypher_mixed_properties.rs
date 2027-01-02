@@ -269,3 +269,32 @@ fn a_carried_boolean_is_not_the_number_of_an_untyped_column() {
     assert_eq!(ids("n.l >= m.x"), "");
     assert_eq!(ids("n.id = 7 AND n.l <> m.x"), "7");
 }
+
+#[test]
+fn an_alias_and_a_picked_value_read_as_what_they_name() {
+    let db = db();
+    db.execute_batch(
+        "CREATE TABLE C(id INTEGER PRIMARY KEY, x);
+         INSERT INTO C VALUES (1, NULL);
+         UPDATE A SET flag = 2 WHERE id = 1;",
+    )
+    .unwrap();
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (n:A|B {id: 2}) WITH n.l AS l RETURN l[0], head(l)"
+        ),
+        "1,1"
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (c:C) WITH c, {v: true} AS m RETURN m.v = coalesce(c.x, true)"
+        ),
+        "true"
+    );
+    assert_eq!(
+        rows(&db, &format!("MATCH (n:A|B) WHERE n.flag IN [true] {IDS}")),
+        "1"
+    );
+}

@@ -51,7 +51,7 @@ trap 'exit 143' INT TERM
 export SQLITE_TMPDIR="$WORK"
 
 # data_<what> <folder>: make a fixture in the folder
-data_size() { "$BIN" shapes-make "$1/m.db" "$2"; py "$B/stats.py" "$1/m.db" "$1/stats.json"; }
+data_size() { "$BIN" shapes-list "$2" >"$1/statements.tsv"; "$BIN" shapes-make "$1/m.db" "$2"; py "$B/stats.py" "$1/m.db" "$1/stats.json"; }
 data_tpch() {
     # dates as TEXT: a DATE column keeps 16 of the queries from the copy (amendment of 2027-01-02)
     pyduck src/bench/duckdb-rebuild/make_fixture.py "$1" 1000 "${2#sf}" TEXT
@@ -84,8 +84,12 @@ if [ "$OUT" = smoke ]; then
     data_size "$WORK/size" 2000
     "$BIN" shapes "$WORK/size/m.db" 2000 0/1 4 1 "$O/shapes.jsonl"
     data_agent "$WORK/agent"
+    mkdir -p "$O/data-agent"
+    cp "$WORK"/agent/*.stats.json "$O/data-agent/"
     for t in "$WORK"/agent/*.tsv; do "$BIN" shapes "${t%.tsv}.db" 0 0/1 4 1 "$O/agent.jsonl" "$t"; done
     data_tpch "$WORK/tpch" sf0.1
+    mkdir -p "$O/data-tpch-sf0.1"
+    cp "$WORK/tpch/stats.json" "$O/data-tpch-sf0.1/"
     "$BIN" shapes "$WORK/tpch/tpch-sf0.1.db" 0 0/1 4 1 "$O/tpch.jsonl" "$WORK/tpch/statements.tsv"
     "$CATCHUP" "$WORK/c" 20000 both "$O/catchup.jsonl" 1 100,1000 4
     cp "$WORK/size/stats.json" "$O/stats.json"

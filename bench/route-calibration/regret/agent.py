@@ -67,6 +67,7 @@ def setup(spec, fixture):
         else:
             columns = ", ".join(f"`{c}` {TYPES[t]}" for c, t in r["columns"].items())
             lines.append(f"CREATE REL TABLE `{kind}` (FROM `{r['from']}` TO `{r['to']}`, {columns})")
+            lines.append(f"CREATE UNIQUE INDEX `{r['table']}_key` ON `{r['table']}` ({key})")
     vectors = {(n["table"], c) for n in spec["nodes"].values() for c, t in n["columns"].items() if t == "vector4"}
     tables = {n["table"]: list(n["columns"]) for n in spec["nodes"].values()}
     tables.update({r["table"]: ["src", "dst", *r["columns"]] for r in spec["relationships"].values()})

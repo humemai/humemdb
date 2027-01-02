@@ -43,6 +43,17 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
     uv run --no-project --with scikit-learn==1.7.2 python -I -B analyze.py ex63=<folder> ex63=<tpch-folder> mini=<folder>
 ```
 
+The verdict checks every statement against the lists of the `data-*` claims. A kit whose `data-<size>` claims ran before they wrote `statements.tsv` needs the lists made from its commit, in a folder passed as one more `ex63=<lists>`:
+
+```sh
+for s in 10k:10000 100k:100000 1m:1000000 10m:10000000; do
+    mkdir -p <lists>/data-${s%:*}
+    <kit>/target/release/route-calibration shapes-list ${s#*:} ><lists>/data-${s%:*}/statements.tsv
+done
+```
+
+Agent results come only from the newest kit: leave `agent-*` and `data-agent` of older kits out of the copies.
+
 One thread, because the libraries' own threads slow these small fits down on a machine that is busy.
 
 ## Amendments
@@ -53,6 +64,14 @@ One thread, because the libraries' own threads slow these small fits down on a m
 * TPC-H: q13 is no longer left out. The column names after its subquery's alias move inside the subquery.
 * The catch-up is fitted only from two row counts or more, so there is no verdict from one size.
 * The TPC-H claims run from a kit of their own, made from a later commit.
+
+**2027-01-02, second**, after a review of the code; no test or held-out timing was read for it. [#616](https://github.com/humemai/humemdb/issues/616#issuecomment-8302077626) has the text.
+
+* The agent fixtures get the unique index on relationship tables with properties; the agent claims run again.
+* No verdict unless every listed statement has its three runs at every size, thread count, and TPC-H scale.
+* The measured catch-up is priced by the rows of the whole copy, the predicted one by the rows the statement reads.
+* A smoke keeps the statistics of each fixture.
+* A statement listed under two names is counted once.
 
 ## Not covered
 

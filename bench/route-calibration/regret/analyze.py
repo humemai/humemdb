@@ -11,7 +11,8 @@ scores test, TPC-H, the agent statements, and the other hosts; run it once, when
 A model predicts the run time of each engine with no change waiting, or the ratio of the two (then SQLite's time
 is the refitted formula's, and DuckDB's that times the ratio). The catch-up of the copy is added on top, as
 the router does today: predicted with the constants of `worth.rs`, and in the truth with what `catchup-large`
-measured. Every rule gets the same treatment of a read that may end early (SQLite first, `worth.rs`).
+measured, over the rows of the whole copy (a catch-up applies every table's changes, and no table is taken to be
+spared); the prediction uses the rows of the tables the statement reads, as the router does. Every rule gets the same treatment of a read that may end early (SQLite first, `worth.rs`).
 """
 
 import json
@@ -34,13 +35,22 @@ MAX_KB, MAX_NS = 64.0, 5_000.0
 
 def load(hosts):
     raw, stats, extra = defaultdict(list), {}, defaultdict(list)
+    expected, claims = defaultdict(set), {}
     for host, folder in hosts:
         root = pathlib.Path(folder)
+        # the statements there are to run, as each data claim lists them (family, name, text)
+        for f in sorted(root.rglob("statements.tsv")):
+            key = list_key(f.parent.name)
+            if key:
+                lines = f.read_text(encoding="utf-8").splitlines()
+                expected[key].update("/".join(x.split("\t")[:2]) for x in lines if x.strip())
         for f in sorted(root.rglob("*.jsonl")):
             claim = f.parent.name
             finished = (f.parent / "done").exists() and not (f.parent / "INVALID.txt").exists()
             if f.parent != root and (not finished or claim == "smoke" or claim.startswith("data-")):
                 continue
+            if f.parent != root and claims.setdefault((host, claim, f.name), f) != f:
+                sys.exit(f"claim {claim} is in two folders of {host}: {claims[host, claim, f.name]} and {f}")
             records = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()]
             if f.name in ("catchup.jsonl", "infer.jsonl"):
                 extra[host, f.name] += records
@@ -62,17 +72,45 @@ def load(hosts):
                 else:
                     data = "-".join(r["query"].split("-")[:2])
                     stat = root / "data-agent" / f"{data}.stats.json"
-                if not stat.exists():
+                # only the generated fixture's may lie beside the results (a smoke's)
+                if not stat.exists() and kind == "shapes":
                     stat = f.parent / "stats.json"
                 if not stat.exists():
-                    sys.exit(f"no stats.json for {f}")
+                    sys.exit(f"no stats.json of {kind} {data} for {f}")
                 stats.setdefault((host, kind, data), json.loads(stat.read_text(encoding="utf-8")))
                 raw[host, kind, data, r["threads"], r["family"] + "/" + r["query"]].append(r)
-    return raw, stats, extra
+    return raw, stats, extra, expected
+
+
+def list_key(folder):
+    """(kind, data) of the statements that a data claim lists."""
+    sizes = {"data-10k": "10000", "data-100k": "100000", "data-1m": "1000000", "data-10m": "10000000"}
+    if folder in sizes:
+        return "shapes", sizes[folder]
+    if folder.startswith("data-tpch-"):
+        return "tpch", folder.removeprefix("data-tpch-")
+    return None
+
+
+def missing(raw, expected, host):
+    """What the verdict needs and does not have: a statement list, or a run of a listed statement."""
+    needed = [("shapes", str(n), 4) for n in (10_000, 100_000, 1_000_000, 10_000_000)]
+    needed += [("shapes", str(n), 1) for n in (100_000, 1_000_000)]
+    needed += [("tpch", sf, 4) for sf in ("sf0.1", "sf1")]
+    out = []
+    for kind, data, threads in needed:
+        ids = expected.get((kind, data))
+        if not ids:
+            out.append(f"{kind} {data}: no statement list")
+            continue
+        short = sum(not {1, 2, 3} <= {r.get("rep") for r in raw.get((host, kind, data, threads, i), [])} for i in ids)
+        if short:
+            out.append(f"{kind} {data} on {threads} threads: {short} of {len(ids)} statements lack a run")
+    return out
 
 
 def cells(raw, stats, keep, reps):
-    out, counts, refused = [], defaultdict(int), []
+    out, counts, refused, seen = [], defaultdict(int), [], set()
     for (host, kind, data, threads, query), rs in sorted(raw.items()):
         # without --final nothing of the test set or of what was held out is even looked at
         if not keep(host, split.part(rs[0]["family"], rs[0]["text"], rs[0]["rows"])):
@@ -89,6 +127,11 @@ def cells(raw, stats, keep, reps):
             counts["another answer"] += 1
             print(f"DIFFERENT ANSWER: {host} {kind} {data} t{threads} {query}: {good[0]['text']}")
             continue
+        # one statement listed under two names weighs once
+        if (host, kind, data, threads, good[0]["text"]) in seen:
+            counts["the same statement under another name, counted once"] += 1
+            continue
+        seen.add((host, kind, data, threads, good[0]["text"]))
         if not all(r["eligible"] for r in good):
             counts["refused by the copy (" + kind + ")"] += 1
             direct = [r["refused_duckdb"] for r in good if r.get("refused_duckdb")]
@@ -129,6 +172,7 @@ def cells(raw, stats, keep, reps):
             first_engine=statistics.mode(r["first_engine"] for r in good),
         )
         stat = stats[host, kind, data]
+        c["copy_rows"] = sum(t["rows"] for t in stat["tables"].values())
         c["x"] = F.features(first, stat)
         c["rows_read"] = c["x"]["plan", "p_read_rows"]
         out.append(c)
@@ -178,8 +222,8 @@ def inference_ns(family, name, n_train, n_features, infer):
 
 def outcome(c, pred_lite, pred_duck, pending, measured_catch):
     """(picks DuckDB, time it takes, best time) for a rule that predicts these two times."""
-    rows = __import__("math").expm1(c["rows_read"])
-    duck = c["duck"] + wait(measured_catch, rows, pending)
+    rows = __import__("math").expm1(c["x"]["formula", "f_duck_rows"])
+    duck = c["duck"] + wait(measured_catch, c["copy_rows"], pending)
     best = min(c["lite"], duck)
     if pred_lite == FORCED:
         return (True, duck, best) if pred_duck else (False, c["lite"], best)
@@ -209,8 +253,7 @@ def score(cs, preds, pending, catch):
     right, regret, ratio = 0, 0.0, 0.0
     for c, (pl, pd) in zip(cs, preds):
         chose, ns, best = outcome(c, pl, pd, pending, catch)
-        rows = math.expm1(c["rows_read"])
-        chosen = c["duck"] + wait(catch, rows, pending) if chose else c["lite"]
+        chosen = c["duck"] + wait(catch, c["copy_rows"], pending) if chose else c["lite"]
         right += chosen - best <= max(0.05 * best, 1e5)
         regret += ns - best
         ratio += math.log(max(ns / best, 1.0))
@@ -455,7 +498,7 @@ def main(args):
     # a smoke has one run of each statement and says nothing
     smoke = "--smoke" in args
     hosts = [a.split("=", 1) for a in args if not a.startswith("--")]
-    raw, stats, extra = load(hosts)
+    raw, stats, extra, expected = load(hosts)
     main_host = hosts[0][0]
 
     def keep(host, part):
@@ -552,17 +595,11 @@ def main(args):
             groups.append((f"test on {host}", [c for c in cs if c["host"] == host and c["part"] == "test"]))
         table("Test and what was held out (read once)", groups, rules, catch)
         if measured and infer and not smoke:
-            # every size with as many statements as every other, both scale factors, nothing short of its runs
-            sizes = [
-                sum(c["kind"] == "shapes" and c["data"] == str(n) and c["threads"] == 4 for c in here)
-                for n in (10_000, 100_000, 1_000_000, 10_000_000)
-            ]
-            complete = (
-                min(sizes) > 0
-                and max(sizes) - min(sizes) <= 0.05 * max(sizes)
-                and {"sf0.1", "sf1"} <= {c["data"] for c in here if c["kind"] == "tpch"}
-                and not counts.get("fewer than 3 runs, left out")
-            )
+            # every listed statement with all its runs, at every size, thread count, and scale factor
+            gaps = missing(raw, expected, main_host)
+            for gap in gaps:
+                print(f"missing: {gap}")
+            complete = not gaps and not counts.get("fewer than 3 runs, left out")
             verdict(groups, chosen, rules, catch, complete)
         else:
             print("\n## Adoption\n\nNo verdict: the catch-up and the inference must both be measured.")

@@ -597,3 +597,60 @@ fn rename_of_a_column_is_followed_by_the_fulltext_index() {
     assert_eq!(read("`the text`").len(), 2);
     assert_eq!(search("nid").len(), 2);
 }
+
+/// With a key of text the FTS5 table holds a copy of the text, and its column is renamed all the
+/// same. A view that reads the FTS5 table does not stop the rename.
+#[test]
+fn a_column_rename_is_followed_with_a_text_key_and_under_a_view() {
+    for key in ["TEXT", "INTEGER"] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE z(id {key} PRIMARY KEY, b TEXT); INSERT INTO z VALUES (1, 'kiwi')"
+        ))
+        .unwrap();
+        db.cypher(FULLTEXT, &[]).unwrap();
+        db.execute("CREATE VIEW v AS SELECT rowid FROM humemdb_fts_zf", &[])
+            .unwrap();
+        db.execute("ALTER TABLE z RENAME COLUMN b TO title", &[])
+            .unwrap();
+        let rows = db
+            .cypher(SEARCH, &[("q", Value::Text("title:kiwi".into()))])
+            .unwrap();
+        assert_eq!(rows.to_values().len(), 1, "{key}");
+        assert_eq!(
+            db.query("SELECT count(*) FROM v", &[]).unwrap().to_values(),
+            [[Value::Integer(1)]]
+        );
+    }
+}
+
+/// An index with a tokenizer that no command asks for today keeps it when it is made again.
+#[test]
+fn a_column_rename_keeps_the_tokenizer_of_the_index() {
+    let (db, path, dir) = file("old-tokenizer");
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT); INSERT INTO z VALUES (1, 'running')",
+    )
+    .unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    drop(db);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("UPDATE humemdb_objects SET tokenizer = 'unicode61' WHERE name = 'zf'")
+        .unwrap();
+    let db = Database::open(&path).unwrap();
+    db.execute("ALTER TABLE z RENAME COLUMN b TO c", &[])
+        .unwrap();
+    // without the porter stemmer, `run` is not `running`
+    assert!(ids(&db, "run").unwrap().is_empty());
+    assert_eq!(ids(&db, "running").unwrap(), [1]);
+    let sql = db
+        .query(
+            "SELECT sql FROM sqlite_schema WHERE name = 'humemdb_fts_zf'",
+            &[],
+        )
+        .unwrap();
+    assert!(format!("{:?}", sql.to_values()).contains("tokenize='unicode61'"));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}

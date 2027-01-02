@@ -1758,7 +1758,7 @@ pub fn rename_search_indexes(mapping: &Mapping, old: &str, to: &str) -> Program 
 }
 
 /// The full-text indexes of `table`, a table of SQL, that a rename of its column `from` to `to`
-/// makes again, each as its name and the statement that creates it: an FTS5 table names the
+/// makes again, each as its name, the statement that creates it, and its tokenizer: an FTS5 table names the
 /// columns it indexes, and the key it reads them by, and SQLite leaves those names alone. A broken
 /// index is not among them.
 pub fn fulltext_indexes_of_column(
@@ -1766,7 +1766,7 @@ pub fn fulltext_indexes_of_column(
     table: &str,
     from: &str,
     to: &str,
-) -> Vec<(String, String)> {
+) -> Vec<(String, String, Option<String>)> {
     let key = format!("content_rowid={}", lit(from)).to_ascii_lowercase();
     mapping
         .record
@@ -1787,7 +1787,7 @@ pub fn fulltext_indexes_of_column(
             }
             named.then(|| {
                 let create = crate::mapping::fulltext_statement(r, &r.entity, &columns);
-                (r.name.clone(), create)
+                (r.name.clone(), create, r.tokenizer.clone())
             })
         })
         .collect()

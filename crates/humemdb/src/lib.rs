@@ -4378,10 +4378,12 @@ impl Connection {
                     let again = humemdb_cypher::graph_schema::fulltext_indexes_of_column(
                         &indexes, table, from, to,
                     );
-                    for (name, _) in &again {
+                    // SQLite reads the views again as it renames, and one may read an FTS5 table:
+                    // the indexes are dropped after it
+                    self.execute(sql, &[])?;
+                    for (name, ..) in &again {
                         self.drop_search_index(sh, name)?;
                     }
-                    self.execute(sql, &[])?;
                     self.each_vector_index(names, |index| {
                         humemdb_vector::column_renamed(&self.conn, index, from, to)
                     })?;
@@ -4396,8 +4398,14 @@ impl Connection {
                             .map(|_| ())
                             .map_err(Error::from)
                     })?;
-                    for (_, create) in &again {
-                        self.internally(|| self.cypher(sh, create, &[], false, None))?;
+                    for (_, create, tokenizer) in &again {
+                        let mapping = self.current_mapping(sh)?;
+                        let program = humemdb_cypher::remake_fulltext(
+                            create,
+                            &mapping,
+                            tokenizer.as_deref(),
+                        )?;
+                        self.internally(|| self.run(&program, &[]))?;
                     }
                 }
             }

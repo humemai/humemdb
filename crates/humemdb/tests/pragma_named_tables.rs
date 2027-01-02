@@ -6,13 +6,14 @@ use std::path::Path;
 
 use humemdb::{Database, Value};
 
-const PRAGMAS: [&str; 11] = [
+const PRAGMAS: [&str; 12] = [
     "database_list",
     "foreign_key_list",
     "foreign_keys",
     "index_info",
     "index_list",
     "index_xinfo",
+    "locking_mode",
     "module_list",
     "schema_version",
     "table_info",
@@ -80,7 +81,36 @@ fn a_declared_table_is_renamed_to_the_name_of_a_pragma() {
     );
 }
 
-/// No source of a crate reads one of these pragmas without `temp.`.
+/// A vector index of a database in a file asks for its locking mode as it writes.
+#[test]
+fn a_vector_index_of_a_file_is_written_beside_a_table_named_as_a_pragma() {
+    let dir = std::env::temp_dir().join(format!("humemdb-1380-pragma-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(dir.join("p.db")).unwrap();
+    db.execute("CREATE TABLE pragma_locking_mode(x)", &[])
+        .unwrap();
+    db.execute("CREATE TABLE z(id INTEGER PRIMARY KEY, e BLOB)", &[])
+        .unwrap();
+    db.execute(
+        "CREATE VECTOR INDEX v ON z(e) WITH (metric = 'l2', dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    db.execute("INSERT INTO z VALUES (1, vector_from_json('[1,0]'))", &[])
+        .unwrap();
+    let rows = db
+        .query(
+            "SELECT id FROM z ORDER BY vector_distance(e, vector_from_json('[1,0]'), 'l2') LIMIT 1",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(rows.to_values(), [[Value::Integer(1)]]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// No source of a crate reads a pragma as a table without `temp.`.
 #[test]
 fn every_pragma_read_names_the_temp_schema() {
     fn scan(dir: &Path, found: &mut Vec<String>) {
@@ -99,14 +129,18 @@ fn every_pragma_read_names_the_temp_schema() {
                 if line.trim_start().starts_with("//") || line.contains("\"SELECT * FROM pragma_") {
                     continue;
                 }
-                for p in PRAGMAS {
-                    let name = format!("pragma_{p}");
-                    for (at, _) in line.match_indices(&name) {
-                        let after = line[at + name.len()..].chars().next();
-                        let longer = after.is_some_and(|c| c.is_alphanumeric() || c == '_');
-                        if !longer && !line[..at].ends_with("temp.") {
-                            found.push(format!("{}:{}", path.display(), n + 1));
-                        }
+                for (at, _) in line.match_indices("pragma_") {
+                    let before = &line[..at];
+                    // not the end of a longer identifier, and not one of rusqlite or HumemDB
+                    let part = before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                    let rest = &line[at + "pragma_".len()..];
+                    let identifier = ["name", "value", "update", "query"]
+                        .iter()
+                        .any(|i| rest.starts_with(i));
+                    // a prefix on its own, as in a search of the caller's text, names no pragma
+                    let named = rest.starts_with(|c: char| c.is_ascii_lowercase());
+                    if named && !part && !identifier && !before.ends_with("temp.") {
+                        found.push(format!("{}:{}", path.display(), n + 1));
                     }
                 }
             }

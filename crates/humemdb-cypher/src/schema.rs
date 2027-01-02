@@ -364,7 +364,7 @@ pub(crate) fn compile(
         }
         SchemaKind::DropIndex { if_exists } => drop(s, mapping, false, if_exists),
         SchemaKind::DropConstraint { if_exists } => drop(s, mapping, true, if_exists),
-        SchemaKind::FullText | SchemaKind::Vector => search(query, s, mapping)?,
+        SchemaKind::FullText | SchemaKind::Vector => search(query, s, mapping, None)?,
         SchemaKind::Index | SchemaKind::Unique => range(query, s, mapping)?,
     };
     Ok(Program::new(
@@ -599,10 +599,42 @@ fn indexed<'a>(
     Ok(n)
 }
 
+/// The program of `query`, a `CREATE FULLTEXT INDEX`, that makes an index again with the
+/// tokenizer it had: a command can ask for the tokenizers of today only.
+pub fn remake_fulltext(
+    query: &str,
+    mapping: &Mapping,
+    tokenizer: Option<&str>,
+) -> Result<Program, Error> {
+    let crate::syntax::ast::Statement::Schema(s) = crate::syntax::parse_statement(query)? else {
+        return Err(Error::from(crate::syntax::refuse_with(
+            query,
+            SEARCH_ROW,
+            Default::default(),
+            "not a CREATE FULLTEXT INDEX statement".to_owned(),
+        )));
+    };
+    let steps = search(query, &s, mapping, tokenizer)?;
+    Ok(Program::new(
+        steps,
+        Vec::new(),
+        Vec::new(),
+        Access::Schema,
+        Vec::new(),
+    ))
+}
+
 /// `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX`: the FTS5 table, filled once, and the three
 /// triggers that keep it in sync with the mapped table, or the index of `humemdb-vector`, and the
 /// record of all of them.
-fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error> {
+/// `kept` is the tokenizer of a full-text index that is made again, in place of the one the command
+/// asks for.
+fn search(
+    query: &str,
+    s: &Schema,
+    mapping: &Mapping,
+    kept: Option<&str>,
+) -> Result<Vec<Step>, Error> {
     let fulltext = s.kind == SchemaKind::FullText;
     let (SchemaTarget::Label(label) | SchemaTarget::RelationshipType(label)) = &s.target;
     if fulltext && matches!(s.target, SchemaTarget::RelationshipType(_)) {
@@ -709,6 +741,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         .iter()
         .find(|p| p.column == n.key[0])
         .is_none_or(|p| matches!(p.value_type, ValueType::Integer));
+    let tokenizer = kept.unwrap_or(tokenizer);
     // a vector index reads the row itself by its id, so the key must be that id
     let direct = if fulltext {
         integer
